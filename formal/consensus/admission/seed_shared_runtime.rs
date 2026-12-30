@@ -2,16 +2,16 @@
 //! supplied as a synthetic precondition; no handshake or network timing is
 //! fabricated. The real Hub and real joint_grant/initiate implementations run.
 use super::*;
-use shielded_transport_pigeon::stp::{new_keypair_from_connect_magic1, CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b};
+use shielded_transport_pigeon::stp::{new_keypair_from_connect_magic1, CONNECT_MAGIC1_PQ3};
 use std::net::Ipv4Addr;
 
 fn address(index: u8) -> STPAddress {
     STPAddress { ip: Ipv4Addr::new(45, index, 0, 1).to_ipv6_mapped(), port: 42042,
-        magic1: CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b, key: vec![index; 32] }
+        magic1: CONNECT_MAGIC1_PQ3, key: vec![index; 32] }
 }
 #[test]
 fn established_reserved_seeds_and_ordinary_loans_can_exclude_an_excess_seed_forever() {
-    let local = new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b).unwrap();
+    let local = new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3).unwrap();
     let (mut handle, _) = NetworkThreadHandle::new_unstarted(vec![local], 0, None,
         (1_000_000, 512 * 1024, 8 << 20), TransportLimits { max_outbound_connections: 32,
             max_pending_connects: 32, ..Default::default() });
@@ -65,7 +65,7 @@ fn established_reserved_seeds_and_ordinary_loans_can_exclude_an_excess_seed_fore
 fn configured_seed_finalizer_hint_uses_reserved_seed_place_after_confirmed_release() {
     use shielded_transport_pigeon::pump::DisconnectReason;
     for hinted in [true,false] {
-        let local=new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b).unwrap();
+        let local=new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3).unwrap();
         let (mut handle,_pump)=NetworkThreadHandle::new_unstarted(vec![local],0,None,
             (1_000_000,64*1024,1<<20),TransportLimits {max_outbound_connections:32,max_pending_connects:32,..Default::default()});
         let now=Instant::now();let admitted=now-EVICTION_GRACE-Duration::from_secs(1);

@@ -142,8 +142,10 @@ pub fn parse_stp_address(text: &str) -> Result<STPAddress, String> {
     let mapped = text.strip_prefix('[')
         .and_then(|rest| rest.split_once(']'))
         .and_then(|(ip, rest)| Some(format!("[{}]{rest}", ip.parse::<std::net::Ipv4Addr>().ok()?.to_ipv6_mapped())));
-    STPAddress::parse(mapped.as_deref().unwrap_or(text)).ok_or_else(|| {
-        format!("not an STP address: {text:?} (expected [ip]:port:<b64 magic1>:<b64 key>, as the node prints it)")
+    STPAddress::parse(mapped.as_deref().unwrap_or(text))
+        .filter(|a| a.magic1 == shielded_transport_pigeon::stp::CONNECT_MAGIC1_PQ3 && a.key.len() == 32)
+        .ok_or_else(|| {
+        format!("not a pqIK3 STP address: {text:?} (expected [ip]:port:<b64 magic1>:<b64 key>, as the node prints it)")
     })
 }
 
@@ -362,11 +364,11 @@ mod tests {
     #[test]
     fn stp_address_with_plain_ipv4() {
         let key = "A".repeat(43);
-        let full = parse_stp_address(&format!("[::ffff:127.0.0.1]:18235:-fCmrBqp:{key}")).unwrap();
-        let plain = parse_stp_address(&format!(" [127.0.0.1]:18235:-fCmrBqp:{key}\n")).unwrap();
+        let full = parse_stp_address(&format!("[::ffff:127.0.0.1]:18235:ibsdmsFQ:{key}")).unwrap();
+        let plain = parse_stp_address(&format!(" [127.0.0.1]:18235:ibsdmsFQ:{key}\n")).unwrap();
         assert_eq!(format!("{full:?}"), format!("{plain:?}"));
-        assert!(parse_stp_address(&format!("[2001:db8::7]:18235:-fCmrBqp:{key}")).is_ok());
-        assert!(parse_stp_address(&format!("127.0.0.1:18235:-fCmrBqp:{key}")).is_err());
+        assert!(parse_stp_address(&format!("[2001:db8::7]:18235:ibsdmsFQ:{key}")).is_ok());
+        assert!(parse_stp_address(&format!("127.0.0.1:18235:ibsdmsFQ:{key}")).is_err());
     }
 
     #[test]

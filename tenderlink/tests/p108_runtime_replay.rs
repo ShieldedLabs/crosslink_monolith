@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tenderlink::{
-    BlockValue, CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b, ClosureToProposeNewBlock,
+    BlockValue, CONNECT_MAGIC1_PQ3, ClosureToProposeNewBlock,
     ClosureToPushDecidedBlock, ClosureToReadDecidedTip, ClosureToUpdatePeers,
     ClosureToValidateProposedBlock, HostTip, SortedRosterMember,
     engine::{
@@ -69,7 +69,7 @@ fn fixture() -> (RuntimeConfig, Disk, SigningKey) {
         cumulative_stake: 1,
     }];
     let identity =
-        new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b).unwrap();
+        new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3).unwrap();
     let transport = SharedTransport::new(
         vec![identity],
         common::free_port(),

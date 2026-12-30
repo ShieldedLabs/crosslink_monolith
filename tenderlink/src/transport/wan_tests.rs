@@ -4,7 +4,7 @@ use super::*;
 use crate::engine::{self, HotKeys, PublicKey, Sig};
 use ed25519_zebra::SigningKey;
 use shielded_transport_pigeon::stp::{
-    CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b, new_keypair_from_connect_magic1,
+    CONNECT_MAGIC1_PQ3, new_keypair_from_connect_magic1,
 };
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::atomic::AtomicBool;
@@ -83,7 +83,7 @@ impl Remote {
             address: STPAddress {
                 ip: ip6(parts[0].parse().unwrap()),
                 port: parts[1].parse().unwrap(),
-                magic1: CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+                magic1: CONNECT_MAGIC1_PQ3,
                 key,
             },
             hot,
@@ -103,7 +103,7 @@ struct Endpoint {
 }
 impl Endpoint {
     fn new(ip: IpAddr, port: u16, role: String) -> Self {
-        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b)
+        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3)
             .unwrap();
         let signer = SigningKey::from(rand::random::<[u8; 32]>());
         let hot = HotKeys::from(&signer).public_key(0).unwrap().to_bytes();
@@ -320,7 +320,7 @@ fn probe(phase: Phase<'_>) -> Outcome {
         freshness.as_millis()
     );
     let local =
-        new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b).unwrap();
+        new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3).unwrap();
     let limits = TransportLimits {
         max_outbound_connections: phase.slots,
         max_pending_connects: phase.slots,

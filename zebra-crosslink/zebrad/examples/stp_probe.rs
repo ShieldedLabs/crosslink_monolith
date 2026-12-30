@@ -29,7 +29,6 @@ fn main() {
     let keypair = zebrad::crosslink::identity_from_text(&seed);
 
     let (mut pump, mut endpoint) = new_pump_with_options(
-        vec![keypair.clone()],
         0,
         None,
         (1_000_000, 512 * 1024, 256 * 1024 * 1024),
@@ -48,7 +47,7 @@ fn main() {
         zebrad::crosslink::stp_address("127.0.0.1:1".parse().unwrap(), &keypair)
     );
 
-    assert!(endpoint.try_connect(node.clone()), "try_connect refused");
+    assert!(endpoint.try_connect(&keypair, node.clone()), "try_connect refused");
     let deadline = Instant::now() + Duration::from_secs(60);
     let peer = loop {
         assert!(Instant::now() < deadline, "no connection");

@@ -47,7 +47,7 @@ pub fn verify<T>(t: Option<T>) -> T {
 
 // STP 2.0 replaced the magic1 selectors (and the Crosslink magic2); peers on the 1.x or
 // 0.x selectors fail closed, so every peer upgrades together.
-pub const CRYPTO_MAGIC: u64 = CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b;
+pub const CRYPTO_MAGIC: u64 = CONNECT_MAGIC1_PQ3;
 
 use std::{collections::{HashMap, HashSet}, net::Ipv6Addr, sync::{Arc, Mutex}};
 use zcash_primitives::bft::{ BftHeight64, FatPointerToTFC, TMSig, PubKeyID, VoteNamespace };
@@ -185,10 +185,9 @@ pub use crate::stp::fmt_byte_str;
 pub use crate::stp::ConnectionKey;
 pub use crate::stp::IdentityKeyPair;
 pub use crate::stp::fmt_prefixed_byte_str;
-pub use crate::stp::CONNECT_MAGIC1_PLAIN_TEXT;
 pub use crate::stp::max_single_datagram_message_size;
 pub use crate::stp::new_keypair_from_connect_magic1_with_seed;
-pub use crate::stp::CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b;
+pub use crate::stp::CONNECT_MAGIC1_PQ3;
 
 pub const MAX_P2P_DISCOVERY_PUBKEY_SIZE: usize = 32;
 

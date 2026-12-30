@@ -39,8 +39,8 @@ SEND2=1000000                       # wallet 0 -> wallet 3, after activation
 STAKING_HEIGHT=150; ROSTER_HEIGHT=300; ACTIVATION_HEIGHT=1301
 SEEDS=("This is node one." "This is node two." "This is node three." "This is node four.")
 # Each node's peer key follows from its seed string alone (zebra-state new_network.rs).
-KEYS=(t8f7oazO_pKnFzFX6kb-CcibEpND6vj2uYyEIcYKjxg kadD12IIrFqeXeftIyVA3mgLY4WovpjYK7dgWlVjR0g
-      xdHapxyvT1llfqVcHJwsB6PFa1CZphmDWxG9Y5IDkxQ MlClWrJGdEkgBxEfO85JNLG2YcX4fSK3wQQZ9WaS410)
+KEYS=(a_X7fW19cD-SRcKvYO6032rXALdcLx7LHvdp0CByW7I n3wA8tTe6ZQ0DUDUR1l6pfNCo3Qhl0HtpuuS4v3Ct_I
+      HM4WRlvHEgeA88K_Db0Fnxh4gHvhWAh2XZH9c1r2YEo 3kw9W5V9bTg1Qt2CgAYKc4C4ic0OVcamD1VUZx_5q10)
 MINE=(true true false false)
 MINER=(tmF1xjfhsSzhy55dmhorzTnKjtHhZmPKzts tmPFQuXDRqVx5H3nqTBWrh7Vj5UP4pCV5NJ
        tmPFQuXDRqVx5H3nqTBWrh7Vj5UP4pCV5NJ tmPFQuXDRqVx5H3nqTBWrh7Vj5UP4pCV5NJ)
@@ -95,7 +95,7 @@ start_node() {
   n=$1; peers=""
   for m in $NODES; do
     [ "$m" = "$n" ] && continue
-    peers="$peers${peers:+, }\"[::ffff:127.0.0.1]:$((13001 + m)):-fCmrBqp:${KEYS[$m]}\""
+    peers="$peers${peers:+, }\"[::ffff:127.0.0.1]:$((13001 + m)):ibsdmsFQ:${KEYS[$m]}\""
   done
   sed "s|@OUT@|$OUT|g; s|@N@|$n|g; s|@START@|$START|g; s|@MULT@|$MULT|; s|@MINE@|${MINE[$n]}|; s|@MINER@|${MINER[$n]}|;
        s|@P2P@|$(p2p_port $n)|; s|@RPC@|$(rpc_port $n)|; s|@BFT@|$((13301 + n))|; s|@NET@|$((13001 + n))|;

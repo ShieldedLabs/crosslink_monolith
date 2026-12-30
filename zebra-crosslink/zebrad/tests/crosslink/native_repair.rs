@@ -57,7 +57,7 @@ pub(super) fn configure(base: &mut ZebradConfig) {
 }
 
 fn address(port: u16, seed: &str) -> String {
-    let magic = tenderlink::CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b;
+    let magic = tenderlink::CONNECT_MAGIC1_PQ3;
     let key = tenderlink::new_keypair_from_connect_magic1_with_seed(
         magic,
         *blake3::hash(seed.as_bytes()).as_bytes(),

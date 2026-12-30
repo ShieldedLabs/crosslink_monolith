@@ -2741,13 +2741,6 @@ pub fn sync(
     for peer_str in &config.network_initial_peers {
         let address = match initial_peer(peer_str) {
             InitialPeer::Dial(address) => address,
-            InitialPeer::Updated(address) => {
-                tracing::warn!(
-                    "NewNet: Initial peer {peer_str} uses an older STP selector; dialling it as {address:?}. \
-                     Update network_initial_peers in your zebrad.toml."
-                );
-                address
-            }
             InitialPeer::Skipped(why) => {
                 tracing::warn!("NewNet: Not dialling initial peer {peer_str}: {why}");
                 continue;

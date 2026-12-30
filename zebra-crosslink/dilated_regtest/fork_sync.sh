@@ -36,8 +36,8 @@ stop_nodes() {
 }
 trap 'stop_nodes; kill $WATCHDOG 2>/dev/null' EXIT
 
-ADDR1="\"[::ffff:127.0.0.1]:12${SLOT}01:-fCmrBqp:t8f7oazO_pKnFzFX6kb-CcibEpND6vj2uYyEIcYKjxg\""
-ADDR2="\"[::ffff:127.0.0.1]:12${SLOT}02:-fCmrBqp:kadD12IIrFqeXeftIyVA3mgLY4WovpjYK7dgWlVjR0g\""
+ADDR1="\"[::ffff:127.0.0.1]:12${SLOT}01:ibsdmsFQ:a_X7fW19cD-SRcKvYO6032rXALdcLx7LHvdp0CByW7I\""
+ADDR2="\"[::ffff:127.0.0.1]:12${SLOT}02:ibsdmsFQ:n3wA8tTe6ZQ0DUDUR1l6pfNCo3Qhl0HtpuuS4v3Ct_I\""
 SEED=("" "This is node one." "This is node two." "This is node three.")
 MINER=("" tmRB9AEVsxNAQsqtJPqJUje9KCaAijpS77z tmPFQuXDRqVx5H3nqTBWrh7Vj5UP4pCV5NJ tmPFQuXDRqVx5H3nqTBWrh7Vj5UP4pCV5NJ)
 PEERS=("" "" "" "$ADDR1, $ADDR2")

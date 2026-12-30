@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::stp::{
-    CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b, MAGIC2_APP_CROSSLINK,
+    CONNECT_MAGIC1_PQ3, MAGIC2_APP_CROSSLINK,
     new_keypair_from_connect_magic1,
 };
 use rand::{Rng, SeedableRng, seq::{IndexedRandom, IteratorRandom}};
@@ -18,7 +18,7 @@ fn fuzz_rng() -> (u64, ChaCha20Rng) {
 
 fn node(inbound: usize, outbound: usize) -> (NetworkThreadHandle, Pump) {
     NetworkThreadHandle::new_unstarted(
-        vec![new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b).unwrap()],
+        vec![new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3).unwrap()],
         0,
         None,
         (1_000_000, 512 * 1024, 8 << 20),
@@ -30,7 +30,7 @@ fn address(ip: Ipv6Addr, rng: &mut impl Rng) -> STPAddress {
     STPAddress {
         ip,
         port: rng.random_range(1024..=u16::MAX),
-        magic1: CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+        magic1: CONNECT_MAGIC1_PQ3,
         key: (0..32).map(|_| rng.random()).collect(),
     }
 }

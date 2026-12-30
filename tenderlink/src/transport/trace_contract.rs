@@ -2,7 +2,7 @@
 //! No dispatcher or background pump can add a row during a call.
 
 use super::*;
-use crate::stp::{CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b, MAGIC2_APP_CROSSLINK};
+use crate::stp::{CONNECT_MAGIC1_PQ3, MAGIC2_APP_CROSSLINK};
 use network_trace::testing::TraceProbe;
 use shielded_transport_pigeon::pump::{ConnectFailure, DisconnectReason};
 use std::net::Ipv6Addr;
@@ -10,7 +10,7 @@ use std::net::Ipv6Addr;
 fn fixture() -> (NetworkThreadHandle, Pump, STPAddress, TraceProbe) {
     let key = |id| {
         crate::new_keypair_from_connect_magic1_with_seed(
-            CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+            CONNECT_MAGIC1_PQ3,
             [id; 32],
         )
         .unwrap()

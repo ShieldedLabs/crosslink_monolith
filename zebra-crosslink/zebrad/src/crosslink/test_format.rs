@@ -3473,7 +3473,7 @@ async fn native_bft_request(
     use tenderlink::transport::{
         application_id, NetworkThreadHandle, NetworkThreadPush, TransportLimits,
     };
-    let magic = tenderlink::CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b;
+    let magic = tenderlink::CONNECT_MAGIC1_PQ3;
     let body = expected
         .get(1..)
         .ok_or("native BFT reply fixture is empty")?;

@@ -72,10 +72,10 @@ FINALIZER = re.compile(r" event=finalizer\.address [^\n]*?\baddress=(zfin[a-z]*1
 WALLET_STP = re.compile(r'Crosslink STP address: ([^\s"]+)')
 # A node's transport key follows from its identity seed string alone (blake3, which the
 # standard library lacks), so these are the keys of the seeds dilated_regtest/net4.sh uses.
-TRANSPORT_MAGIC = "-fCmrBqp"
+TRANSPORT_MAGIC = "ibsdmsFQ"
 TRANSPORT_SEEDS = ("This is node one.", "This is node two.", "This is node three.", "This is node four.")
-TRANSPORT_KEYS = ("t8f7oazO_pKnFzFX6kb-CcibEpND6vj2uYyEIcYKjxg", "kadD12IIrFqeXeftIyVA3mgLY4WovpjYK7dgWlVjR0g",
-                  "xdHapxyvT1llfqVcHJwsB6PFa1CZphmDWxG9Y5IDkxQ", "MlClWrJGdEkgBxEfO85JNLG2YcX4fSK3wQQZ9WaS410")
+TRANSPORT_KEYS = ("a_X7fW19cD-SRcKvYO6032rXALdcLx7LHvdp0CByW7I", "n3wA8tTe6ZQ0DUDUR1l6pfNCo3Qhl0HtpuuS4v3Ct_I",
+                  "HM4WRlvHEgeA88K_Db0Fnxh4gHvhWAh2XZH9c1r2YEo", "3kw9W5V9bTg1Qt2CgAYKc4C4ic0OVcamD1VUZx_5q10")
 PEER = re.compile(r"\[::ffff:127\.0\.0\.1\]:[0-9]+:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+")
 # Do not inherit HTTP proxies for loopback RPC, even inside the isolated namespace.
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))

@@ -4,7 +4,7 @@
 use super::*;
 use shielded_transport_pigeon::pump::{ConnectFailure, DisconnectReason};
 use shielded_transport_pigeon::stp::{
-    CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b, new_keypair_from_connect_magic1,
+    CONNECT_MAGIC1_PQ3, new_keypair_from_connect_magic1,
 };
 use std::net::Ipv4Addr;
 
@@ -12,7 +12,7 @@ fn address(index: u8) -> STPAddress {
     STPAddress {
         ip: Ipv4Addr::new(45, index, 0, 1).to_ipv6_mapped(),
         port: 42042,
-        magic1: CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+        magic1: CONNECT_MAGIC1_PQ3,
         key: vec![index; 32],
     }
 }
@@ -27,7 +27,7 @@ fn timing() -> SharedLeasePolicy {
 }
 fn fixture(extras: u8, enabled: bool) -> (NetworkThreadHandle, Pump, Vec<STPAddress>, Instant) {
     let key =
-        new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b).unwrap();
+        new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3).unwrap();
     let (mut h, pump) = NetworkThreadHandle::new_unstarted(
         vec![key],
         0,

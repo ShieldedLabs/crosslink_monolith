@@ -812,7 +812,7 @@ pub async fn run(config: DistributedConfig) -> io::Result<DistributedReport> {
     let result = bounded(deadline, async {
         let identities: Vec<_> = (0..config.nodes).map(|i| {
             crate::new_keypair_from_connect_magic1_with_seed(
-                crate::CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b, seed("transport", i))
+                crate::CONNECT_MAGIC1_PQ3, seed("transport", i))
                 .ok_or_else(|| invalid("STP identity construction failed"))
         }).collect::<io::Result<_>>()?;
         let addresses: Vec<_> = identities.iter().zip(&config.peers)

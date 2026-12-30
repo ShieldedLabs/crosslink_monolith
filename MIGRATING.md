@@ -1,5 +1,14 @@
 # Migrating Crosslink tooling from `main` to `dev`
 
+### STP 12: pqIK3 addresses
+
+Crosslink node, wallet, and visualizer STP endpoints now use pqIK3. Reuse your
+identity seed, but re-export addresses and wallet control keys: the public identities
+change, and editing the selector on a Noise address does not convert it. Configure
+`state.network_initial_peers` with fresh pqIK3 seed-node addresses; there are no
+built-in PQ bootstrap peers until the operators supply their new addresses.
+
+
 - **What this is:** a list of everything that tooling and nodes built against branch `main` have to change to work with branch `dev`, which is to be deployed onto `main` as a featurenet. It is written for operators and for a coding agent that has a checkout of this repository. Unless a line says otherwise, heights, names and peers are those of a featurenet build, which has the `// @Featurenet` lines of the source active. See [Which network a build joins](#which-network-a-build-joins).
 - **Commit range:** Old = release `v23`, commit `d3e79b7d4d928c375806709bd244418472e72637`. Below, `main` means that release. New = the commit of `dev` that holds this file, which is built on Zebra 8.0.1 and librustzcash 0.32.0.
 - **Check any claim yourself:** `git show v23:<path>` prints the old file, `git show HEAD:<path>` the new one with `dev` checked out, and `git diff v23 HEAD -- <path>` the change.

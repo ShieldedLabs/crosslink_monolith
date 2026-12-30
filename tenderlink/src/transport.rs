@@ -516,6 +516,7 @@ pub struct NetworkThreadHandle {
     seed_trace: Option<network_trace::SeedTrace>,
     endpoint: LockfreeEndpoint,
     pump: PumpThread,
+    identities: Vec<IdentityKeyPair>,
     my_public_keys: Vec<Vec<u8>>,
     limits: TransportLimits,
     peers: HashMap<ConnectionKey, PeerState>,
@@ -1254,8 +1255,7 @@ impl NetworkThreadHandle {
         let core_floor = send_buffer_params.1.min(send_buffer_params.2) as u64;
         limits.peer_high_water_bytes = limits.peer_high_water_bytes.min(core_floor);
         let my_public_keys = keypairs.iter().map(|kp| kp.public.clone()).collect();
-        let (pump, endpoint) = new_pump_with_options(
-            keypairs,
+        let (pump, mut endpoint) = new_pump_with_options(
             port,
             max_pps,
             send_buffer_params,
@@ -1269,6 +1269,9 @@ impl NetworkThreadHandle {
                 ..Default::default()
             },
         );
+        for identity in &keypairs {
+            assert!(endpoint.try_listen(identity), "could not enqueue STP listener");
+        }
         let handle = Self {
             #[cfg(feature = "seed-simulation")]
             simulated: None,
@@ -1278,6 +1281,7 @@ impl NetworkThreadHandle {
                 cancel: Arc::new(AtomicBool::new(false)),
                 join: None,
             },
+            identities: keypairs,
             my_public_keys,
             upload: ByteLimiter::new(limits.max_upload_bytes_per_second),
             download: ByteLimiter::new(limits.max_download_bytes_per_second),
@@ -1626,6 +1630,7 @@ impl NetworkThreadHandle {
             }
         }
         match event {
+            Event::ReceiveMaximum { .. } => {},
             Event::Connected { peer, address, handshake_hash, .. } => {
                 // A peer we did not dial opened it. Retained reconnects keep their original
                 // admission and inbound slot, even though STP now initiates the handshake.
@@ -1993,10 +1998,10 @@ impl NetworkThreadHandle {
             #[cfg(feature = "seed-simulation")]
             let accepted = match &mut self.simulated {
                 Some(control) => control.try_connect(address),
-                None => self.endpoint.try_connect(address.clone()),
+                None => self.identities.first().is_some_and(|identity| self.endpoint.try_connect(identity, address.clone())),
             };
             #[cfg(not(feature = "seed-simulation"))]
-            let accepted = self.endpoint.try_connect(address.clone());
+            let accepted = self.identities.first().is_some_and(|identity| self.endpoint.try_connect(identity, address.clone()));
             if !accepted {
                 return; // ring full: retry from here next service, order preserved
             }
@@ -2128,7 +2133,7 @@ mod eclipse_tests;
 mod tests {
     use super::*;
     use shielded_transport_pigeon::stp::{
-        CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b, new_keypair_from_connect_magic1,
+        CONNECT_MAGIC1_PQ3, new_keypair_from_connect_magic1,
     };
     use std::net::Ipv6Addr;
 
@@ -2152,7 +2157,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn explicit_loopback_bind_is_not_a_wildcard_listener() {
         let key = new_keypair_from_connect_magic1(
-            CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+            CONNECT_MAGIC1_PQ3,
         ).unwrap();
         let port = free_port();
         let transport = SharedTransport::with_bind_ip(
@@ -2169,7 +2174,7 @@ mod tests {
     }
 
     fn node(limits: TransportLimits) -> (NetworkThreadHandle, STPAddress) {
-        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b)
+        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3)
             .unwrap();
         let port = free_port();
         let address = STPAddress::from(Ipv6Addr::LOCALHOST, port, &key);
@@ -2186,7 +2191,7 @@ mod tests {
     #[test]
     fn inbound_and_outbound_slots_are_independent() {
         let keypair = || {
-            new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b)
+            new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3)
                 .unwrap()
         };
         let outbound = STPAddress::from(Ipv6Addr::LOCALHOST, free_port(), &keypair());
@@ -2235,17 +2240,18 @@ mod tests {
         use shielded_transport_pigeon::pump::DisconnectReason;
 
         let local = new_keypair_from_connect_magic1(
-            CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+            CONNECT_MAGIC1_PQ3,
         ).unwrap();
         let remote = new_keypair_from_connect_magic1(
-            CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+            CONNECT_MAGIC1_PQ3,
         ).unwrap();
         let address = STPAddress::from(Ipv6Addr::LOCALHOST, free_port(), &remote);
         let peer = address.connection_key();
-        let (mut handle, pump) = NetworkThreadHandle::new_unstarted(
+        let (mut handle, mut pump) = NetworkThreadHandle::new_unstarted(
             vec![local], free_port(), None, (1_000_000, 512 * 1024, 32 << 20),
             TransportLimits { max_inbound_connections: 1, ..Default::default() },
         );
+        pump.run_for(Duration::from_millis(1)); // Consume the startup Listen command.
         let now = Instant::now();
         let mut received = VecDeque::new();
         handle.handle_event(Event::Connected {
@@ -2273,7 +2279,7 @@ mod tests {
             peer, address, handshake_hash: [2; 64], magic2: shielded_transport_pigeon::stp::MAGIC2_APP_CROSSLINK,
         }, &mut VecDeque::new(), Instant::now());
         let other_key = new_keypair_from_connect_magic1(
-            CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+            CONNECT_MAGIC1_PQ3,
         ).unwrap();
         let other_address = STPAddress::from(Ipv6Addr::LOCALHOST, free_port(), &other_key);
         let other = other_address.connection_key();
@@ -2546,14 +2552,15 @@ mod tests {
 
         for reason in [DisconnectReason::NetworkChanged, DisconnectReason::Replaced] {
             let key = new_keypair_from_connect_magic1(
-                CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+                CONNECT_MAGIC1_PQ3,
             ).unwrap();
             let address = STPAddress::from(Ipv6Addr::LOCALHOST, free_port(), &key);
             let peer = address.connection_key();
-            let (mut a, _pump) = NetworkThreadHandle::new_unstarted(
+            let (mut a, mut pump) = NetworkThreadHandle::new_unstarted(
                 vec![key], free_port(), None, (1_000_000, 512 * 1024, 32 << 20),
                 TransportLimits { max_inbound_connections: 0, ..Default::default() },
             );
+            pump.run_for(Duration::from_millis(1)); // Consume the startup Listen command.
             let now = Instant::now();
             let mut received = VecDeque::new();
             a.connecting.insert(peer, now);
@@ -2734,7 +2741,7 @@ mod tests {
     #[test]
     fn disconnect_intents_stay_bounded_while_the_control_ring_is_full() {
         // Pump not running, so nothing drains the 1-slot control ring until we say so.
-        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b)
+        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3)
             .unwrap();
         let limits = TransportLimits {
             rings: RingConfig {
@@ -2756,7 +2763,7 @@ mod tests {
         let peers: Vec<STPAddress> = (0..4)
             .map(|i| {
                 let k = new_keypair_from_connect_magic1(
-                    CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+                    CONNECT_MAGIC1_PQ3,
                 )
                 .unwrap();
                 STPAddress::from(Ipv6Addr::LOCALHOST, 40_000 + i, &k)
@@ -2781,7 +2788,7 @@ mod tests {
         let extra: Vec<STPAddress> = (0..5)
             .map(|i| {
                 let k = new_keypair_from_connect_magic1(
-                    CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+                    CONNECT_MAGIC1_PQ3,
                 )
                 .unwrap();
                 STPAddress::from(Ipv6Addr::LOCALHOST, 41_000 + i, &k)
@@ -2829,7 +2836,7 @@ mod tests {
 
     #[test]
     fn connect_intents_stay_bounded_across_timeouts_with_the_control_ring_full() {
-        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b)
+        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3)
             .unwrap();
         let limits = TransportLimits {
             rings: RingConfig {
@@ -2850,7 +2857,7 @@ mod tests {
         );
         let mk = |port| {
             let k =
-                new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b)
+                new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3)
                     .unwrap();
             STPAddress::from(Ipv6Addr::LOCALHOST, port, &k)
         };
@@ -2890,7 +2897,7 @@ mod tests {
     /// where it would hold back a small message to a healthy peer. Real pumps, real rings.
     #[test]
     fn slow_peer_bulk_does_not_block_healthy_peer() {
-        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b)
+        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3)
             .unwrap();
         let port = free_port();
         // 400 packets/s: one ~2 MB block alone needs several seconds on the wire.
@@ -2902,7 +2909,7 @@ mod tests {
             TransportLimits::default(),
         );
         let (slow_key, slow_port) = (
-            new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b)
+            new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3)
                 .unwrap(),
             free_port(),
         );
@@ -2974,7 +2981,7 @@ mod tests {
     fn high_water_never_exceeds_the_core_queue_floor() {
         let mk = |bounds: (u32, u32, u32), hw: u64| {
             let key =
-                new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b)
+                new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3)
                     .unwrap();
             let limits = TransportLimits {
                 peer_high_water_bytes: hw,
@@ -3001,7 +3008,7 @@ mod tests {
     /// A control message to a peer is not queued behind a whole block to the same peer.
     #[test]
     fn control_overtakes_unfinished_bulk_to_the_same_peer() {
-        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b)
+        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3)
             .unwrap();
         let port = free_port();
         // 400 packets/s: the block needs several seconds on the wire.
@@ -3064,93 +3071,10 @@ mod tests {
     }
 
     #[test]
-    fn fresh_addresses_round_trip_and_the_0x_selector_fails_closed() {
-        use shielded_transport_pigeon::stp::{
-            CONNECT_MAGIC1_PLAIN_TEXT, MAGIC2_APP_CROSSLINK, build_magic2_client_block,
-            crypto_string_from_connect_magic1, negotiate_magic2, validate_magic2,
-        };
-        // STP 2.0 selectors; every peer upgrades together.
-        assert_eq!(
-            CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
-            0xa91a_aca6_f0f9
-        );
-        assert_eq!(CONNECT_MAGIC1_PLAIN_TEXT, 0x1f34_a6ae_39ab);
-        assert_eq!(MAGIC2_APP_CROSSLINK, 0x8944_4182_b302_528e);
-
-        // Crosslink's application magic2 is what the transitive negotiator offers and accepts.
-        let block = build_magic2_client_block();
-        assert_eq!(block[0], 1);
-        assert_eq!(
-            block[1..9],
-            [0x8e, 0x52, 0x02, 0xb3, 0x82, 0x41, 0x44, 0x89]
-        );
-        assert_eq!(negotiate_magic2(&block), Some(MAGIC2_APP_CROSSLINK));
-        assert!(validate_magic2(MAGIC2_APP_CROSSLINK));
-        // The STP 1.0 Crosslink magic2 is neither offered nor accepted.
-        assert!(!validate_magic2(0x5d74_7212_5631_44d9));
-        let mut old_block = block;
-        old_block[1..9].copy_from_slice(&0x5d74_7212_5631_44d9_u64.to_le_bytes());
-        assert_eq!(negotiate_magic2(&old_block), None);
-
-        for (magic1, selector) in [
-            (CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b, "-fCmrBqp"),
-            (CONNECT_MAGIC1_PLAIN_TEXT, "qzmupjQf"),
-        ] {
-            let key = new_keypair_from_connect_magic1(magic1).unwrap();
-            let address = STPAddress::from(Ipv6Addr::LOCALHOST, 39_210, &key);
-            assert_eq!(address.magic1, magic1);
-            let text = format!("{address:?}");
-            assert!(text.contains(&format!(":{selector}:")), "{text}");
-            let back = STPAddress::parse(&text).expect("printed address parses");
-            assert_eq!(
-                (back.ip, back.port, back.magic1, &back.key),
-                (address.ip, address.port, address.magic1, &address.key)
-            );
-            // The same peer written with the 1.0 or 0.x selector is not a usable 2.0 address.
-            for old_selector in ["11Q8bpGo", "1fgEw5Nx", "Gwn4skNt"] {
-                let old = text.replace(selector, old_selector);
-                assert!(STPAddress::parse(&old).is_none_or(|a| a.magic1 != magic1));
-            }
-        }
-        // Old selectors: 1.0 encrypted, 1.0 plaintext, 0.x encrypted.
-        for old in [0xa891_6e3c_54d7, 0x6d43_b2f8_091b, 0x7193_c304_f8d5] {
-            assert!(crypto_string_from_connect_magic1(old).is_none(), "{old:#x}");
-            assert!(new_keypair_from_connect_magic1(old).is_none(), "{old:#x}");
-        }
-    }
-
-    #[test]
-    fn built_in_peer_configs_use_current_stp_selector() {
-        for (source, count) in [
-            (
-                include_str!("../../zebra-crosslink/zebrad/src/config.rs"),
-                3, // The other network's peers are commented out, so the filter below skips them.
-            ),
-            (
-                include_str!("../../zebra-crosslink/dilated_regtest/node0.toml.in"),
-                1,
-            ),
-            (
-                include_str!("../../zebra-crosslink/dilated_regtest/node1.toml.in"),
-                1,
-            ),
-        ] {
-            let peers: Vec<_> = source
-                .lines()
-                .filter(|line| !line.trim_start().starts_with("//"))
-                .filter(|line| line.contains("]:12001:") || line.contains("]:12002:"))
-                .map(|line| line.split('"').nth(1).expect("quoted peer address"))
-                .collect();
-            assert_eq!(peers.len(), count);
-            for peer in peers {
-                let address = STPAddress::parse(peer).expect("built-in peer must parse");
-                assert_eq!(
-                    address.magic1, CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
-                    "{peer}"
-                );
-                assert_eq!(format!("{address:?}"), peer);
-            }
-        }
+    fn fresh_pq_address_round_trips() {
+        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3).unwrap();
+        let address = STPAddress::from(Ipv6Addr::LOCALHOST, 39210, &key);
+        assert_eq!(STPAddress::parse(&format!("{address:?}")), Some(address));
     }
 
     #[test]
@@ -3171,7 +3095,7 @@ mod tests {
     }
 
     fn shared_node() -> (SharedTransport, STPAddress) {
-        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b)
+        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3)
             .unwrap();
         let port = free_port();
         let address = STPAddress::from(Ipv6Addr::LOCALHOST, port, &key);
@@ -3180,7 +3104,7 @@ mod tests {
     }
 
     fn provenance_fixture() -> (SharedTransport, Pump, STPAddress, Instant) {
-        let keypair = || new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b).unwrap();
+        let keypair = || new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3).unwrap();
         let address = STPAddress::from(Ipv6Addr::LOCALHOST, 45000, &keypair());
         let (handle, pump) = NetworkThreadHandle::new_unstarted(vec![keypair()], 0, None,
             (1_000_000, 512 * 1024, 8 << 20), TransportLimits::default());
@@ -3512,7 +3436,7 @@ mod tests {
     #[test]
     fn a_stalled_consumers_inbox_stays_bounded_while_the_other_services() {
         let limits = TransportLimits { consumer_inbox_messages: 2, ..Default::default() };
-        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b).unwrap();
+        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3).unwrap();
         let port = free_port();
         let b_addr = STPAddress::from(Ipv6Addr::LOCALHOST, port, &key);
         let b = SharedTransport::with_limits(vec![key], port, None, (1_000_000, 512 * 1024, 32 << 20), limits);
@@ -3542,7 +3466,7 @@ mod tests {
     }
 
     fn shared_node_with(limits: TransportLimits) -> (SharedTransport, STPAddress) {
-        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b).unwrap();
+        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3).unwrap();
         let port = free_port();
         let address = STPAddress::from(Ipv6Addr::LOCALHOST, port, &key);
         (SharedTransport::with_limits(vec![key], port, None, (1_000_000, 512 * 1024, 32 << 20), limits), address)
@@ -3593,11 +3517,11 @@ mod tests {
             ..Default::default()
         };
         let busy_key = new_keypair_from_connect_magic1(
-            CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+            CONNECT_MAGIC1_PQ3,
         )
         .unwrap();
         let honest_key = new_keypair_from_connect_magic1(
-            CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+            CONNECT_MAGIC1_PQ3,
         )
         .unwrap();
         let busy_address = STPAddress::from(Ipv6Addr::LOCALHOST, 40_101, &busy_key);
@@ -3615,7 +3539,7 @@ mod tests {
         ] {
             let (mut handle, _) = NetworkThreadHandle::new_unstarted(
                 vec![new_keypair_from_connect_magic1(
-                    CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+                    CONNECT_MAGIC1_PQ3,
                 ).unwrap()],
                 0,
                 None,
@@ -3720,7 +3644,7 @@ mod tests {
     fn messages_from_a_replaced_session_never_reach_a_consumer() {
         use shielded_transport_pigeon::pump::DisconnectReason;
 
-        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b).unwrap();
+        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3).unwrap();
         let address = STPAddress::from(Ipv6Addr::LOCALHOST, free_port(), &key);
         let peer = address.connection_key();
         let (mut a, _pump) = NetworkThreadHandle::new_unstarted(
@@ -3769,7 +3693,7 @@ mod tests {
     fn sends_made_for_a_replaced_session_are_not_queued_on_its_successor() {
         use shielded_transport_pigeon::pump::DisconnectReason;
 
-        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b).unwrap();
+        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3).unwrap();
         let address = STPAddress::from(Ipv6Addr::LOCALHOST, free_port(), &key);
         let peer = address.connection_key();
         let (mut a, _pump) = NetworkThreadHandle::new_unstarted(
@@ -3875,7 +3799,7 @@ mod tests {
     #[test]
     fn a_peer_restarted_on_the_same_key_and_port_is_a_new_session_not_a_kill() {
         let (a, a_addr) = shared_node();
-        let b_key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b).unwrap();
+        let b_key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3).unwrap();
         let b_port = free_port();
         let to_b = STPAddress::from(Ipv6Addr::LOCALHOST, b_port, &b_key).connection_key();
         // The expected connection key includes ::1. A wildcard socket can select

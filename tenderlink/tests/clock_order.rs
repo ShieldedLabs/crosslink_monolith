@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 use tenderlink::{
-    BlockValue, CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b, ClosureToProposeNewBlock,
+    BlockValue, CONNECT_MAGIC1_PQ3, ClosureToProposeNewBlock,
     ClosureToPushDecidedBlock, ClosureToReadDecidedTip, ClosureToUpdatePeers,
     ClosureToValidateProposedBlock, HostTip, SortedRosterMember,
     engine::{
@@ -70,7 +70,7 @@ fn key(i: u8) -> SigningKey {
 }
 fn config() -> RuntimeConfig {
     let identity =
-        new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b).unwrap();
+        new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3).unwrap();
     let port = common::free_port();
     let transport =
         SharedTransport::new(vec![identity], port, None, (1_000_000, 512 * 1024, 8 << 20));
