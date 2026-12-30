@@ -1,0 +1,51 @@
+version = 1
+reviewer = "pmttavara"
+started = "2026-12-29T19:52:57.046682+00:00"
+completed = "2026-12-30T00:06:45.429313+00:00"
+revision = "d98c7362fa5787a4f94a6e0ba60dbdca8eb2cf01"
+book_tree = "c0b810b4e7a77bc348d8f1fac4a44f7461519a79"
+mode = "overview"
+origin = "interactive"
+seed = 8829767016725605532
+topic = ""
+requested_aspects = ["intent"]
+session = "82561fe82eac"
+
+[[review]]
+property = "TL-A001"
+aspect = "intent"
+target = ""
+verdict = "agree"
+fingerprint = "bb86b2975b62074ec1c44ba031b6f6a096ab3475f32d283ed62cd0a90a0244d0"
+question_id = "agreement-across-rounds"
+question_prompt = "At one BFT height, two groups produce decision certificates for different blocks,\none in round 1 and another in round 2. The roster stays fixed, faulty weight is\nat most one third, quorums require more than two thirds and correct signers retain\ntheir voting history. Can both certificates be valid?\n"
+question_options = ["They must identify the same block, even across rounds.", "Different blocks are allowed if the signer sets differ.", "Different blocks are allowed because the rounds differ.", "They must match only when both certificates reach the same node.", "Other — enter an answer", "I'm unsure", "Skip"]
+question_digest = "8e7d50c324d851582e80a67c73a14ef1c4918df799b72466ea52ead700527c7b"
+answer = "They must identify the same block, even across rounds."
+note = "The reviewer agrees that the protocol should never allow two different TFCs to be approved at one BFT height. If consensus spreads across several rounds, it must still settle on the same TFC. The question's phrase \"decision certificate\" confused the reviewer: a TFC is a certificate, and it does not include the quorum of signatures that signs off on it. (Agent's summary of the reviewer's words.)"
+
+[[review]]
+property = "P-019"
+aspect = "intent"
+target = ""
+verdict = "custom"
+fingerprint = "5be045010e668a7475b126e18df22cf68aadb850fe5dbc931cd36e594d28e9f3"
+question_id = "scenario-28fff53dd4c55535"
+question_prompt = "A node is about to vote on the next TFC. It needs two facts about the PoW block that the previous TFC finalized: that it has this block, and how much stake each finalizer has as of this block. The node keeps two copies of its chain state, and one is slightly newer. The older copy has the block. The newer copy has dropped it, so it has no stakes for it. What should the node do?"
+question_options = ["Read both facts from one copy. If that copy lacks either one, wait and don't vote.", "Read them from different copies if needed, as long as both are about the same block hash. If either is missing, wait and don't vote.", "Take the block from the older copy and carry on, counting the missing stakes as zero.", "Take the block from the older copy and vote using the stakes from the previous BFT height.", "Other — enter an answer", "I'm unsure", "Skip"]
+question_digest = "d25bbdc22129c5b44c71aac1adcb445eaf14f2e46c558b6130d8b25cad36a3aa"
+answer = "the node should halt. [Asked what \"halt\" means:] stop the whole node. im pretty sure this is the safest answer. If you have database finalized 1,000 blocks, forking below what crosslink has finalized, And there is no code or config or checkpoint of any kind, then the node should not just chug happily along, it should probably halt until the user manually intervenes to somehow specify that they either want the 1000 blocks or the crosslink finalized blocks."
+note = "The node should halt when it learns that B is finalized but has already discarded B for good. By \"halt\" the reviewer means stop the whole node, until its operator chooses which chain to follow. This differs from rule B4 of the draft finality ZIP, under which the node stops voting and keeps following proof of work. It must not vote using stakes it doesn't have. The reviewer was not asked about, and did not judge, whether stake and block data may be read from different copies."
+
+[[review]]
+property = "P-091"
+aspect = "intent"
+target = ""
+verdict = "custom"
+fingerprint = "a927de91e880e6d5d8d2e05b29a648f11edbf2e9b5652cc11eeb4c35739a497c"
+question_id = "scenario-4ddfd515beb428d6"
+question_prompt = "A node has a queue of work from its peers. One peer floods the queue with requests. An honest peer asks for a TFC that it is missing. What should our specification say about when the honest peer gets served?"
+question_options = ["State the conditions under which its request eventually gets a turn, and the conditions under which there is a limit on how long it waits.", "State only the conditions under which its request eventually gets a turn. No limit on the wait is needed.", "Require a fixed time limit that always holds, whatever the conditions.", "Say nothing. How a node shares its time between peers is up to each implementation.", "Other — enter an answer", "I'm unsure", "Skip"]
+question_digest = "cbc5799961d507de2a74ef2168d706a6ae2075634e7beaef8b2034f6f25cbb0c"
+answer = "D [Say nothing. How a node shares its time between peers is up to each implementation.] [After asking whether this is a consensus ZIP or a networking ZIP:] If it's a networking zip, it should be A. I thought it was a consensus zip"
+note = "The networking ZIP should state the conditions under which a waiting peer eventually gets served, and the conditions that limit its wait. The consensus ZIP should say nothing about how nodes share time between peers. This differs from both current drafts. The reviewer first chose \"say nothing\" believing the question was about the consensus ZIP."
