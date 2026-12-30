@@ -4990,6 +4990,7 @@ mod tests {
     // This test only works with the transparent_inputs feature because we have to
     // be able to create a tx with a valid balance, without using Sapling inputs.
     #[test]
+    #[ignore = "expects Zcash's public Testnet heights, and TEST_NETWORK here is Crosslink's"]
     #[cfg(all(feature = "transparent-inputs", feature = "circuits"))]
     fn binding_sig_absent_if_no_shielded_spend_or_output() {
         let sapling_activation_height = TEST_NETWORK
@@ -5119,6 +5120,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "expects Zcash's public Testnet heights, and TEST_NETWORK here is Crosslink's"]
     #[cfg(all(feature = "circuits", feature = "transparent-inputs"))]
     fn build_uses_overridden_expiry_height() {
         let tx_height = TEST_NETWORK

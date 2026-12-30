@@ -652,11 +652,10 @@ mod tests {
         PubKeyID(scheme::hash(&key.public_key().to_bytes()))
     }
 
-    /// A Crosslink block, and the certificate it carries. Its coinbase is mainnet block
-    /// 415,000's ([`BLOCK_MAINNET_415000`]), so its height is known: that block's header with
-    /// version 5, then its fat pointer, the `bft_info` of [`cited_vote`] and a certificate of
-    /// [`signers`]' tagged signatures of that vote, then 415,000's transactions. The signatures
-    /// are deterministic, so the bytes are the same on every run.
+    /// A Crosslink block, and the certificate it cites, whose signatures a node keeps beside the
+    /// block. Its coinbase is mainnet block 415,000's ([`BLOCK_MAINNET_415000`]), so its height is
+    /// known: that block's header with version 5, then the `bft_info` of [`cited_vote`] and the
+    /// bitmap of [`signers`], then 415,000's transactions.
     fn crosslink_block_415000() -> (Vec<u8>, Certificate) {
         let signed = signers().into_iter().map(|(position, key)| {
             let vote = Vote { validator_address: identity(&key), ..cited_vote() };
@@ -668,8 +667,7 @@ mod tests {
 
         let mut bytes = BLOCK_MAINNET_415000[..HEADER_415000_LEN].to_vec();
         bytes[..4].copy_from_slice(&5u32.to_le_bytes());
-        bytes.extend_from_slice(&cited_bft_info().0);
-        certificate.write(&mut bytes).unwrap();
+        bytes.extend_from_slice(&cited_bft_info().with_certificate(certificate.clone()).vote_and_signers());
         bytes.extend_from_slice(&BLOCK_MAINNET_415000[HEADER_415000_LEN..]);
         (bytes, certificate)
     }
@@ -715,8 +713,11 @@ mod tests {
         assert_eq!(block.claimed_height(), 415000.into());
         assert_eq!(block.vtx().len(), 1);
         assert_eq!(block.fat_pointer_to_tfc().bft_info(), cited_bft_info());
-        let certificate_read = &block.fat_pointer_to_tfc().certificate;
-        assert_eq!(certificate_read, &certificate);
+        assert!(block.fat_pointer_to_tfc().certificate.signatures().is_empty());
+        let mut signatures = Vec::new();
+        certificate.write_signatures(&mut signatures).unwrap();
+        let certificate_read = block.fat_pointer_to_tfc().certificate.read_signatures(&signatures[..]).unwrap();
+        assert_eq!(certificate_read, certificate);
         assert_eq!(certificate_read.positions().collect::<Vec<_>>(), [0, 5, 9]);
         let schemes: Vec<_> = certificate_read.signatures().iter().map(|s| s.scheme()).collect();
         assert_eq!(
@@ -724,7 +725,8 @@ mod tests {
             [scheme::Scheme::MlDsa44Ed25519, scheme::Scheme::Ed25519, scheme::Scheme::Blincs]
         );
 
-        // The certificate read back certifies the pointer's `bft_info` under the signers' keys.
+        // The block's pointer certifies its `bft_info` under the signers' keys once it has the
+        // signatures again.
         let roster: Vec<(usize, PubKeyID, scheme::PublicKey)> = signers()
             .iter()
             .map(|(position, key)| (*position, identity(key), key.public_key()))
@@ -735,7 +737,9 @@ mod tests {
                 .find(|(at, _, _)| *at == position)
                 .map(|(_, identity, key)| (*identity, key))
         };
-        assert!(block.fat_pointer_to_tfc().validate_signatures_with(&VoteNamespace::NIL, member));
+        assert!(!block.fat_pointer_to_tfc().validate_signatures_with(&VoteNamespace::NIL, member));
+        let cited = block.fat_pointer_to_tfc().bft_info().with_certificate(certificate_read);
+        assert!(cited.validate_signatures_with(&VoteNamespace::NIL, member));
 
         let mut encoded = Vec::with_capacity(block_bytes.len());
         block.write(&mut encoded).unwrap();

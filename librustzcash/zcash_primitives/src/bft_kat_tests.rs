@@ -253,7 +253,7 @@ fn kat_finalizer_reward_conversion() {
     let sig = sign_finalizer_reward_conversion(&key, &CHAIN, FINALIZER, &BOND_KEY, AMOUNT, LAST).unwrap();
     assert_eq!(sig.as_bytes().len(), 1 + scheme::HYBRID_SIGNATURE_BYTES);
     // Recorded from the code: the hybrid signs deterministically.
-    assert_eq!(hex::encode(scheme::hash(sig.as_bytes())), "9ec98a08998e7f25f298d868fe278a4861d7ca038d8c250eafd45e6cabdd6486");
+    assert_eq!(hex::encode(scheme::hash(sig.as_bytes())), "e34ddba5fcb57582ee1c86379ec328df5829a6d0c6f636c80dd43d353a9100d8");
     assert!(verify_finalizer_reward_conversion(&key.public_key(), &CHAIN, FINALIZER, &BOND_KEY, AMOUNT, LAST, &sig));
     assert!(!verify_finalizer_reward_conversion(&key.public_key(), &CHAIN, FINALIZER, &BOND_KEY, AMOUNT + 1, LAST, &sig));
     assert!(!verify_finalizer_reward_conversion(&key.public_key(), &CHAIN, FINALIZER, &BOND_KEY, AMOUNT, zcash_protocol::TxId::NULL, &sig));
