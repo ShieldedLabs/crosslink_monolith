@@ -18,7 +18,9 @@ It says that every line of the list is the hash of a vote, roster, signer bitmap
 Whoever checks it computes the lines from its own ledger, so these stay with that node:
 
 - the roster is the right one for the vote, no finalizer sits in it twice, and no stake is zero;
-- the certificates are in order, each on the one before, and none is listed twice.
+- the certificates are in order, each on the one before, and none is listed twice;
+- the list is the right chain's. A ledger has two, for the certificates TFCs carry and for those PoW blocks cite,
+  and both use this program and line. Where the two lists are equal, one proof is true of both.
 
 Stakes are below 2^52 zatoshis, which is more than all the ZEC there will ever be.
 

@@ -88,14 +88,22 @@ fn roster(rng: &mut Rng, seats: usize) -> Vec<Finalizer> {
         .collect()
 }
 
-/// A random vote signed by finalizers in a random order, up to the quorum or one signer short of it, or past it.
-fn certificate(rng: &mut Rng, roster: &[Finalizer], reach: bool) -> Batch {
-    let vote = Vote {
+fn random_vote(rng: &mut Rng) -> Vote {
+    Vote {
         namespace: rng.hash(),
         tfc_hash: rng.hash(),
         height: 1 + rng.next() / 2,
         round: PRECOMMIT | rng.next() as u32,
-    };
+    }
+}
+
+fn certificate(rng: &mut Rng, roster: &[Finalizer], reach: bool) -> Batch {
+    let vote = random_vote(rng);
+    certificate_of(rng, vote, roster, reach)
+}
+
+/// A vote signed by finalizers in a random order, up to the quorum or one signer short of it, or past it.
+fn certificate_of(rng: &mut Rng, vote: Vote, roster: &[Finalizer], reach: bool) -> Batch {
     let mut order: Vec<usize> = (0..roster.len()).collect();
     for i in (1..order.len()).rev() {
         order.swap(i, rng.below(i + 1));
@@ -418,6 +426,53 @@ fn random_chain() -> Result<()> {
         });
         if i < 3 || rng.below(4) == 0 {
             attack(&mut rng, &foreign, &steps)?;
+        }
+    }
+    Ok(())
+}
+
+/// A ledger's two chains: the certificate each TFC carries for its parent, and those that PoW blocks
+/// cite, which skip TFCs and may name other signers. Each proof is good for its own chain's list alone.
+#[test]
+fn random_ledgers() -> Result<()> {
+    init();
+    let mut rng = Rng::new();
+    for _ in 0..setting("LEDGERS").unwrap_or(3) {
+        let (mut tfc, mut pow): (Vec<Chain>, Vec<Chain>) = (vec![], vec![]);
+        let mut shared = 0;
+        let length = setting("LENGTH").unwrap_or_else(|| 2 + rng.next() % 7);
+        for height in 1..=length {
+            let seats = 1 + rng.below(8);
+            let finalizers = roster(&mut rng, seats);
+            let vote = Vote {
+                height,
+                ..random_vote(&mut rng)
+            };
+            let carried = certificate_of(&mut rng, vote, &finalizers, true);
+            let st = carried.statement().map_err(anyhow::Error::msg)?;
+            let quorum = prove_quorum(&carried)?;
+            tfc.push(Chain::extend(tfc.last(), &st, &quorum)?);
+            if rng.below(3) == 0 {
+                continue;
+            }
+            let cited = match rng.below(2) {
+                0 => carried,
+                _ => certificate_of(&mut rng, vote, &finalizers, true),
+            };
+            let cited_st = cited.statement().map_err(anyhow::Error::msg)?;
+            // Equal lines need one proof of the quorum.
+            let same = line(&cited_st)? == line(&st)?;
+            assert_eq!(same, cited_st == st);
+            shared += usize::from(same);
+            let quorum = if same { quorum } else { prove_quorum(&cited)? };
+            pow.push(Chain::extend(pow.last(), &cited_st, &quorum)?);
+        }
+        eprintln!("{length} TFCs, {} cited, {shared} proofs shared", pow.len());
+        for a in tfc.iter().chain(&pow) {
+            for b in tfc.iter().chain(&pow) {
+                let accepted = verify_chain(a.list.commitment(), &b.proof).is_ok();
+                assert_eq!(accepted, a.list == b.list, "a proof of another list");
+            }
         }
     }
     Ok(())
