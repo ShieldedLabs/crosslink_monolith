@@ -119,7 +119,7 @@ impl Vote {
     }
 
     /// The message of the historical u32 batches, which names no finalizer.
-    pub fn message(&self, key: &[u8; 48]) -> Hash {
+    pub fn message(&self, key: &[u8; pq_blincs::PK_BYTES]) -> Hash {
         *blake3::keyed_hash(&self.identity(), key).as_bytes()
     }
 
@@ -153,7 +153,7 @@ impl Context {
 }
 
 fn leaf_hash(row: &Seat) -> Check<Hash> {
-    if row.key.len() != 48 || row.stake == 0 {
+    if row.key.len() != pq_blincs::PK_BYTES || row.stake == 0 {
         return Err("bad roster entry");
     }
     Ok(derive(
