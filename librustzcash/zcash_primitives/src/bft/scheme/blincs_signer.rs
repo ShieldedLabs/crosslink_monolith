@@ -1,9 +1,10 @@
-//! Signs BLINCS signatures of the finalizers' shape, a layer of 14 levels under one of 20, which
-//! upstream's `blincs` cannot sign. It hashes with the kernels and counters `blincs-verify`
-//! exports, on every thread the machine has.
+//! Signs BLINCS signatures of two layers, which upstream's `blincs` cannot sign: the finalizers'
+//! shape, a layer of 14 levels under one of 20, and the bonds', 14 under 14. It hashes with the
+//! kernels and counters `blincs-verify` exports, on every thread the machine has.
 //!
-//! A signature builds one tree of 2^14 one-time keys, about 5 million hashes. Making a key builds
-//! the top tree of 2^20, about 325 million.
+//! A signature builds one bottom tree of 2^14 one-time keys, about 5 million hashes. Making a key
+//! builds the top tree: 2^20 (about 325 million hashes) for the finalizers' shape, 2^14 for the
+//! bonds'.
 
 use std::boxed::Box;
 use std::sync::Mutex;
@@ -19,27 +20,68 @@ use blincs_verify::__internal::{
     WOTS_STEPS,
 };
 
-use super::{BLINCS_PUBLIC_KEY_BYTES, BLINCS_SHAPE, BLINCS_SIGNATURE_BYTES};
+use super::{BLINCS_BOND_SHAPE, BLINCS_BOND_SIGNATURE_BYTES, BLINCS_PUBLIC_KEY_BYTES, BLINCS_SHAPE, BLINCS_SIGNATURE_BYTES};
 
 type Node = [u8; N];
 
-const BOTTOM_HEIGHT: u8 = 14;
-const TOP_HEIGHT: u8 = 20;
-const SHAPE: Shape = Shape::pack_const(&[BOTTOM_HEIGHT, TOP_HEIGHT]);
-const _: () = {
-    let shape = SHAPE.to_bytes();
-    assert!(shape[0] == BLINCS_SHAPE[0] && shape[1] == BLINCS_SHAPE[1] && shape[2] == BLINCS_SHAPE[2] && shape[3] == BLINCS_SHAPE[3]);
-    assert!(SHAPE.sig_len() == BLINCS_SIGNATURE_BYTES);
-};
-
 /// A thread builds a tree by tiles of 2^8 leaves. A key keeps the top tree's nodes from the tiles'
-/// roots up (128 KiB), and a signature builds again the one tile it needs.
+/// roots up (128 KiB for the finalizers' shape), and a signature builds again the one tile it needs.
 const TILE_HEIGHT: u8 = 8;
 const TILE: usize = 1 << TILE_HEIGHT;
-const TOP_TILES: usize = 1 << (TOP_HEIGHT - TILE_HEIGHT);
 
-/// The length of [`BlincsSigner::tree`].
-pub(super) const TREE_BYTES: usize = TOP_TILES * N;
+/// A hypertree of two layers, each at least a tile high.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Layers {
+    bottom: u8,
+    top: u8,
+}
+
+impl Layers {
+    /// The finalizers' hot and cold keys: 14 under 20, [`BLINCS_SHAPE`].
+    pub(super) const FINALIZER: Layers = Layers { bottom: 14, top: 20 };
+    /// Bond keys: 14 under 14, [`BLINCS_BOND_SHAPE`].
+    pub(super) const BOND: Layers = Layers { bottom: 14, top: 14 };
+
+    /// Any two layers, for tests of shapes the chain does not take.
+    #[cfg(test)]
+    pub(super) const fn new(bottom: u8, top: u8) -> Layers {
+        Layers { bottom, top }
+    }
+
+    const fn shape(self) -> Shape {
+        Shape::pack_const(&[self.bottom, self.top])
+    }
+
+    const fn top_tiles(self) -> usize {
+        1 << (self.top - TILE_HEIGHT)
+    }
+
+    /// The length of [`BlincsSigner::tree`].
+    pub(super) const fn tree_bytes(self) -> usize {
+        self.top_tiles() * N
+    }
+
+    pub(super) const fn signature_bytes(self) -> usize {
+        self.shape().sig_len()
+    }
+
+    /// The first four bytes of each of its signatures.
+    pub(super) const fn shape_bytes(self) -> [u8; 4] {
+        self.shape().to_bytes()
+    }
+}
+
+const fn same_shape(layers: Layers, bytes: [u8; 4], signature_bytes: usize) -> bool {
+    let shape = layers.shape().to_bytes();
+    shape[0] == bytes[0] && shape[1] == bytes[1] && shape[2] == bytes[2] && shape[3] == bytes[3]
+        && layers.signature_bytes() == signature_bytes
+        && layers.bottom >= TILE_HEIGHT && layers.top >= TILE_HEIGHT
+}
+const _: () = assert!(same_shape(Layers::FINALIZER, BLINCS_SHAPE, BLINCS_SIGNATURE_BYTES));
+const _: () = assert!(same_shape(Layers::BOND, BLINCS_BOND_SHAPE, BLINCS_BOND_SIGNATURE_BYTES));
+
+/// The length of [`BlincsSigner::tree`] for the finalizers' shape.
+pub(super) const TREE_BYTES: usize = Layers::FINALIZER.tree_bytes();
 
 /// One thread's space for the one-time keys of a tile.
 struct Scratch {
@@ -62,8 +104,9 @@ impl Scratch {
     }
 }
 
-/// What a seed gives for [`SHAPE`].
+/// What a seed gives for one shape.
 struct Secrets {
+    layers: Layers,
     p: [u8; 32],
     /// Keyed with `p`: every hash a verifier also makes.
     hash: Compressor,
@@ -102,10 +145,10 @@ fn write_path(tile: &[Node], upper: &[Node], leaf: usize, out: &mut [u8]) {
 }
 
 impl Secrets {
-    fn new(seed: &[u8; 32]) -> Secrets {
+    fn new(seed: &[u8; 32], layers: Layers) -> Secrets {
         ensure_init();
         let seed = Compressor::new(Mode::Keyed(seed));
-        let shape = SHAPE.to_bytes();
+        let shape = layers.shape().to_bytes();
         let p: [u8; 32] = *seed.compress_at(&shape, T_PK_SEED).as_bytes();
         let mut bound = [0; 36];
         bound[..32].copy_from_slice(&p);
@@ -115,6 +158,7 @@ impl Secrets {
             hash: Compressor::new(Mode::Keyed(&p)),
             leaves: secret(T_SK_TREE),
             salt: secret(T_SK_PRF),
+            layers,
             p,
         }
     }
@@ -227,33 +271,39 @@ impl Secrets {
 }
 
 impl BlincsSigner {
-    /// The key of `seed`. Builds the whole top tree: seconds.
-    pub(super) fn from_seed(seed: &[u8; 32]) -> BlincsSigner {
-        let secrets = Secrets::new(seed);
-        let top = secrets.upper_levels(1, TOP_HEIGHT, 0);
+    /// The key of `seed` in the shape `layers`. Builds the whole top tree: seconds for the
+    /// finalizers' shape, tens of milliseconds for the bonds'.
+    pub(super) fn from_seed(seed: &[u8; 32], layers: Layers) -> BlincsSigner {
+        let secrets = Secrets::new(seed, layers);
+        let top = secrets.upper_levels(1, layers.top, 0);
         BlincsSigner::with_top(secrets, top)
     }
 
     /// The key of `seed`, given what [`BlincsSigner::tree`] returned for it. `None` if `tree` is
     /// not this seed's, by its length and its first tile: a tree that is wrong elsewhere gives a
     /// key whose signatures do not verify.
-    pub(super) fn from_seed_and_tree(seed: &[u8; 32], tree: &[u8]) -> Option<BlincsSigner> {
-        if tree.len() != TREE_BYTES {
+    pub(super) fn from_seed_and_tree(seed: &[u8; 32], layers: Layers, tree: &[u8]) -> Option<BlincsSigner> {
+        if tree.len() != layers.tree_bytes() {
             return None;
         }
-        let secrets = Secrets::new(seed);
-        let mut top = vec![[0; N]; 2 * TOP_TILES];
-        top[TOP_TILES..].as_flattened_mut().copy_from_slice(tree);
-        if secrets.tile(1, TOP_HEIGHT, 0, 0, &mut Scratch::new())[1] != top[TOP_TILES] {
+        let secrets = Secrets::new(seed, layers);
+        let top_tiles = layers.top_tiles();
+        let mut top = vec![[0; N]; 2 * top_tiles];
+        top[top_tiles..].as_flattened_mut().copy_from_slice(tree);
+        if secrets.tile(1, layers.top, 0, 0, &mut Scratch::new())[1] != top[top_tiles] {
             return None;
         }
-        secrets.write_upper_levels(1, TOP_HEIGHT, 0, &mut top);
+        secrets.write_upper_levels(1, layers.top, 0, &mut top);
         Some(BlincsSigner::with_top(secrets, top))
     }
 
     fn with_top(secrets: Secrets, top: Vec<Node>) -> BlincsSigner {
-        let public_key = compute_vk(&secrets.p, &top[1], SHAPE.to_bytes());
+        let public_key = compute_vk(&secrets.p, &top[1], secrets.layers.shape().to_bytes());
         BlincsSigner { secrets, public_key, top }
+    }
+
+    pub(super) fn layers(&self) -> Layers {
+        self.secrets.layers
     }
 
     pub(super) fn public_key(&self) -> &[u8; BLINCS_PUBLIC_KEY_BYTES] {
@@ -263,38 +313,40 @@ impl BlincsSigner {
     /// The nodes from which [`BlincsSigner::from_seed_and_tree`] makes the key again at once. They
     /// tell nothing of the seed.
     pub(super) fn tree(&self) -> &[u8] {
-        self.top[TOP_TILES..].as_flattened()
+        self.top[self.secrets.layers.top_tiles()..].as_flattened()
     }
 
-    /// Signs `message` in `context`, of at most 255 bytes. The caller checks the signature before
-    /// it leaves the process: a hash that went wrong here could sign two things with one
-    /// one-time key.
-    pub(super) fn sign(&self, opt_rand: &[u8; 32], context: &[u8], message: &[u8]) -> Box<[u8; BLINCS_SIGNATURE_BYTES]> {
-        let Secrets { p, hash, salt, .. } = &self.secrets;
+    /// Signs `message` in `context`, of at most 255 bytes: [`Layers::signature_bytes`] long. The
+    /// caller checks the signature before it leaves the process: a hash that went wrong here could
+    /// sign two things with one one-time key.
+    pub(super) fn sign(&self, opt_rand: &[u8; 32], context: &[u8], message: &[u8]) -> Box<[u8]> {
+        let Secrets { layers, p, hash, salt, .. } = &self.secrets;
+        let Layers { bottom: bottom_height, top: top_height } = *layers;
+        let shape = layers.shape();
         let salt_key = salt.compress_at(opt_rand, T_H_SALT_IN);
         let mut salted = [0; 64];
         salted[..32].copy_from_slice(&hash_framed_slice::<8>(salt_key.as_bytes(), context, message));
         salted[32..].copy_from_slice(opt_rand);
         let r: [u8; 32] = *salt.compress_at(&salted, T_H_SALT_OUT).as_bytes();
-        let message_key = derive_k_msg(hash, &self.public_key, &r, SHAPE);
+        let message_key = derive_k_msg(hash, &self.public_key, &r, shape);
         let selector = derive_x(hash, &hash_framed_slice::<0>(&message_key, context, message), &r);
-        let (leaves, bottom_pos) = parse_selector(&selector, SHAPE);
+        let (leaves, bottom_pos) = parse_selector(&selector, shape);
 
-        let mut signature = Box::new([0; BLINCS_SIGNATURE_BYTES]);
+        let mut signature = vec![0; layers.signature_bytes()].into_boxed_slice();
         let (header, rest) = signature.split_at_mut(BASE_HEADER_LEN);
-        header[..4].copy_from_slice(&SHAPE.to_bytes());
+        header[..4].copy_from_slice(&shape.to_bytes());
         header[4..36].copy_from_slice(p);
         header[36..].copy_from_slice(&r);
         let (few_time, rest) = rest.split_at_mut(FORS_SECTION_LEN);
-        let (bottom, top) = rest.split_at_mut(WOTS_LAYER_LEN + usize::from(BOTTOM_HEIGHT) * N);
+        let (bottom, top) = rest.split_at_mut(WOTS_LAYER_LEN + usize::from(bottom_height) * N);
 
         let few_time_root = self.secrets.sign_few_time(bottom_pos, &leaves, few_time);
 
-        let top_pos = bottom_pos >> BOTTOM_HEIGHT;
-        let bottom_leaf = (bottom_pos - (top_pos << BOTTOM_HEIGHT)) as usize;
-        let bottom_tree = self.secrets.upper_levels(0, BOTTOM_HEIGHT, top_pos);
-        self.write_layer(0, BOTTOM_HEIGHT, top_pos, bottom_leaf, &few_time_root, &bottom_tree, bottom);
-        self.write_layer(1, TOP_HEIGHT, 0, top_pos as usize, &bottom_tree[1], &self.top, top);
+        let top_pos = bottom_pos >> bottom_height;
+        let bottom_leaf = (bottom_pos - (top_pos << bottom_height)) as usize;
+        let bottom_tree = self.secrets.upper_levels(0, bottom_height, top_pos);
+        self.write_layer(0, bottom_height, top_pos, bottom_leaf, &few_time_root, &bottom_tree, bottom);
+        self.write_layer(1, top_height, 0, top_pos as usize, &bottom_tree[1], &self.top, top);
         signature
     }
 

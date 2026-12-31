@@ -447,7 +447,7 @@ fn blincs_known_answers() {
     let field = |vector: &serde_json::Value, name: &str| unhex(vector[name].as_str().unwrap());
     // Every vector is of one seed.
     let seed: [u8; 32] = field(&vectors[0], "seed").try_into().unwrap();
-    let signer = blincs_signer::BlincsSigner::from_seed(&seed);
+    let signer = blincs_signer::BlincsSigner::from_seed(&seed, blincs_signer::Layers::FINALIZER);
     let public = *signer.public_key();
     for vector in vectors {
         assert_eq!((field(vector, "shape4"), field(vector, "seed")), (BLINCS_SHAPE.to_vec(), seed.to_vec()));
@@ -636,4 +636,58 @@ fn bench_signature_schemes() {
             scheme.signature_len(),
         );
     }
+}
+
+const OTHER_SHAPE_CONTEXT: &[u8] = b"other shape";
+const OTHER_SHAPE_MESSAGE: &[u8] = b"signed by a key of one shape";
+const OTHER_SHAPE_RANDOMNESS: &str = "Crosslink test BLINCS randomness";
+
+/// A bond key's signature and a hot key's, each by its own key.
+fn signatures_of_both_shapes() -> (BlincsBondKey, Box<[u8; BLINCS_BOND_SIGNATURE_BYTES]>, [u8; BLINCS_PUBLIC_KEY_BYTES], Box<[u8; BLINCS_SIGNATURE_BYTES]>) {
+    let bond = BlincsBondKey::from_seed([1; 32], OTHER_SHAPE_RANDOMNESS);
+    let bond_signature = bond.sign(OTHER_SHAPE_CONTEXT, OTHER_SHAPE_MESSAGE).unwrap();
+    let hot = hot_key(Scheme::Blincs, SEED, 0);
+    let (PublicKey::Blincs(hot_public), Signature::Blincs(hot_signature)) = (hot.public_key(), hot.sign(OTHER_SHAPE_CONTEXT, OTHER_SHAPE_MESSAGE).unwrap()) else {
+        unreachable!("a BLINCS hot key")
+    };
+    (bond, bond_signature, hot_public, hot_signature)
+}
+
+/// A bond signature is of the bonds' shape and a hot or cold key's of the finalizers': neither
+/// verifies as the other, though each is its own key's. A key of another shape whose signatures
+/// are as long as a bond's (13 under 15) signs none that a bond key would take. No scheme a hot or
+/// cold key may have takes the bond tag.
+#[test]
+fn blincs_signature_of_another_shape_is_refused() {
+    let (bond, bond_signature, hot_public, hot_signature) = signatures_of_both_shapes();
+    assert!(!blincs_verifies(&bond.public_key(), OTHER_SHAPE_CONTEXT, OTHER_SHAPE_MESSAGE, &bond_signature[..]), "a bond signature as a hot key's");
+    assert!(!blincs_bond_verifies(&hot_public, OTHER_SHAPE_CONTEXT, OTHER_SHAPE_MESSAGE, &hot_signature[..]), "a hot key's signature as a bond's");
+
+    let other = blincs_signer::BlincsSigner::from_seed(&[2; 32], blincs_signer::Layers::new(13, 15));
+    let other_signature = other.sign(&[3; 32], OTHER_SHAPE_CONTEXT, OTHER_SHAPE_MESSAGE);
+    assert_eq!(other_signature.len(), BLINCS_BOND_SIGNATURE_BYTES);
+    assert!(!blincs_bond_verifies(other.public_key(), OTHER_SHAPE_CONTEXT, OTHER_SHAPE_MESSAGE, &other_signature), "a signature of 13 under 15");
+
+    assert_eq!(Scheme::from_tag(BLINCS_BOND_TAG), None);
+    assert_eq!(Scheme::tagged_signature_len(BLINCS_BOND_TAG), None);
+    assert_eq!(Scheme::tagged_public_key_len(BLINCS_BOND_TAG), None);
+}
+
+#[test]
+fn blincs_signature_of_another_shape_is_refused_control() {
+    let (bond, bond_signature, hot_public, hot_signature) = signatures_of_both_shapes();
+    assert!(blincs_bond_verifies(&bond.public_key(), OTHER_SHAPE_CONTEXT, OTHER_SHAPE_MESSAGE, &bond_signature[..]));
+    assert!(bond_signature.starts_with(&BLINCS_BOND_SHAPE));
+    assert!(blincs_verifies(&hot_public, OTHER_SHAPE_CONTEXT, OTHER_SHAPE_MESSAGE, &hot_signature[..]));
+
+    // blincs-verify takes the other shape's signature under its own key: only the shape refuses it.
+    let other = blincs_signer::BlincsSigner::from_seed(&[2; 32], blincs_signer::Layers::new(13, 15));
+    let other_signature = other.sign(&[3; 32], OTHER_SHAPE_CONTEXT, OTHER_SHAPE_MESSAGE);
+    assert!(blincs_verify::VerifyingKey::from_bytes(*other.public_key()).verify(OTHER_SHAPE_CONTEXT, OTHER_SHAPE_MESSAGE, &other_signature).is_ok());
+
+    assert_eq!(Scheme::from_tag(Scheme::Blincs as u8), Some(Scheme::Blincs));
+    // A bond key's tree is 2^6 nodes, and makes the key again.
+    assert_eq!(bond.tree().len(), BLINCS_BOND_TREE_BYTES);
+    let kept = BlincsBondKey::from_seed_and_tree([1; 32], bond.tree(), OTHER_SHAPE_RANDOMNESS).unwrap();
+    assert_eq!(kept.public_key(), bond.public_key());
 }

@@ -138,16 +138,17 @@ impl<'de> serde::Deserialize<'de> for PubKeyID {
 
 /// A bond's unique public key: the key that signs every action on the bond, and the
 /// bond's identity in state. Not a finalizer key and not a txid. Its bytes are a tagged BLINCS
-/// public key: the tag [BondKey::BLINCS_TAG], then the 24-byte verifying key. Every key and
-/// signature of the post-quantum design carries its scheme's tag; a bond key may be of BLINCS
-/// alone, so no other tag makes one. Shown as hex of the tagged bytes in stored order, as a key
+/// public key of the bonds' shape, two layers of 14: the tag [BondKey::BLINCS_TAG], then the
+/// 24-byte verifying key. Every key and signature of the post-quantum design carries its scheme's
+/// tag; a bond key may be of this scheme alone, so no other tag makes one, and no hot or cold key
+/// has this tag. Shown as hex of the tagged bytes in stored order, as a key
 /// and not a hash.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BondKey([u8; BondKey::BYTES]);
 
 impl BondKey {
-    /// The scheme tag of BLINCS (`zcash_primitives::bft::scheme::Scheme::Blincs`).
-    pub const BLINCS_TAG: u8 = 4;
+    /// The scheme tag of BLINCS of the bonds' shape (`zcash_primitives::bft::scheme::BLINCS_BOND_TAG`).
+    pub const BLINCS_TAG: u8 = 5;
     /// A BLINCS verifying key's length.
     pub const BLINCS_KEY_BYTES: usize = 24;
     /// The tagged key's length.

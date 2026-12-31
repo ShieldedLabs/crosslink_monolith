@@ -4874,7 +4874,7 @@ mod tests {
             bond_salt: BondSalt([0x5a; 32]),
             tag: BondTag([0x5b; 32]),
             target_finalizer: FinalizerAddress { cold_key_hash: [0xf0; 32], intent_secret: [0xf1; 16] },
-            signature: Some(BondSignature::from_blincs(&[0x5c; zcash_primitives::bft::scheme::BLINCS_SIGNATURE_BYTES])),
+            signature: Some(BondSignature::from_blincs(&[0x5c; zcash_primitives::bft::scheme::BLINCS_BOND_SIGNATURE_BYTES])),
         };
         let bundle_type = create.bundle_type();
         let bundle = Bundle::from_parts(

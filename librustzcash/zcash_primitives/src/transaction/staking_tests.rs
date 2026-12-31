@@ -21,7 +21,7 @@ const BOND_TAG: BondTag = BondTag([0x17; 32]);
 
 /// A bond signature of fixed bytes; encodings do not verify it.
 fn bond_sig() -> Option<BondSignature> {
-    Some(BondSignature::from_blincs(&[0x13; scheme::BLINCS_SIGNATURE_BYTES]))
+    Some(BondSignature::from_blincs(&[0x13; scheme::BLINCS_BOND_SIGNATURE_BYTES]))
 }
 const SPENDS: TxId = TxId::from_bytes([0x14; 32]);
 const AMOUNT: u64 = 1_000_000;
@@ -122,7 +122,7 @@ fn random_action(rng: &mut StdRng, hot_keys: &[scheme::PublicKey], max_zats: u64
 }
 
 fn random_signature(rng: &mut StdRng) -> Option<BondSignature> {
-    let mut bytes = [0; scheme::BLINCS_SIGNATURE_BYTES];
+    let mut bytes = [0; scheme::BLINCS_BOND_SIGNATURE_BYTES];
     rng.fill(&mut bytes[..]);
     Some(BondSignature::from_blincs(&bytes))
 }
@@ -303,10 +303,10 @@ fn random_staking_faults_break_the_rule_they_should() {
 fn kat_staking_bundle_digests() {
     let [create, _, unbond, withdraw, redelegate] = actions();
     for (action, tag, len, digest) in [
-        (create, 1, 146, "64cac7a25a99d4a94651a75f888c3e1d209b51124b9b673ec9ad6225c0c210c7"),
-        (unbond, 6, 58, "ff86976547da2ebf8810f95869b9d9d8f2303312ca110dcbbf88209b9f523bc7"),
-        (withdraw, 7, 66, "86b04fa179fcd230073a0804212db428339ee9408741718cdd0469364f6b3229"),
-        (redelegate, 8, 154, "db543322177ecda796c01b165da1cfd531512b167a10c5dd6f3e75d43a9cea1f"),
+        (create, 1, 146, "21cc949eacca0146b1379746e8cbb8b882f2f4c0176f1ada6199a342bf572fa5"),
+        (unbond, 6, 58, "94c6dd38d2dec1e9815d576345cff13e907fd7496f08e23d7b1509e885f257ac"),
+        (withdraw, 7, 66, "c0fa1d74b2de9e16f809e1c1ebc07fa07e314b2abf7621e55b636b0db40c140d"),
+        (redelegate, 8, 154, "b886e410799e4f8b562bb8d9114147a78c611fa9bc2912253f8b487e26781cbb"),
     ] {
         let mut wire = Vec::new();
         action.write_effects(&mut wire).unwrap();
@@ -315,7 +315,7 @@ fn kat_staking_bundle_digests() {
     }
     assert_eq!(
         hex::encode(txid::hash_v7_staking_auth_bytes(&bond_sig().unwrap()).as_bytes()),
-        "6b9df26b256d1b5a970d8d9276468a5ecdb105a66c1268d0b5065a678abf46a8"
+        "8470069b000d3958d8334c45b45732f6443a231ceb828225ff1eff14b6cf5d1c"
     );
 }
 
@@ -327,20 +327,20 @@ const CONVERSION_JSON_PINNED_BELOW: &str = "pinned below";
 // array in its place.
 #[test]
 fn kat_staking_json() {
-    let signed = format!("[4{}]", ",19".repeat(scheme::BLINCS_SIGNATURE_BYTES));
+    let signed = format!("[{}{}]", BondKey::BLINCS_TAG, ",19".repeat(scheme::BLINCS_BOND_SIGNATURE_BYTES));
     for (action, expected) in actions().iter().zip([
-        r#"{"Create":{"amount_zats":1000000,"unique_pubkey":"04111111111111111111111111111111111111111111111111","bond_salt":"1212121212121212121212121212121212121212121212121212121212121212","tag":"1717171717171717171717171717171717171717171717171717171717171717","target_finalizer":"070707070707070707070707070707070707070707070707070707070707070787878787878787878787878787878787","signature":null}}"#,
+        r#"{"Create":{"amount_zats":1000000,"unique_pubkey":"05111111111111111111111111111111111111111111111111","bond_salt":"1212121212121212121212121212121212121212121212121212121212121212","tag":"1717171717171717171717171717171717171717171717171717171717171717","target_finalizer":"070707070707070707070707070707070707070707070707070707070707070787878787878787878787878787878787","signature":null}}"#,
         CONVERSION_JSON_PINNED_BELOW,
-        r#"{"Unbond":{"unique_pubkey":"04111111111111111111111111111111111111111111111111","signature":null,"spends":"1414141414141414141414141414141414141414141414141414141414141414"}}"#,
-        r#"{"Withdraw":{"amount_zats":1000000,"unique_pubkey":"04111111111111111111111111111111111111111111111111","signature":null,"spends":"1414141414141414141414141414141414141414141414141414141414141414"}}"#,
-        r#"{"Redelegate":{"unique_pubkey":"04111111111111111111111111111111111111111111111111","signature":null,"from_finalizer":"070707070707070707070707070707070707070707070707070707070707070787878787878787878787878787878787","to_finalizer":"080808080808080808080808080808080808080808080808080808080808080888888888888888888888888888888888","spends":"1414141414141414141414141414141414141414141414141414141414141414"}}"#,
+        r#"{"Unbond":{"unique_pubkey":"05111111111111111111111111111111111111111111111111","signature":null,"spends":"1414141414141414141414141414141414141414141414141414141414141414"}}"#,
+        r#"{"Withdraw":{"amount_zats":1000000,"unique_pubkey":"05111111111111111111111111111111111111111111111111","signature":null,"spends":"1414141414141414141414141414141414141414141414141414141414141414"}}"#,
+        r#"{"Redelegate":{"unique_pubkey":"05111111111111111111111111111111111111111111111111","signature":null,"from_finalizer":"070707070707070707070707070707070707070707070707070707070707070787878787878787878787878787878787","to_finalizer":"080808080808080808080808080808080808080808080808080808080808080888888888888888888888888888888888","spends":"1414141414141414141414141414141414141414141414141414141414141414"}}"#,
     ]) {
         if expected == CONVERSION_JSON_PINNED_BELOW {
             // Its hybrid signature is 2,485 bytes, written as a JSON array: pinned by its fields
             // up to the signature, then by the BLAKE3 hash of the whole.
             let json = json(&action.unsigned());
-            assert!(json.starts_with(r#"{"ConvertFinalizerReward":{"unique_pubkey":"04111111111111111111111111111111111111111111111111","signature":null,"bond_salt":"1212121212121212121212121212121212121212121212121212121212121212","tag":"1717171717171717171717171717171717171717171717171717171717171717","this_finalizer":"49a2b1a729c0bd34f67b485e0b59058f802ae0b96a0591c49bd781dfa6f8f4d8","amount_zats":123456789,"last_conversion":"1414141414141414141414141414141414141414141414141414141414141414","finalizer_signature":[3,"#), "{json}");
-            assert_eq!(hex::encode(crate::bft::scheme::hash(json.as_bytes())), "1666b314eebe6f3d8473f22bb2c7bbbb7bd656b05a22321b2f859e33e8530350");
+            assert!(json.starts_with(r#"{"ConvertFinalizerReward":{"unique_pubkey":"05111111111111111111111111111111111111111111111111","signature":null,"bond_salt":"1212121212121212121212121212121212121212121212121212121212121212","tag":"1717171717171717171717171717171717171717171717171717171717171717","this_finalizer":"49a2b1a729c0bd34f67b485e0b59058f802ae0b96a0591c49bd781dfa6f8f4d8","amount_zats":123456789,"last_conversion":"1414141414141414141414141414141414141414141414141414141414141414","finalizer_signature":[3,"#), "{json}");
+            assert_eq!(hex::encode(crate::bft::scheme::hash(json.as_bytes())), "e7eb81364f323096f8b4168df584f487cfa655d0ff91237ca828d2aed195e771");
             continue;
         }
         assert_eq!(json(&action.unsigned()), expected);
@@ -376,11 +376,12 @@ fn effects_with_key_tag(action: &StakingAction, tag: u8) -> Vec<u8> {
     wire
 }
 
-/// A staking action whose bond key is tagged with any scheme but BLINCS does not read.
+/// A staking action whose bond key is tagged with any scheme but the bonds' BLINCS does not read:
+/// a finalizer-shaped BLINCS key's tag included.
 #[test]
 fn staking_action_whose_bond_key_is_not_blincs_is_refused() {
     for action in actions() {
-        for tag in [0, Scheme::Ed25519 as u8, Scheme::MlDsa44Ed25519 as u8, 5] {
+        for tag in [0, Scheme::Ed25519 as u8, Scheme::MlDsa44Ed25519 as u8, Scheme::Blincs as u8, 0xff] {
             let wire = effects_with_key_tag(&action, tag);
             assert!(parse_effect(action.bundle_type(), BundleVariant::DEFAULT, &wire).is_err(), "{:?} tag {tag}", action.kind());
         }
@@ -390,7 +391,7 @@ fn staking_action_whose_bond_key_is_not_blincs_is_refused() {
 #[test]
 fn staking_action_whose_bond_key_is_not_blincs_is_refused_control() {
     for action in actions() {
-        let wire = effects_with_key_tag(&action, Scheme::Blincs as u8);
+        let wire = effects_with_key_tag(&action, BondKey::BLINCS_TAG);
         let read = parse_effect(action.bundle_type(), BundleVariant::DEFAULT, &wire).unwrap();
         assert_eq!(read, V7EffectBundleBytes::Staking(action.unsigned()));
     }

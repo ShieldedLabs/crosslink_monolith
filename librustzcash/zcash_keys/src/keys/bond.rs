@@ -88,8 +88,8 @@ impl BondSpendingKey {
     }
 
     /// A bond's permanent signing key, derived once at creation from the terms of
-    /// [`Self::derive_signing_key_seed`]. Takes seconds: a wallet derives it only for a bond
-    /// its viewing key detects ([`Self::recover_signing_key`]).
+    /// [`Self::derive_signing_key_seed`]. Takes tens of milliseconds: a wallet derives it only for
+    /// a bond its viewing key detects ([`Self::recover_signing_key`]).
     pub fn derive_signing_key(&self, target: &[u8; 32], amount_zats: u64, bond_salt: &BondSalt) -> BondSigningKey {
         signing_key_from_seed(self.derive_signing_key_seed(target, amount_zats, bond_salt))
     }
@@ -97,8 +97,8 @@ impl BondSpendingKey {
     /// The signing key for a bond this account created, from the creating action's terms, the
     /// `unique_pubkey` it published and its detection `tag`; `None` if the bond is not ours.
     /// This is the recovery test, and it needs nothing wallet-local beyond the account key. The
-    /// tag decides at once for a bond of another account; the key, which takes seconds, is
-    /// derived only for a bond the tag claims, and must then be the published one.
+    /// tag decides at once for a bond of another account; the key, which takes tens of
+    /// milliseconds, is derived only for a bond the tag claims, and must then be the published one.
     pub fn recover_signing_key(
         &self,
         target: &[u8; 32],
@@ -114,7 +114,7 @@ impl BondSpendingKey {
         (signing_key.public_key() == unique_pubkey).then_some(signing_key)
     }
 
-    /// The bond's `unique_pubkey`. Takes seconds, as [`Self::derive_signing_key`] does.
+    /// The bond's `unique_pubkey`. Takes as long as [`Self::derive_signing_key`] does.
     pub fn derive_pub_key(&self, target: &[u8; 32], amount_zats: u64, bond_salt: &BondSalt) -> BondKey {
         self.derive_signing_key(target, amount_zats, bond_salt).public_key()
     }
@@ -180,8 +180,8 @@ fn bond_terms(key: &[u8; 32], bond_key: &[u8], target: &[u8; 32], amount_zats: u
     material
 }
 
-/// The bond signing key of a BLINCS seed. Tests make each key once a run, as one takes seconds,
-/// and a wallet's tests sign for one bond many times.
+/// The bond signing key of a BLINCS seed. Tests make each key once a run, as a wallet's tests sign
+/// for one bond many times.
 #[cfg(not(all(feature = "std", any(test, feature = "test-dependencies"))))]
 fn signing_key_from_seed(seed: [u8; 32]) -> BondSigningKey {
     BondSigningKey::from_seed(seed)
@@ -203,7 +203,7 @@ fn signing_key_from_seed(seed: [u8; 32]) -> BondSigningKey {
 /// An account's bond viewing key, derived from its [`BondSpendingKey`]
 /// ([`BondSpendingKey::viewing_key`]). It computes and tests the detection tag every
 /// bond-creating action carries, so it finds the account's bonds on chain with one hash each,
-/// without the seconds a BLINCS key takes; it cannot sign for them.
+/// without making any BLINCS key; it cannot sign for them.
 ///
 /// `Debug` is redacted: the key links every bond of the account.
 #[derive(Clone)]
@@ -374,8 +374,8 @@ mod tests {
         let a = sk(ROOT_A);
         assert_eq!(hex::encode(seed(&a, &FINALIZER, AMOUNT, &SALT)), "1132163259231e41c022855a93ff6ff6a7e27177f75d042ab4381cdb9e3a58af");
         assert_eq!(hex::encode(a.viewing_key().as_bytes()), "e987d3278528eb30e19f2909bf0a43f034646ebcb9a6d777c3bb60780c4f39fa");
-        assert_eq!(hex::encode(a.viewing_key().tag(&OTHER_KEY, &FINALIZER, AMOUNT, &SALT).0), "2d9dc91060446b39bb73d686dafe7236b4e5b989c6c51ea46f943b3cc674f63f");
-        assert_eq!(format!("{}", a.derive_pub_key(&FINALIZER, AMOUNT, &SALT)), "04de60690943d4d3301343a66f2b534813fc83e29c49a6802f");
+        assert_eq!(hex::encode(a.viewing_key().tag(&OTHER_KEY, &FINALIZER, AMOUNT, &SALT).0), "b535b4064b36dbe04ebed8111d90f449a349328340089e31965bb280b3b99e7a");
+        assert_eq!(format!("{}", a.derive_pub_key(&FINALIZER, AMOUNT, &SALT)), "05265162bf2a3700918dda95e369b191afdc700a7901f763fd");
     }
 
     /// A bond made under one account must not be recoverable under another.

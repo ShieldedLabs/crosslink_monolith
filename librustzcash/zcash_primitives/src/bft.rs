@@ -1035,14 +1035,15 @@ impl std::fmt::Display for TMSig { fn fmt(&self, f: &mut std::fmt::Formatter<'_>
 
 /// A staking action's bond signature: the [BondKey]'s tagged BLINCS signature over the
 /// transaction's staking signature hash, in the context [BOND_SIGNATURE_CONTEXT]. Its bytes are
-/// the tag [BondKey::BLINCS_TAG], then the 4,948-byte signature; no other tag makes one. An
+/// the tag [BondKey::BLINCS_TAG], then the 4,852-byte BLINCS signature of the bonds' shape
+/// ([scheme::BLINCS_BOND_SHAPE]); no other tag makes one. An
 /// action no bond key has signed yet holds none ([crate::transaction::StakingAction::unsigned]).
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BondSignature(Box<[u8; BOND_SIGNATURE_BYTES]>);
 
-/// A tagged bond signature's length: 4,949 bytes.
-pub const BOND_SIGNATURE_BYTES: usize = 1 + scheme::BLINCS_SIGNATURE_BYTES;
-const _: () = assert!(BondKey::BLINCS_TAG == scheme::Scheme::Blincs as u8);
+/// A tagged bond signature's length: 4,853 bytes.
+pub const BOND_SIGNATURE_BYTES: usize = 1 + scheme::BLINCS_BOND_SIGNATURE_BYTES;
+const _: () = assert!(BondKey::BLINCS_TAG == scheme::BLINCS_BOND_TAG);
 const _: () = assert!(BondKey::BLINCS_KEY_BYTES == scheme::BLINCS_PUBLIC_KEY_BYTES);
 
 /// The context a bond key signs a staking action's signature hash in.
@@ -1057,7 +1058,7 @@ impl BondSignature {
     }
 
     /// The bond signature whose untagged BLINCS signature is `body`.
-    pub fn from_blincs(body: &[u8; scheme::BLINCS_SIGNATURE_BYTES]) -> BondSignature {
+    pub fn from_blincs(body: &[u8; scheme::BLINCS_BOND_SIGNATURE_BYTES]) -> BondSignature {
         let mut bytes = Box::new([0u8; BOND_SIGNATURE_BYTES]);
         bytes[0] = BondKey::BLINCS_TAG;
         bytes[1..].copy_from_slice(body);
@@ -1093,7 +1094,8 @@ impl<'de> serde::Deserialize<'de> for BondSignature {
 
 /// Whether `signature` is `bond_key`'s over the staking signature hash `sighash`.
 pub fn verify_bond_signature(bond_key: &BondKey, sighash: &[u8; 32], signature: &BondSignature) -> bool {
-    scheme::PublicKey::Blincs(bond_key.blincs_key()).verify_tagged(BOND_SIGNATURE_CONTEXT, sighash, signature.as_bytes())
+    // Both tags are BondKey::BLINCS_TAG by construction; the body is checked for the bonds' shape.
+    scheme::blincs_bond_verifies(&bond_key.blincs_key(), BOND_SIGNATURE_CONTEXT, sighash, &signature.as_bytes()[1..])
 }
 
 /// What signs staking actions for one bond: a [BondSigningKey], or a signer that keeps that key
@@ -1109,24 +1111,24 @@ pub trait BondSigner: Send + Sync {
 pub const BOND_RANDOMNESS_CONTEXT: &str = "Crosslink bond key v2 BLINCS randomness";
 
 /// A bond's BLINCS signing key, from the 32-byte BLINCS seed its owner derives
-/// (`zcash_keys::keys::BondSpendingKey::derive_signing_key`). Making one takes seconds; signing,
-/// tens of milliseconds. Cheap to clone: clones share the key.
+/// (`zcash_keys::keys::BondSpendingKey::derive_signing_key`). Making one takes tens of
+/// milliseconds, and so does signing. Cheap to clone: clones share the key.
 #[cfg(any(test, feature = "blincs-signing"))]
 #[derive(Clone)]
-pub struct BondSigningKey(std::sync::Arc<scheme::SeededBlincsKey>);
+pub struct BondSigningKey(std::sync::Arc<scheme::BlincsBondKey>);
 
 #[cfg(any(test, feature = "blincs-signing"))]
 impl BondSigningKey {
     /// The key whose BLINCS seed is `seed`, signing with randomness under
     /// [BOND_RANDOMNESS_CONTEXT].
     pub fn from_seed(seed: [u8; 32]) -> BondSigningKey {
-        BondSigningKey(std::sync::Arc::new(scheme::SeededBlincsKey::from_seed(seed, BOND_RANDOMNESS_CONTEXT)))
+        BondSigningKey(std::sync::Arc::new(scheme::BlincsBondKey::from_seed(seed, BOND_RANDOMNESS_CONTEXT)))
     }
 
     /// The key of [BondSigningKey::from_seed], at once from the tree it gave
     /// ([BondSigningKey::tree]); `None` if `tree` is plainly another key's.
     pub fn from_seed_and_tree(seed: [u8; 32], tree: &[u8]) -> Option<BondSigningKey> {
-        scheme::SeededBlincsKey::from_seed_and_tree(seed, tree, BOND_RANDOMNESS_CONTEXT).map(|key| BondSigningKey(std::sync::Arc::new(key)))
+        scheme::BlincsBondKey::from_seed_and_tree(seed, tree, BOND_RANDOMNESS_CONTEXT).map(|key| BondSigningKey(std::sync::Arc::new(key)))
     }
 
     pub fn public_key(&self) -> BondKey {
@@ -2059,7 +2061,7 @@ pub(crate) mod tests {
         assert!(full.starts_with(&format!("{:?}", key)["Pub{".len().."Pub{1f1e".len()]));
         let bond_key = BondKey::from_blincs(bytes[..24].try_into().unwrap());
         assert!(format!("{}", bond_key).starts_with(&format!("{:.4}", bond_key)));
-        assert_eq!(format!("{}", bond_key), "04000102030405060708090a0b0c0d0e0f1011121314151617", "tagged, in stored order");
+        assert_eq!(format!("{}", bond_key), "05000102030405060708090a0b0c0d0e0f1011121314151617", "tagged, in stored order");
         let bond_txid = zcash_protocol::TxId::from_bytes(bytes);
         assert!(format!("{}", bond_txid).starts_with(&format!("{:.4}", bond_txid)));
     }
@@ -2073,12 +2075,12 @@ pub(crate) mod tests {
             assert!(shown.contains(&format!("{{signer:{position} sig:{signature:?}}}")));
         }
         assert_eq!(format!("{}", TMSig([0xab; 64])), "ab".repeat(64));
-        let mut sig = [0u8; scheme::BLINCS_SIGNATURE_BYTES];
+        let mut sig = [0u8; scheme::BLINCS_BOND_SIGNATURE_BYTES];
         sig[0] = 1;
-        assert!(format!("{}", BondSignature::from_blincs(&sig)).starts_with("040100"));
+        assert!(format!("{}", BondSignature::from_blincs(&sig)).starts_with("050100"));
     }
 
-    /// A bond's BLINCS signing key, made once a run, as one takes seconds.
+    /// A bond's BLINCS signing key, made once a run.
     pub(crate) fn bond_signing_key(seed: [u8; 32]) -> BondSigningKey {
         static KEYS: std::sync::Mutex<Vec<([u8; 32], BondSigningKey)>> = std::sync::Mutex::new(Vec::new());
         let mut keys = KEYS.lock().unwrap();
@@ -2118,12 +2120,13 @@ pub(crate) mod tests {
         assert_eq!(kept.sign(&SIGHASH).unwrap(), signature);
     }
 
-    /// A bond key or bond signature of any scheme but BLINCS, or of the wrong length, is none.
+    /// A bond key or bond signature of any scheme but the bonds' BLINCS, or of the wrong length, is
+    /// none.
     #[test]
     fn bond_key_and_signature_of_another_scheme_or_length_are_refused() {
         let key = *BondKey::from_blincs([7; 24]).as_bytes();
-        let signature = *BondSignature::from_blincs(&[7; scheme::BLINCS_SIGNATURE_BYTES]).as_bytes();
-        for tag in [0, scheme::Scheme::Ed25519 as u8, scheme::Scheme::MlDsa44Ed25519 as u8, 5, 0xff] {
+        let signature = *BondSignature::from_blincs(&[7; scheme::BLINCS_BOND_SIGNATURE_BYTES]).as_bytes();
+        for tag in [0, scheme::Scheme::Ed25519 as u8, scheme::Scheme::MlDsa44Ed25519 as u8, scheme::Scheme::Blincs as u8, 0xff] {
             let mut other = key;
             other[0] = tag;
             assert_eq!(BondKey::from_bytes(&other), None, "key tag {tag}");
@@ -2145,12 +2148,12 @@ pub(crate) mod tests {
     #[test]
     fn bond_key_and_signature_of_another_scheme_or_length_are_refused_control() {
         let key = BondKey::from_blincs([7; 24]);
-        let signature = BondSignature::from_blincs(&[7; scheme::BLINCS_SIGNATURE_BYTES]);
+        let signature = BondSignature::from_blincs(&[7; scheme::BLINCS_BOND_SIGNATURE_BYTES]);
         assert_eq!(BondKey::from_bytes(key.as_bytes()), Some(key));
         assert_eq!(format!("{key}").parse::<BondKey>(), Ok(key));
         assert_eq!(format!("{key}").len(), 50);
         assert_eq!(BondSignature::from_bytes(signature.as_bytes()), Some(signature.clone()));
-        assert_eq!(signature.as_bytes().len(), 4_949);
+        assert_eq!(signature.as_bytes().len(), 4_853);
         assert_eq!(serde_json::from_str::<BondSignature>(&serde_json::to_string(&signature).unwrap()).unwrap(), signature);
         assert_eq!(serde_json::from_str::<BondKey>(&serde_json::to_string(&key).unwrap()).unwrap(), key);
     }
