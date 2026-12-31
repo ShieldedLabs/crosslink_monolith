@@ -6593,9 +6593,8 @@ mod tests {
                 };
                 let t_addr = if rng.random_ratio(1, 8) { TransparentAddress::ScriptHash([1; 20]) } else { TransparentAddress::PublicKeyHash([2; 20]) };
                 let age = match rng.random_range(0..4) {
-                    0 => 0,
-                    1 => 1,
-                    2 => rng.random_range(0..4),
+                    0 => rng.random_range(0..2),
+                    1 => rng.random_range(COINBASE_MATURITY - 3..=COINBASE_MATURITY),
                     _ => rng.random_range(0..1_000),
                 }.min(tip.0);
                 let recv_h = if rng.random_ratio(1, 20) { BlockHeight::MEMPOOL } else { BlockHeight(tip.0 - age) };

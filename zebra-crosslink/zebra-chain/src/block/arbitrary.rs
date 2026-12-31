@@ -13,7 +13,10 @@ use crate::{
     primitives::zcash_history::BlockCommitmentTreeRoots,
     serialization::{self, BytesInDisplayOrder},
     transaction::arbitrary::MAX_ARBITRARY_ITEMS,
-    transparent::{new_transaction_ordered_outputs, CoinbaseSpendRestriction},
+    transparent::{
+        new_transaction_ordered_outputs, CoinbaseSpendRestriction,
+        MIN_TRANSPARENT_COINBASE_MATURITY,
+    },
     work::{difficulty::CompactDifficulty, equihash},
 };
 
@@ -50,11 +53,8 @@ pub const PREVOUTS_CHAIN_HEIGHT: usize = 4;
 /// and chains which spend outputs created by previous spends.
 ///
 /// See [`block::arbitrary::PREVOUTS_CHAIN_HEIGHT`] for details.
-///
-/// Upstream derives this from [`crate::transparent::MIN_TRANSPARENT_COINBASE_MATURITY`]. Crosslink lowers that to 2,
-/// which would make these chains 6 blocks long, too short to reach the upgrade heights the
-/// proptests set, so this keeps the spec's maturity of 100.
-pub const MAX_PARTIAL_CHAIN_BLOCKS: usize = 100 + PREVOUTS_CHAIN_HEIGHT;
+pub const MAX_PARTIAL_CHAIN_BLOCKS: usize =
+    MIN_TRANSPARENT_COINBASE_MATURITY as usize + PREVOUTS_CHAIN_HEIGHT;
 
 impl Arbitrary for Height {
     type Parameters = ();

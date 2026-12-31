@@ -344,7 +344,6 @@ fn spender_index_rebuild_indexes_pq_inputs() {
 /// A coinbase PQ coin matures after `MIN_TRANSPARENT_COINBASE_MATURITY` blocks, like a legacy
 /// coinbase coin.
 #[test]
-#[ignore = "expects Zcash's coinbase maturity of 100 blocks, and Crosslink's is shorter"]
 fn coinbase_pq_coins_mature_after_100_blocks() {
     let _init_guard = zebra_test::init();
 

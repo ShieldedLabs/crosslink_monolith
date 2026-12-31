@@ -1111,6 +1111,7 @@ Every rule of NU7 and NU8 holds from block 1. Where: `zebra-crosslink/zebra-chai
 |---|---|
 | Block subsidy | 2.08333333 cTAZ, a third of the old one (ZIP 218) |
 | Funding streams | 12% to `tmNGjc7LeMadZawmuUJhCPfWb3k19EvpMBy` and 8% to `tmB55gaBchs8a1EgEz65Gw333KLp9reCDCq`, as transparent coinbase outputs. `main` pays 20% to one address |
+| Coinbase maturity | A coinbase output can be spent 100 blocks after the block that pays it, about 42 minutes. That covers mined rewards and funding stream outputs. `main` needs 2 blocks |
 | Split of what is left | From h2, half to the miner and half to staking; 90% of the staking half goes to bonds and 10% to finalizers. Below h2 all of it goes to the miner. That is about 1.667 cTAZ to the miner below h2 and 0.833 cTAZ from h2 on, before fees |
 | Staking half in the coinbase | A version 7 coinbase states it as a lockbox deposit with identifier 2, which is provisional. No lockbox holds it: leave it out of lockbox balances |
 | Transaction fees | 60% is removed from circulation (ZIP 235), as on Mainnet. The rest goes to the miner |

@@ -1795,9 +1795,9 @@ fn crosslink_wallet_views_across_reorg() {
     let key = TestKey::new(b"crosslink test miner");
     let miner = key.address();
     let mut left = bonded_start(&mut tf, regtest_network(&HARNESS_PARAMETERS));
+    let input = matured_coinbases(&mut tf, &mut left, &key, 2).remove(0);
     let mut right = left.clone();
     let common = left.tip.clone();
-    let input = left.mature_coinbase_for(&key).unwrap();
     let tx = transparent_spend(left.next_upgrade(), &key, input);
     let views = |tf: &mut TF| {
         for method in ["getbestblockhash", "getbestblockheightandhash",
@@ -1902,8 +1902,9 @@ fn crosslink_wallet_transaction_notification_via_http_rechecks_height_after_reor
     let key = TestKey::new(b"crosslink test miner");
     let miner = key.address();
     let mut left = bonded_start(&mut tf, regtest_network(&HARNESS_PARAMETERS));
+    let input = matured_coinbases(&mut tf, &mut left, &key, 1).remove(0);
     let mut right = left.clone();
-    let tx = transparent_spend(left.next_upgrade(), &key, left.mature_coinbase_for(&key).unwrap());
+    let tx = transparent_spend(left.next_upgrade(), &key, input);
     let original = left.next_block_with_txs(&miner, &[tx.clone()]);
     tf.push_instr_load_pow(&original, 0);
     for _ in 0..3 {
@@ -7534,6 +7535,11 @@ fn crosslink_spend_matured_coinbase_with_a_fee() {
     tf.push_instr_expect_mempool_absent(&spend, 0);
 
     let coin = bond_coins(&mut tf, &mut gen, 1)[0];
+    // Maturity takes longer than the first staking day lasts, so the bond waits for the second.
+    let staking = HARNESS_PARAMETERS.staking;
+    while (gen.tip.coinbase_height().unwrap().0 + 1) % staking.period >= staking.day_window {
+        tf.push_instr_load_pow(&gen.next_block(&miner), 0);
+    }
     let target = fixture_finalizer(b"staking-target");
     let bond_seed = b"funded-bond";
     let bond = staking_tx_create_bond_funded(

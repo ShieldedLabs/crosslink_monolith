@@ -58,9 +58,7 @@ use proptest_derive::Arbitrary;
 /// [7.1](https://zips.z.cash/protocol/nu5.pdf#txnencodingandconsensus)
 //
 // TODO: change type to HeightDiff
-// @Todo: Crosslink lowers this from 100 to 2 so coinbase can be spent sooner. The value
-// lives in librustzcash so the wallet reads the same one; see the tech-debt note there.
-pub const MIN_TRANSPARENT_COINBASE_MATURITY: u32 = zcash_protocol::consensus::COINBASE_MATURITY_BLOCKS;
+pub const MIN_TRANSPARENT_COINBASE_MATURITY: u32 = 100;
 
 /// The rate used to calculate the dust threshold, in zatoshis per 1000 bytes.
 ///

@@ -2,7 +2,7 @@
 # Time-dilated four-node local Crosslink network: four zebrads peered with each other, nodes 0
 # and 1 running the internal miner, one headless crosslink-wallet per node linked to it over STP
 # (wallet 0 holds the built-in faucet), and a bond from wallet 0 to each node's finalizer placed
-# before the bootstrap roster height, so all four finalize once BFT activates at height 1301.
+# before the bootstrap roster height, so all four finalize once BFT activates at height 1451.
 # Needs a built zebrad (cargo build -p zebrad), a built crosslink-wallet (cargo build --bin
 # crosslink-wallet in crosslink-wallet/), curl and jq. macOS and Linux.
 #
@@ -36,7 +36,7 @@ MULT=${MULT:-20}                    # time dilation: chain seconds per real seco
 BOND=10000000                       # 0.1 cTAZ, a power of ten as bonds must be
 SEND=5000000                        # wallet 0 -> wallet 2, before activation
 SEND2=1000000                       # wallet 0 -> wallet 3, after activation
-STAKING_HEIGHT=150; ROSTER_HEIGHT=300; ACTIVATION_HEIGHT=1301
+FUNDING_HEIGHT=150; STAKING_HEIGHT=300; ROSTER_HEIGHT=450; ACTIVATION_HEIGHT=1451
 SEEDS=("This is node one." "This is node two." "This is node three." "This is node four.")
 # Each node's peer key follows from its seed string alone (zebra-state new_network.rs).
 KEYS=(a_X7fW19cD-SRcKvYO6032rXALdcLx7LHvdp0CByW7I n3wA8tTe6ZQ0DUDUR1l6pfNCo3Qhl0HtpuuS4v3Ct_I
@@ -176,7 +176,8 @@ setup() {
   done
 
   #-- faucet -> wallet 0, wallet 0 -> wallet 2, then four bonds from wallet 0
-  [ "$(tip 0)" -lt 4 ] && rpc 0 generate '[4]' >/dev/null
+  # By the Crosslink activation height enough coinbase is mature, and no payment straddles the upgrade.
+  mine_to "$FUNDING_HEIGHT"
   say "faucet -> wallet0: $(wrpc 0 requestfaucetdonation "[{\"address\":\"${UA[0]}\"}]" | jq -c '.result // .error')"
   settle 0 $((4 * BOND + SEND + 1000000)) || return 1
   # The donation reply has no txid; the wallet logs each faucet transaction it sends, and the

@@ -35,8 +35,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ZAT = 100_000_000          # 1 cTAZ
 FAUCET_ZATS = ZAT // 2     # the normal faucet payment, 0.5 cTAZ
 STAKE_ZATS = 10 * ZAT      # a power of 10, bonds must be
-STAKING_HEIGHT = 150       # node0.toml.in: staking actions are illegal below it
-ROSTER_HEIGHT = 300        # ... and the bond should land before the roster height
+FUNDING_HEIGHT = 150       # node0.toml.in: Crosslink activates, and 50 rewards are mature
+STAKING_HEIGHT = 300       # ... the second staking day starts
+ROSTER_HEIGHT = 450        # ... and the bond should land before the roster height
 
 failures = []
 proc = None
@@ -391,8 +392,8 @@ def run(wallet, env):
             raise Abort("the wallet lacks the #300 wallet_spendable_funds fields")
 
     # ---- fund: enough mature coinbase for the faucet, then pay 0.5 cTAZ at a time
-    if tip() < 40:
-        generate(40 - tip())
+    if tip() < FUNDING_HEIGHT:
+        generate(FUNDING_HEIGHT - tip())
     # Faucet sends spend shielded notes, not coinbase directly. Wait for two automatic
     # 10 cTAZ shields and mature them before queuing donations (21 payments need 10.5).
     # Otherwise an accepted faucet request can be consumed before it can be funded.
@@ -443,7 +444,7 @@ def run(wallet, env):
 
     h = tip()
     if h < STAKING_HEIGHT:
-        generate(STAKING_HEIGHT - h)  # staking actions are illegal below the staking height
+        generate(STAKING_HEIGHT - h)  # staking actions are illegal outside a staking day
     wait_for("the wallet to see the tip", lambda: funds()["tip_height"] >= tip(), step=1)
 
     # ---- 1. exactly 10 cTAZ in 20 notes: no fee, so the stake must fail and must not broadcast

@@ -216,7 +216,7 @@ def run(root, zebrad, wallet_exe):
     say("both nodes answer")
 
     # The faucet's first shield needs ripe coinbase; a try without it waits 15 s for the next.
-    node(0, "generate", 40)
+    node(0, "generate", 110)
     for n in NODES:
         home = root / f"wallet{n}"
         home.mkdir()
