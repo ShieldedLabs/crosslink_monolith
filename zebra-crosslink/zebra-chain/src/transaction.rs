@@ -26,6 +26,7 @@ mod test_signing;
 pub mod test_signing_pq;
 #[cfg(any(test, feature = "proptest-impl"))]
 mod test_staking;
+mod test_bond_key;
 #[cfg(test)]
 mod test_signing_tests;
 #[cfg(test)]
@@ -51,6 +52,7 @@ pub use test_signing::V7Coinbase;
 pub use test_signing_pq::PqSigningKey;
 #[cfg(any(test, feature = "proptest-impl"))]
 pub use test_staking::{IronwoodCoin, IronwoodCoins};
+pub use test_bond_key::test_bond_signing_key;
 pub use unmined::{
     zip317, UnminedTx, UnminedTxId, VerifiedUnminedTx, MEMPOOL_TRANSACTION_COST_THRESHOLD,
 };
@@ -1760,7 +1762,15 @@ impl Transaction {
                     .is_bond_signed()
                     .then(|| V7AuthBundleBytes::Staking {
                         bundle_type,
-                        signature: action.signature(),
+                        // An action the test left unsigned gets a well-formed signature that
+                        // verifies under no key.
+                        signature: action.signature().cloned().unwrap_or_else(|| {
+                            use zcash_primitives::bft::{BondKey, BondSignature, BOND_SIGNATURE_BYTES};
+                            let mut bytes = vec![0; BOND_SIGNATURE_BYTES];
+                            bytes[0] = BondKey::BLINCS_TAG;
+                            BondSignature::from_bytes(&bytes)
+                                .expect("tagged bytes of a bond signature's length are one")
+                        }),
                     });
                 let effects = V7EffectBundleBytes::Staking(action.unsigned());
                 let bundle = uninterpreted::Bundle::from_parts(effects, auth)

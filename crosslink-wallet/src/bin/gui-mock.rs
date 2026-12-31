@@ -161,7 +161,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             WalletRosterMember{ pub_key: wallet::PubKeyID([0x99u8; 32]), voting_power: 100_000_000, txids: vec![], finalizer_address: None },
         ];
         let dummy_bond = |pk_byte: u8, finalizer: wallet::PubKeyID| (wallet::ScanBond {
-            pk: wallet::bft::BondKey([pk_byte; 32]),
+            pk: wallet::bft::BondKey::from_blincs([pk_byte; wallet::bft::BondKey::BLINCS_KEY_BYTES]),
             initial_val: 100_000_000,
             create_height: 0,
             create_txid: wallet::TxId::from_bytes([0; 32]),
@@ -179,8 +179,9 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 amount_zats: burned.initial_val,
                 unique_pubkey: burned.pk,
                 bond_salt: wallet::bft::BondSalt([0; 32]),
+                tag: wallet::bft::BondTag([0; 32]),
                 target_finalizer: named[0].1,
-                signature: wallet::bft::BondSignature::NIL,
+                signature: None,
             });
             let mut ws = wallet_state.lock().unwrap();
             // The list shows the last one first.

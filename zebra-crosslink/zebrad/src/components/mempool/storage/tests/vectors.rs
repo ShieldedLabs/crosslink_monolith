@@ -371,19 +371,25 @@ fn staking_transaction(
     .expect("verification should pass")
 }
 
+/// A bond key whose BLINCS key is the start of `bytes`.
+fn test_bond_key(bytes: [u8; 32]) -> zcash_primitives::bft::BondKey {
+    use zcash_primitives::bft::BondKey;
+    BondKey::from_blincs(bytes[..BondKey::BLINCS_KEY_BYTES].try_into().expect("a prefix of the key's length"))
+}
+
 fn unbonding(bond_key: [u8; 32]) -> zcash_primitives::transaction::StakingAction {
     zcash_primitives::transaction::StakingAction::Unbond {
-        unique_pubkey: zcash_primitives::bft::BondKey(bond_key),
-        signature: zcash_primitives::bft::BondSignature::NIL,
+        unique_pubkey: test_bond_key(bond_key),
+        signature: None,
         spends: zcash_primitives::transaction::TxId::from_bytes([0; 32]),
     }
 }
 
 fn conversion(bond_key: [u8; 32], finalizer: [u8; 32]) -> zcash_primitives::transaction::StakingAction {
     zcash_primitives::transaction::StakingAction::ConvertFinalizerReward {
-        unique_pubkey: zcash_primitives::bft::BondKey(bond_key),
-        signature: zcash_primitives::bft::BondSignature::NIL,
-        bond_salt: zcash_primitives::bft::BondSalt([0; 32]),
+        unique_pubkey: test_bond_key(bond_key),
+        signature: None,
+        bond_salt: zcash_primitives::bft::BondSalt([0; 32]), tag: zcash_primitives::bft::BondTag([0; 32]),
         this_finalizer: zcash_primitives::bft::PubKeyID(finalizer),
         amount_zats: 100,
         last_conversion: zcash_primitives::transaction::TxId::NULL,
@@ -460,6 +466,71 @@ fn mempool_holds_one_staking_action_per_bond() -> Result<()> {
     storage.clear_tip_rejections();
     storage.insert(second, Vec::new(), None)?;
     assert_eq!(storage.transaction_count(), 1);
+
+    Ok(())
+}
+
+/// A hot-key certificate for the identity of `cold_seed`'s stand-in cold key, of `key_version`. The
+/// mempool reads only its identity and version, so its keys and signature are stand-ins.
+fn certificate(cold_seed: u8, key_version: u64) -> zcash_primitives::transaction::StakingAction {
+    use zcash_primitives::bft::{
+        hot_key::{HotKeyCertificate, NODE_HOT_KEY_SCHEME},
+        scheme::{ColdPublicKey, ColdSignature, SecretKey, BLINCS_PUBLIC_KEY_BYTES, BLINCS_SIGNATURE_BYTES},
+    };
+    zcash_primitives::transaction::StakingAction::PublishHotKey(std::sync::Arc::new(HotKeyCertificate {
+        chain_id: [0; 32],
+        key_version,
+        hot_key: SecretKey::derive(NODE_HOT_KEY_SCHEME, &[4; 32], 0)
+            .expect("a 32-byte seed derives a hot key")
+            .public_key(),
+        cold_key: ColdPublicKey::Blincs([cold_seed; BLINCS_PUBLIC_KEY_BYTES]),
+        intent_commitment: [6; 32],
+        cold_signature: ColdSignature::Blincs(Box::new([7; BLINCS_SIGNATURE_BYTES])),
+    }))
+}
+
+fn storage_for_staking() -> Storage {
+    Storage::new(&config::Config {
+        tx_cost_limit: 160_000_000,
+        eviction_memory_time: EVICTION_MEMORY_TIME,
+        ..Default::default()
+    })
+}
+
+/// A hot-key certificate names no bond, so the mempool keys it by its identity: it holds one
+/// certificate per identity, and refuses a second of the same version.
+#[test]
+fn mempool_holds_one_hot_key_certificate_per_identity() -> Result<()> {
+    let _init_guard = zebra_test::init();
+    let mut storage = storage_for_staking();
+
+    storage.insert(staking_transaction(certificate(1, 1), 0), Vec::new(), None)?;
+    assert_eq!(
+        storage.insert(staking_transaction(certificate(1, 1), 1), Vec::new(), None),
+        Err(MempoolError::StorageEffectsTip(
+            SameEffectsTipRejectionError::BondActionConflict
+        ))
+    );
+    assert_eq!(storage.transaction_count(), 1);
+
+    Ok(())
+}
+
+/// A certificate for another identity, or of a higher version for the same one, and bond actions
+/// beside them, all fit: certificates and bonds are keyed apart.
+#[test]
+fn mempool_holds_one_hot_key_certificate_per_identity_control() -> Result<()> {
+    let _init_guard = zebra_test::init();
+    let mut storage = storage_for_staking();
+
+    storage.insert(staking_transaction(certificate(1, 1), 0), Vec::new(), None)?;
+    storage.insert(staking_transaction(certificate(2, 1), 0), Vec::new(), None)?;
+    storage.insert(staking_transaction(unbonding([1; 32]), 0), Vec::new(), None)?;
+    storage.insert(staking_transaction(unbonding([2; 32]), 0), Vec::new(), None)?;
+    assert_eq!(storage.transaction_count(), 4);
+    // The higher version replaces the one held for its identity.
+    storage.insert(staking_transaction(certificate(1, 2), 0), Vec::new(), None)?;
+    assert_eq!(storage.transaction_count(), 4);
 
     Ok(())
 }

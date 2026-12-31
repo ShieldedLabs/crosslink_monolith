@@ -1,4 +1,7 @@
-use zcash_protocol::bft::{BondKey, BondSalt};
+use alloc::vec::Vec;
+
+use subtle::ConstantTimeEq;
+use zcash_primitives::bft::{scheme, BondKey, BondSalt, BondSigningKey, BondTag};
 
 /// An account's bond authority: the secret every one of its bond keys descends
 /// from.
@@ -37,7 +40,10 @@ impl BondSpendingKey {
     /// one cannot rot.
     pub const DEV_KEY_IS_BLAKE3_INSTEAD_OF_ZIP32: bool = true; // TODO(@prod): decide
     pub const BOND_ROOT_BLAKE3_CONTEXT: &str = "Crosslink bond root v1";
-    pub const BOND_KEY_DERIVATION_CONTEXT: &str = "Crosslink bond key v1";
+    /// The BLAKE3 key-derivation context of a bond key's 32-byte BLINCS seed.
+    pub const BOND_KEY_SEED_CONTEXT: &str = "Crosslink bond key v2 BLINCS seed";
+    /// The BLAKE3 key-derivation context of the bond viewing key.
+    pub const BOND_VIEWING_KEY_CONTEXT: &str = "Crosslink bond viewing key v1";
     /// Applied by both schemes, so an input valid under one is valid under the other.
     /// `ChildIndex::hardened` panics above the account bound.
     const BOND_ROOT_SEED_MIN: usize = 32;
@@ -65,67 +71,60 @@ impl BondSpendingKey {
             && account_id < Self::BOND_ROOT_ACCOUNT_MAX
     }
 
-    // Material layout for `derive_signing_key`, as cumulative offsets so the slices and the
-    // total come from one chain and cannot drift apart.
-    const ROOT_O: usize = 0;
-    const TARGET_O: usize = Self::ROOT_O + size_of::<Self>();
-    const AMOUNT_O: usize = Self::TARGET_O + size_of::<[u8; 32]>();
-    const SALT_O: usize = Self::AMOUNT_O + size_of::<u64>();
-    const BOND_KEY_MATERIAL_LEN: usize = Self::SALT_O + size_of::<[u8; 32]>();
-
-    /// A bond's permanent identity, derived once at creation. `target` is the 32 bytes the
-    /// original create action names its finalizer by (`StakingAction::bond_terms`: a Create's
-    /// cold-key hash `K`, a ConvertFinalizerReward's identity), not wherever a later redelegate moved the bond.
+    /// The 32-byte BLINCS seed of a bond's key: [`scheme::derive`] under
+    /// [`Self::BOND_KEY_SEED_CONTEXT`] of this key, `target`, `amount_zats` (u64 LE) and
+    /// `bond_salt`. `target` is the 32 bytes the bond's creating action names its finalizer by
+    /// (`StakingAction::bond_terms`: a Create's cold-key hash `K`, a ConvertFinalizerReward's
+    /// identity), not wherever a later redelegate moved the bond.
     ///
     /// `bond_salt` separates two bonds identical in every other input, which would otherwise
     /// collide on one key and be rejected as a duplicate. Carrying it on the wire is what lets
     /// recovery need nothing wallet-local: read the salt, target and amount off the create
     /// action and derive.
-    pub fn derive_signing_key(
-        &self,
-        target: &[u8; 32],
-        amount_zats: u64,
-        bond_salt: &BondSalt,
-    ) -> ed25519_zebra::SigningKey {
-        let mut material = [0u8; Self::BOND_KEY_MATERIAL_LEN];
-        material[Self::ROOT_O..Self::TARGET_O].copy_from_slice(&self.0);
-        material[Self::TARGET_O..Self::AMOUNT_O].copy_from_slice(target);
-        material[Self::AMOUNT_O..Self::SALT_O].copy_from_slice(&amount_zats.to_le_bytes());
-        material[Self::SALT_O..].copy_from_slice(&bond_salt.0);
-
-        let seed = blake3::derive_key(Self::BOND_KEY_DERIVATION_CONTEXT, &material);
-        ed25519_zebra::SigningKey::from(seed)
+    pub fn derive_signing_key_seed(&self, target: &[u8; 32], amount_zats: u64, bond_salt: &BondSalt) -> [u8; 32] {
+        let mut seed = [0u8; 32];
+        scheme::derive(Self::BOND_KEY_SEED_CONTEXT, &bond_terms(&self.0, &[], target, amount_zats, bond_salt), &mut seed);
+        seed
     }
 
-    /// The signing key for a bond this account created, from the create action's terms and
-    /// the `unique_pubkey` it published; `None` if that key is not ours. This is the recovery
-    /// test, and it needs nothing wallet-local beyond the account key.
+    /// A bond's permanent signing key, derived once at creation from the terms of
+    /// [`Self::derive_signing_key_seed`]. Takes tens of milliseconds: a wallet derives it only for
+    /// a bond its viewing key detects ([`Self::recover_signing_key`]).
+    pub fn derive_signing_key(&self, target: &[u8; 32], amount_zats: u64, bond_salt: &BondSalt) -> BondSigningKey {
+        signing_key_from_seed(self.derive_signing_key_seed(target, amount_zats, bond_salt))
+    }
+
+    /// The signing key for a bond this account created, from the creating action's terms, the
+    /// `unique_pubkey` it published and its detection `tag`; `None` if the bond is not ours.
+    /// This is the recovery test, and it needs nothing wallet-local beyond the account key. The
+    /// tag decides at once for a bond of another account; the key, which takes tens of
+    /// milliseconds, is derived only for a bond the tag claims, and must then be the published one.
     pub fn recover_signing_key(
         &self,
         target: &[u8; 32],
         amount_zats: u64,
         bond_salt: &BondSalt,
         unique_pubkey: BondKey,
-    ) -> Option<ed25519_zebra::SigningKey> {
-        let signing_key = self.derive_signing_key(target, amount_zats, bond_salt);
-        let pub_key = ed25519_zebra::VerificationKeyBytes::from(&signing_key);
-
-        if <[u8; 32]>::from(pub_key) != unique_pubkey.0 {
+        tag: &BondTag,
+    ) -> Option<BondSigningKey> {
+        if !self.viewing_key().detects(tag, &unique_pubkey, target, amount_zats, bond_salt) {
             return None;
         }
-
-        Some(signing_key)
+        let signing_key = self.derive_signing_key(target, amount_zats, bond_salt);
+        (signing_key.public_key() == unique_pubkey).then_some(signing_key)
     }
 
-    /// The bond's `unique_pubkey`.
-    pub fn derive_pub_key(
-        &self,
-        target: &[u8; 32],
-        amount_zats: u64,
-        bond_salt: &BondSalt,
-    ) -> ed25519_zebra::VerificationKeyBytes {
-        let signing_key = self.derive_signing_key(target, amount_zats, bond_salt);
-        ed25519_zebra::VerificationKeyBytes::from(&signing_key)
+    /// The bond's `unique_pubkey`. Takes as long as [`Self::derive_signing_key`] does.
+    pub fn derive_pub_key(&self, target: &[u8; 32], amount_zats: u64, bond_salt: &BondSalt) -> BondKey {
+        self.derive_signing_key(target, amount_zats, bond_salt).public_key()
+    }
+
+    /// The account's bond viewing key: [`scheme::derive`] of this key under
+    /// [`Self::BOND_VIEWING_KEY_CONTEXT`]. It finds the account's bonds and cannot sign for them.
+    pub fn viewing_key(&self) -> BondViewingKey {
+        let mut key = [0u8; 32];
+        scheme::derive(Self::BOND_VIEWING_KEY_CONTEXT, &self.0, &mut key);
+        BondViewingKey(key)
     }
 
     pub fn from_seed(seed: &[u8], account_id: u32) -> Option<Self> {
@@ -169,69 +168,199 @@ impl BondSpendingKey {
     }
 }
 
+/// What a bond's key seed and its detection tag are derived from: `prefix` (the bond spending
+/// key, or the viewing key and the bond key), then the creating action's terms.
+fn bond_terms(key: &[u8; 32], bond_key: &[u8], target: &[u8; 32], amount_zats: u64, bond_salt: &BondSalt) -> Vec<u8> {
+    let mut material = Vec::with_capacity(32 + bond_key.len() + 32 + 8 + 32);
+    material.extend_from_slice(key);
+    material.extend_from_slice(bond_key);
+    material.extend_from_slice(target);
+    material.extend_from_slice(&amount_zats.to_le_bytes());
+    material.extend_from_slice(&bond_salt.0);
+    material
+}
+
+/// The bond signing key of a BLINCS seed. Tests make each key once a run, as a wallet's tests sign
+/// for one bond many times.
+#[cfg(not(all(feature = "std", any(test, feature = "test-dependencies"))))]
+fn signing_key_from_seed(seed: [u8; 32]) -> BondSigningKey {
+    BondSigningKey::from_seed(seed)
+}
+
+#[cfg(all(feature = "std", any(test, feature = "test-dependencies")))]
+fn signing_key_from_seed(seed: [u8; 32]) -> BondSigningKey {
+    use std::sync::Mutex;
+    static KEYS: Mutex<Vec<([u8; 32], BondSigningKey)>> = Mutex::new(Vec::new());
+    if let Some((_, key)) = KEYS.lock().unwrap().iter().find(|(known, _)| *known == seed) {
+        return key.clone();
+    }
+    // Made outside the lock, so tests that need different keys make them at once.
+    let key = BondSigningKey::from_seed(seed);
+    KEYS.lock().unwrap().push((seed, key.clone()));
+    key
+}
+
+/// An account's bond viewing key, derived from its [`BondSpendingKey`]
+/// ([`BondSpendingKey::viewing_key`]). It computes and tests the detection tag every
+/// bond-creating action carries, so it finds the account's bonds on chain with one hash each,
+/// without making any BLINCS key; it cannot sign for them.
+///
+/// `Debug` is redacted: the key links every bond of the account.
+#[derive(Clone)]
+pub struct BondViewingKey([u8; 32]);
+
+impl core::fmt::Debug for BondViewingKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("BondViewingKey(<redacted>)")
+    }
+}
+
+impl BondViewingKey {
+    /// The BLAKE3 key-derivation context of a bond's detection tag.
+    pub const BOND_TAG_CONTEXT: &str = "Crosslink bond tag v1";
+
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// The detection tag of the bond `bond_key` that a creating action makes on the terms
+    /// `target`, `amount_zats` and `bond_salt` (those of
+    /// [`BondSpendingKey::derive_signing_key_seed`]): [`scheme::derive`] under
+    /// [`Self::BOND_TAG_CONTEXT`] of this key, the tagged bond key, `target`, `amount_zats`
+    /// (u64 LE) and `bond_salt`. Since it covers the key and the terms, a tag copied onto any
+    /// other bond, or onto this key under other terms, does not match there.
+    pub fn tag(&self, bond_key: &BondKey, target: &[u8; 32], amount_zats: u64, bond_salt: &BondSalt) -> BondTag {
+        let mut tag = [0u8; 32];
+        scheme::derive(Self::BOND_TAG_CONTEXT, &bond_terms(&self.0, bond_key.as_bytes(), target, amount_zats, bond_salt), &mut tag);
+        BondTag(tag)
+    }
+
+    /// Whether `tag` is this key's tag of the bond `bond_key` on these terms, so the bond is
+    /// this account's.
+    pub fn detects(&self, tag: &BondTag, bond_key: &BondKey, target: &[u8; 32], amount_zats: u64, bond_salt: &BondSalt) -> bool {
+        self.tag(bond_key, target, amount_zats, bond_salt).0.ct_eq(&tag.0).into()
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BondKey, BondSalt, BondSpendingKey};
-    use ed25519_zebra::{VerificationKey, VerificationKeyBytes};
+    use super::{BondKey, BondSalt, BondSpendingKey, BondTag};
+    use zcash_primitives::bft::verify_bond_signature;
 
     const ROOT_A: [u8; 32] = [0xa1; 32];
     const ROOT_B: [u8; 32] = [0xb2; 32];
     const FINALIZER: [u8; 32] = [0xf0; 32];
+    const AMOUNT: u64 = 100_000;
     const SALT: BondSalt = BondSalt([0x5a; 32]);
     const SEED: [u8; 32] = [0x7c; 32];
+    /// A bond key no test derives, for tests of the tag alone, which need no BLINCS key.
+    const OTHER_KEY: BondKey = BondKey::from_blincs([0x3d; 24]);
 
     fn sk(bytes: [u8; 32]) -> BondSpendingKey {
         BondSpendingKey::from_bytes(bytes)
     }
 
-    fn pub_key(root: &BondSpendingKey, salt: &BondSalt) -> [u8; 32] {
-        <[u8; 32]>::from(root.derive_pub_key(&FINALIZER, 100_000, salt))
+    fn seed(root: &BondSpendingKey, target: &[u8; 32], amount_zats: u64, salt: &BondSalt) -> [u8; 32] {
+        root.derive_signing_key_seed(target, amount_zats, salt)
     }
 
-    /// The published bond key is a real verification key over a usable secret.
+    /// The published bond key is a BLINCS key whose signatures verify as bond signatures.
     #[test]
     fn pub_key_matches_its_signing_key() {
         let root = sk(ROOT_A);
-        let signing_key = root.derive_signing_key(&FINALIZER, 100_000, &SALT);
-        let pk = root.derive_pub_key(&FINALIZER, 100_000, &SALT);
+        let signing_key = root.derive_signing_key(&FINALIZER, AMOUNT, &SALT);
+        let pk = root.derive_pub_key(&FINALIZER, AMOUNT, &SALT);
+        assert_eq!(signing_key.public_key(), pk);
 
-        assert_eq!(VerificationKeyBytes::from(&signing_key), pk);
-
-        let sig = signing_key.sign(b"bond key liveness");
-        let vk = VerificationKey::try_from(pk).expect("derived key is valid");
-        assert!(vk.verify(&sig, b"bond key liveness").is_ok());
+        let sighash = [0x42; 32];
+        let sig = signing_key.sign(&sighash).unwrap();
+        assert!(verify_bond_signature(&pk, &sighash, &sig));
     }
 
     /// Varying the salt alone is what lets one account bond the same amount to the same
     /// finalizer twice without colliding on a key consensus rejects as a duplicate.
     #[test]
     fn every_input_separates_keys() {
-        let base = pub_key(&sk(ROOT_A), &SALT);
+        let base = seed(&sk(ROOT_A), &FINALIZER, AMOUNT, &SALT);
 
-        assert_ne!(base, pub_key(&sk(ROOT_B), &SALT));
-        assert_ne!(base, <[u8; 32]>::from(sk(ROOT_A).derive_pub_key(&[0xf1; 32], 100_000, &SALT)));
-        assert_ne!(base, <[u8; 32]>::from(sk(ROOT_A).derive_pub_key(&FINALIZER, 100_001, &SALT)));
-        assert_ne!(base, pub_key(&sk(ROOT_A), &BondSalt([0x5b; 32])));
+        assert_ne!(base, seed(&sk(ROOT_B), &FINALIZER, AMOUNT, &SALT));
+        assert_ne!(base, seed(&sk(ROOT_A), &[0xf1; 32], AMOUNT, &SALT));
+        assert_ne!(base, seed(&sk(ROOT_A), &FINALIZER, AMOUNT + 1, &SALT));
+        assert_ne!(base, seed(&sk(ROOT_A), &FINALIZER, AMOUNT, &BondSalt([0x5b; 32])));
     }
 
-    /// Recovery needs nothing but the create terms as they appear on chain.
+    /// Recovery needs nothing but the creating action's terms, key and tag as they appear on
+    /// chain.
     #[test]
     fn recovers_own_bond_from_its_terms_alone() {
-        let published = pub_key(&sk(ROOT_A), &SALT);
+        let root = sk(ROOT_A);
+        let published = root.derive_pub_key(&FINALIZER, AMOUNT, &SALT);
+        let tag = root.viewing_key().tag(&published, &FINALIZER, AMOUNT, &SALT);
 
-        let recovered = sk(ROOT_A)
-            .recover_signing_key(&FINALIZER, 100_000, &SALT, BondKey(published))
+        let recovered = root
+            .recover_signing_key(&FINALIZER, AMOUNT, &SALT, published, &tag)
             .expect("our own bond");
-        assert_eq!(<[u8; 32]>::from(VerificationKeyBytes::from(&recovered)), published);
+        assert_eq!(recovered.public_key(), published);
 
-        assert!(sk(ROOT_B).recover_signing_key(&FINALIZER, 100_000, &SALT, BondKey(published)).is_none());
+        assert!(sk(ROOT_B).recover_signing_key(&FINALIZER, AMOUNT, &SALT, published, &tag).is_none());
         // a scrambled salt no longer derives to the published key, so it must stay in the txid
-        assert!(sk(ROOT_A).recover_signing_key(&FINALIZER, 100_000, &BondSalt([0x5b; 32]), BondKey(published)).is_none());
+        assert!(root.recover_signing_key(&FINALIZER, AMOUNT, &BondSalt([0x5b; 32]), published, &tag).is_none());
+    }
+
+    /// A tag the viewing key made for a key it did not derive claims the bond, and recovery
+    /// still refuses it: the derived key must be the published one.
+    #[test]
+    fn recovery_refuses_a_tagged_key_that_is_not_ours() {
+        let root = sk(ROOT_A);
+        let tag = root.viewing_key().tag(&OTHER_KEY, &FINALIZER, AMOUNT, &SALT);
+        assert!(root.recover_signing_key(&FINALIZER, AMOUNT, &SALT, OTHER_KEY, &tag).is_none());
+    }
+
+    /// The viewing key detects its own account's bonds and no other account's.
+    #[test]
+    fn viewing_key_detects_only_its_own_bonds() {
+        let ours = sk(ROOT_A).viewing_key();
+        let theirs = sk(ROOT_B).viewing_key();
+        let tag = ours.tag(&OTHER_KEY, &FINALIZER, AMOUNT, &SALT);
+        assert!(!theirs.detects(&tag, &OTHER_KEY, &FINALIZER, AMOUNT, &SALT));
+        assert!(!ours.detects(&theirs.tag(&OTHER_KEY, &FINALIZER, AMOUNT, &SALT), &OTHER_KEY, &FINALIZER, AMOUNT, &SALT));
+        assert!(!ours.detects(&BondTag([0; 32]), &OTHER_KEY, &FINALIZER, AMOUNT, &SALT));
+    }
+
+    #[test]
+    fn viewing_key_detects_only_its_own_bonds_control() {
+        let ours = sk(ROOT_A).viewing_key();
+        let tag = ours.tag(&OTHER_KEY, &FINALIZER, AMOUNT, &SALT);
+        assert!(ours.detects(&tag, &OTHER_KEY, &FINALIZER, AMOUNT, &SALT));
+    }
+
+    /// The tag covers the bond's key and every term of its creation, so a tag copied onto a bond
+    /// that differs in any of them is not detected there.
+    #[test]
+    fn copied_tag_is_not_detected_on_other_terms() {
+        let vk = sk(ROOT_A).viewing_key();
+        let tag = vk.tag(&OTHER_KEY, &FINALIZER, AMOUNT, &SALT);
+        assert!(!vk.detects(&tag, &OTHER_KEY, &[0xf1; 32], AMOUNT, &SALT), "another target");
+        assert!(!vk.detects(&tag, &OTHER_KEY, &FINALIZER, AMOUNT * 10, &SALT), "another amount");
+        assert!(!vk.detects(&tag, &OTHER_KEY, &FINALIZER, AMOUNT, &BondSalt([0x5b; 32])), "another salt");
+        assert!(!vk.detects(&tag, &BondKey::from_blincs([0x3e; 24]), &FINALIZER, AMOUNT, &SALT), "another key");
+    }
+
+    #[test]
+    fn copied_tag_is_not_detected_on_other_terms_control() {
+        let vk = sk(ROOT_A).viewing_key();
+        let tag = vk.tag(&OTHER_KEY, &FINALIZER, AMOUNT, &SALT);
+        assert!(vk.detects(&tag, &OTHER_KEY, &FINALIZER, AMOUNT, &SALT));
     }
 
     /// Known answers. Every other test here is relational, so transposing the material
     /// slices, or switching the account index to big-endian, would leave them all green while
-    /// silently moving every bond key that has ever been issued.
+    /// silently moving every bond key that has ever been issued. The root's bytes were computed
+    /// apart from this code; the rest were recorded from it.
     #[test]
     fn derivation_matches_known_answers() {
         let root = BondSpendingKey::from_seed_blake3(&SEED, 0).expect("in range");
@@ -242,12 +371,11 @@ mod tests {
             0xe6, 0x36, 0x71, 0x8f, 0x17, 0x1e, 0xb5, 0x41,
         ]);
 
-        assert_eq!(pub_key(&sk(ROOT_A), &SALT), [
-            0x61, 0xfb, 0x7b, 0x06, 0xf0, 0xd4, 0x89, 0xad,
-            0xb0, 0xf4, 0x48, 0x31, 0x0f, 0x8a, 0x07, 0xe2,
-            0xc6, 0x8b, 0x2c, 0x65, 0x14, 0x45, 0x09, 0x3a,
-            0xc1, 0xaf, 0x7a, 0xaa, 0x45, 0xca, 0x19, 0x8b,
-        ]);
+        let a = sk(ROOT_A);
+        assert_eq!(hex::encode(seed(&a, &FINALIZER, AMOUNT, &SALT)), "1132163259231e41c022855a93ff6ff6a7e27177f75d042ab4381cdb9e3a58af");
+        assert_eq!(hex::encode(a.viewing_key().as_bytes()), "e987d3278528eb30e19f2909bf0a43f034646ebcb9a6d777c3bb60780c4f39fa");
+        assert_eq!(hex::encode(a.viewing_key().tag(&OTHER_KEY, &FINALIZER, AMOUNT, &SALT).0), "b535b4064b36dbe04ebed8111d90f449a349328340089e31965bb280b3b99e7a");
+        assert_eq!(format!("{}", a.derive_pub_key(&FINALIZER, AMOUNT, &SALT)), "05265162bf2a3700918dda95e369b191afdc700a7901f763fd");
     }
 
     /// A bond made under one account must not be recoverable under another.

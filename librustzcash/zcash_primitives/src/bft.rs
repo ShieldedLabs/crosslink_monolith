@@ -9,6 +9,7 @@ use ed25519_zebra::{Signature, SigningKey, VerificationKeyBytes, VerificationKey
 use serde::{Deserialize, Serialize};
 use zcash_protocol::TxId;
 use std::fmt::Debug;
+use std::boxed::Box;
 use std::vec::Vec;
 use crate::block::{ BlockHeaderData as BcBlockHeader, BlockHeader as BcBlockHeaderWrap };
 
@@ -938,7 +939,7 @@ A signed vote will be this same layout followed by the 64 byte ed25519 signature
 */
 
 pub use zcash_protocol::bft::{
-    fmt_byte_str, fmt_byte_str_rev, fmt_prefixed_byte_str, fmt_prefixed_byte_str_rev, BondKey, BondSalt, PubKeyID,
+    fmt_byte_str, fmt_byte_str_rev, fmt_prefixed_byte_str, fmt_prefixed_byte_str_rev, BondKey, BondKeyParseError, BondSalt, BondTag, PubKeyID,
 };
 use zcash_protocol::bft::{deserialize_hex32, deserialize_hex32_or_array, serialize_hex32};
 
@@ -946,9 +947,8 @@ use zcash_protocol::bft::{deserialize_hex32, deserialize_hex32_or_array, seriali
 pub trait PubKeyIDExt {
     /// Whether anyone can sign for this key. ed25519-zebra verifies as ZIP 215 does, which
     /// accepts small-order keys, and under such a key the all-zero signature verifies over every
-    /// message. That property is the test, as consensus tests bond keys
-    /// (`staking_action_signature`). A key that does not decode is not one: nothing verifies
-    /// under it.
+    /// message. That property is the test. A key that does not decode is not one: nothing
+    /// verifies under it.
     fn is_small_order(&self) -> bool;
 }
 
@@ -1033,16 +1033,136 @@ impl std::fmt::Debug for TMSig { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) 
 /// Hex in stored order: a signature is never shown byte-reversed.
 impl std::fmt::Display for TMSig { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { fmt_byte_str(f, &self.0) } }
 
-/// A staking action's bond signature: the [BondKey]'s ed25519 signature over the transaction's
-/// shielded sighash. Not an Ed25519 [TMSig] under a [PubKeyID].
-#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct BondSignature(pub [u8; 64]);
+/// A staking action's bond signature: the [BondKey]'s tagged BLINCS signature over the
+/// transaction's staking signature hash, in the context [BOND_SIGNATURE_CONTEXT]. Its bytes are
+/// the tag [BondKey::BLINCS_TAG], then the 4,852-byte BLINCS signature of the bonds' shape
+/// ([scheme::BLINCS_BOND_SHAPE]); no other tag makes one. An
+/// action no bond key has signed yet holds none ([crate::transaction::StakingAction::unsigned]).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BondSignature(Box<[u8; BOND_SIGNATURE_BYTES]>);
+
+/// A tagged bond signature's length: 4,853 bytes.
+pub const BOND_SIGNATURE_BYTES: usize = 1 + scheme::BLINCS_BOND_SIGNATURE_BYTES;
+const _: () = assert!(BondKey::BLINCS_TAG == scheme::BLINCS_BOND_TAG);
+const _: () = assert!(BondKey::BLINCS_KEY_BYTES == scheme::BLINCS_PUBLIC_KEY_BYTES);
+
+/// The context a bond key signs a staking action's signature hash in.
+pub const BOND_SIGNATURE_CONTEXT: &[u8] = b"Crosslink bond v1";
+
 impl BondSignature {
-    pub const NIL: Self = Self([0; 64]);
+    /// The bond signature these tagged bytes are: `None` unless they are [BOND_SIGNATURE_BYTES]
+    /// long and tagged [BondKey::BLINCS_TAG].
+    pub fn from_bytes(bytes: &[u8]) -> Option<BondSignature> {
+        let bytes: [u8; BOND_SIGNATURE_BYTES] = bytes.try_into().ok()?;
+        (bytes[0] == BondKey::BLINCS_TAG).then(|| BondSignature(Box::new(bytes)))
+    }
+
+    /// The bond signature whose untagged BLINCS signature is `body`.
+    pub fn from_blincs(body: &[u8; scheme::BLINCS_BOND_SIGNATURE_BYTES]) -> BondSignature {
+        let mut bytes = Box::new([0u8; BOND_SIGNATURE_BYTES]);
+        bytes[0] = BondKey::BLINCS_TAG;
+        bytes[1..].copy_from_slice(body);
+        BondSignature(bytes)
+    }
+
+    /// The tag, then the signature.
+    pub fn as_bytes(&self) -> &[u8; BOND_SIGNATURE_BYTES] {
+        &self.0
+    }
+
+    /// The signature's bytes after its tag: a change to them leaves a bond signature, which no
+    /// longer verifies.
+    pub fn body_mut(&mut self) -> &mut [u8] {
+        &mut self.0[1..]
+    }
 }
-impl std::fmt::Debug for BondSignature { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "BondSignature(")?; fmt_byte_str(f, &self.0)?; write!(f, ")") } }
+impl std::fmt::Debug for BondSignature { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "BondSignature(")?; fmt_byte_str(f, &self.0[..9])?; write!(f, "..)") } }
 /// Hex in stored order: a signature is never shown byte-reversed.
-impl std::fmt::Display for BondSignature { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { fmt_byte_str(f, &self.0) } }
+impl std::fmt::Display for BondSignature { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { fmt_byte_str(f, &self.0[..]) } }
+/// A byte array, as every signature in a staking action's JSON is.
+impl serde::Serialize for BondSignature {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0[..].serialize(serializer)
+    }
+}
+impl<'de> serde::Deserialize<'de> for BondSignature {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<BondSignature, D::Error> {
+        let bytes = Vec::<u8>::deserialize(deserializer)?;
+        BondSignature::from_bytes(&bytes).ok_or_else(|| serde::de::Error::custom("not a tagged BLINCS bond signature"))
+    }
+}
+
+/// Whether `signature` is `bond_key`'s over the staking signature hash `sighash`.
+pub fn verify_bond_signature(bond_key: &BondKey, sighash: &[u8; 32], signature: &BondSignature) -> bool {
+    // Both tags are BondKey::BLINCS_TAG by construction; the body is checked for the bonds' shape.
+    scheme::blincs_bond_verifies(&bond_key.blincs_key(), BOND_SIGNATURE_CONTEXT, sighash, &signature.as_bytes()[1..])
+}
+
+/// What signs staking actions for one bond: a [BondSigningKey], or a signer that keeps that key
+/// elsewhere. The transaction builder asks it for the bond signature once it knows the sighash.
+pub trait BondSigner: Send + Sync {
+    /// The bond key whose signatures this gives.
+    fn bond_key(&self) -> BondKey;
+    /// The bond signature over the staking signature hash `sighash`.
+    fn sign_bond(&self, sighash: &[u8; 32]) -> Result<BondSignature, scheme::Error>;
+}
+
+/// The BLAKE3 key-derivation context of a bond key's per-signature randomness.
+pub const BOND_RANDOMNESS_CONTEXT: &str = "Crosslink bond key v2 BLINCS randomness";
+
+/// A bond's BLINCS signing key, from the 32-byte BLINCS seed its owner derives
+/// (`zcash_keys::keys::BondSpendingKey::derive_signing_key`). Making one takes tens of
+/// milliseconds, and so does signing. Cheap to clone: clones share the key.
+#[cfg(any(test, feature = "blincs-signing"))]
+#[derive(Clone)]
+pub struct BondSigningKey(std::sync::Arc<scheme::BlincsBondKey>);
+
+#[cfg(any(test, feature = "blincs-signing"))]
+impl BondSigningKey {
+    /// The key whose BLINCS seed is `seed`, signing with randomness under
+    /// [BOND_RANDOMNESS_CONTEXT].
+    pub fn from_seed(seed: [u8; 32]) -> BondSigningKey {
+        BondSigningKey(std::sync::Arc::new(scheme::BlincsBondKey::from_seed(seed, BOND_RANDOMNESS_CONTEXT)))
+    }
+
+    /// The key of [BondSigningKey::from_seed], at once from the tree it gave
+    /// ([BondSigningKey::tree]); `None` if `tree` is plainly another key's.
+    pub fn from_seed_and_tree(seed: [u8; 32], tree: &[u8]) -> Option<BondSigningKey> {
+        scheme::BlincsBondKey::from_seed_and_tree(seed, tree, BOND_RANDOMNESS_CONTEXT).map(|key| BondSigningKey(std::sync::Arc::new(key)))
+    }
+
+    pub fn public_key(&self) -> BondKey {
+        BondKey::from_blincs(self.0.public_key())
+    }
+
+    /// The nodes of the key's top tree, which are not secret.
+    pub fn tree(&self) -> &[u8] {
+        self.0.tree()
+    }
+
+    /// Signs the staking signature hash `sighash` in [BOND_SIGNATURE_CONTEXT].
+    pub fn sign(&self, sighash: &[u8; 32]) -> Result<BondSignature, scheme::Error> {
+        self.0.sign(BOND_SIGNATURE_CONTEXT, sighash).map(|body| BondSignature::from_blincs(&body))
+    }
+}
+
+#[cfg(any(test, feature = "blincs-signing"))]
+impl BondSigner for BondSigningKey {
+    fn bond_key(&self) -> BondKey {
+        self.public_key()
+    }
+
+    fn sign_bond(&self, sighash: &[u8; 32]) -> Result<BondSignature, scheme::Error> {
+        self.sign(sighash)
+    }
+}
+
+#[cfg(any(test, feature = "blincs-signing"))]
+impl std::fmt::Debug for BondSigningKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "BondSigningKey({})", self.public_key())
+    }
+}
 
 /// The seats a certificate's signer bitmap has under certificate format version 1, the only
 /// version: so the most signatures a certificate holds, and the largest active roster a network
@@ -1056,7 +1176,7 @@ pub const FINALIZER_REWARD_CONVERSION_CONTEXT: &[u8] = b"Crosslink/reward-conver
 
 /// The bytes a finalizer's hot key signs, under [`FINALIZER_REWARD_CONVERSION_CONTEXT`], to
 /// release `amount_zats` of its reward bank into the bond `bond_key`: the chain's genesis block
-/// hash, the finalizer's identity, the bond key, the amount (u64 LE) and the txid of the
+/// hash, the finalizer's identity, the tagged bond key, the amount (u64 LE) and the txid of the
 /// finalizer's last conversion ([`TxId::NULL`] for its first). Standalone on purpose (no sighash),
 /// so the finalizer's node can authorize a conversion without seeing the transaction. Single-use
 /// follows from `last_conversion`: consensus requires the finalizer's last conversion there, and
@@ -1065,12 +1185,13 @@ pub fn finalizer_reward_conversion_msg(chain_id: &[u8; 32], finalizer: PubKeyID,
     let mut msg = [0u8; FINALIZER_REWARD_CONVERSION_MSG_LEN];
     msg[..32].copy_from_slice(chain_id);
     msg[32..64].copy_from_slice(&finalizer.0);
-    msg[64..96].copy_from_slice(&bond_key.0);
-    msg[96..104].copy_from_slice(&amount_zats.to_le_bytes());
-    msg[104..].copy_from_slice(last_conversion.as_ref());
+    msg[64..64 + BondKey::BYTES].copy_from_slice(bond_key.as_bytes());
+    msg[64 + BondKey::BYTES..72 + BondKey::BYTES].copy_from_slice(&amount_zats.to_le_bytes());
+    msg[72 + BondKey::BYTES..].copy_from_slice(last_conversion.as_ref());
     msg
 }
-pub const FINALIZER_REWARD_CONVERSION_MSG_LEN: usize = 32 + 32 + 32 + 8 + 32;
+pub const FINALIZER_REWARD_CONVERSION_MSG_LEN: usize = 32 + 32 + BondKey::BYTES + 8 + 32;
+const _: () = assert!(FINALIZER_REWARD_CONVERSION_MSG_LEN == 129);
 
 /// `finalizer`'s authorization, by its hot key `hot_key`, to convert `amount_zats` of its reward
 /// bank into the bond `bond_key` on the chain whose genesis block hash is `chain_id`, as the
@@ -1847,14 +1968,14 @@ pub struct WalletStakingActionReply {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<crate::transaction::StakingActionKind>,
     /// The bond the action created or acted on, as `wallet_staking_positions` shows it as `pk`.
-    /// Absent exactly when `kind` is.
+    /// Absent when `kind` is, and for a hot-key certificate, which names no bond.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bond_key: Option<BondKey>,
 }
 impl WalletStakingActionReply {
     /// The reply for `action`, sent in the transaction `txid`.
     pub fn new(txid: zcash_protocol::TxId, action: &crate::transaction::StakingAction) -> Self {
-        Self { txid, kind: Some(action.kind()), bond_key: Some(action.bond_key()) }
+        Self { txid, kind: Some(action.kind()), bond_key: action.bond_key() }
     }
 
     /// The reply for a sent transaction that carries no staking action: only its txid. Not
@@ -1920,7 +2041,7 @@ impl Debug for ScanInfo {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A key, bond key or txid shown truncated reads as the start of its full form.
@@ -1938,8 +2059,9 @@ mod tests {
         }
         assert_eq!(format!("{:?}", key), "Pub{1f1e}");
         assert!(full.starts_with(&format!("{:?}", key)["Pub{".len().."Pub{1f1e".len()]));
-        let bond_key = BondKey(bytes);
+        let bond_key = BondKey::from_blincs(bytes[..24].try_into().unwrap());
         assert!(format!("{}", bond_key).starts_with(&format!("{:.4}", bond_key)));
+        assert_eq!(format!("{}", bond_key), "05000102030405060708090a0b0c0d0e0f1011121314151617", "tagged, in stored order");
         let bond_txid = zcash_protocol::TxId::from_bytes(bytes);
         assert!(format!("{}", bond_txid).starts_with(&format!("{:.4}", bond_txid)));
     }
@@ -1953,9 +2075,87 @@ mod tests {
             assert!(shown.contains(&format!("{{signer:{position} sig:{signature:?}}}")));
         }
         assert_eq!(format!("{}", TMSig([0xab; 64])), "ab".repeat(64));
-        let mut sig = [0u8; 64];
+        let mut sig = [0u8; scheme::BLINCS_BOND_SIGNATURE_BYTES];
         sig[0] = 1;
-        assert!(format!("{}", BondSignature(sig)).starts_with("0100"));
+        assert!(format!("{}", BondSignature::from_blincs(&sig)).starts_with("050100"));
+    }
+
+    /// A bond's BLINCS signing key, made once a run.
+    pub(crate) fn bond_signing_key(seed: [u8; 32]) -> BondSigningKey {
+        static KEYS: std::sync::Mutex<Vec<([u8; 32], BondSigningKey)>> = std::sync::Mutex::new(Vec::new());
+        let mut keys = KEYS.lock().unwrap();
+        if let Some((_, key)) = keys.iter().find(|(known, _)| *known == seed) {
+            return key.clone();
+        }
+        let key = BondSigningKey::from_seed(seed);
+        keys.push((seed, key.clone()));
+        key
+    }
+
+    const SIGHASH: [u8; 32] = [0x42; 32];
+
+    /// A bond signature verifies only under its own key, over its own sighash, in the bond
+    /// context, whole and untouched.
+    #[test]
+    fn bond_signature_is_refused_unless_it_is_the_keys_over_the_sighash() {
+        let key = bond_signing_key([1; 32]);
+        let signature = key.sign(&SIGHASH).unwrap();
+        assert!(!verify_bond_signature(&BondKey::from_blincs([0x3d; 24]), &SIGHASH, &signature), "another key");
+        assert!(!verify_bond_signature(&key.public_key(), &[0x43; 32], &signature), "another sighash");
+        let other_context = BondSignature::from_blincs(&key.0.sign(b"Crosslink bond v2", &SIGHASH).unwrap());
+        assert!(!verify_bond_signature(&key.public_key(), &SIGHASH, &other_context), "another context");
+        let mut damaged = signature.clone();
+        damaged.body_mut()[100] ^= 1;
+        assert!(!verify_bond_signature(&key.public_key(), &SIGHASH, &damaged), "a changed byte");
+    }
+
+    #[test]
+    fn bond_signature_is_refused_unless_it_is_the_keys_over_the_sighash_control() {
+        let key = bond_signing_key([1; 32]);
+        let signature = key.sign(&SIGHASH).unwrap();
+        assert!(verify_bond_signature(&key.public_key(), &SIGHASH, &signature));
+        assert_eq!(key.sign(&SIGHASH).unwrap(), signature, "deterministic");
+        let kept = BondSigningKey::from_seed_and_tree([1; 32], key.tree()).unwrap();
+        assert_eq!(kept.public_key(), key.public_key());
+        assert_eq!(kept.sign(&SIGHASH).unwrap(), signature);
+    }
+
+    /// A bond key or bond signature of any scheme but the bonds' BLINCS, or of the wrong length, is
+    /// none.
+    #[test]
+    fn bond_key_and_signature_of_another_scheme_or_length_are_refused() {
+        let key = *BondKey::from_blincs([7; 24]).as_bytes();
+        let signature = *BondSignature::from_blincs(&[7; scheme::BLINCS_BOND_SIGNATURE_BYTES]).as_bytes();
+        for tag in [0, scheme::Scheme::Ed25519 as u8, scheme::Scheme::MlDsa44Ed25519 as u8, scheme::Scheme::Blincs as u8, 0xff] {
+            let mut other = key;
+            other[0] = tag;
+            assert_eq!(BondKey::from_bytes(&other), None, "key tag {tag}");
+            assert!(hex::encode(other).parse::<BondKey>().is_err(), "key tag {tag}");
+            let mut other = signature;
+            other[0] = tag;
+            assert_eq!(BondSignature::from_bytes(&other), None, "signature tag {tag}");
+        }
+        assert_eq!(BondKey::from_bytes(&key[..24]), None);
+        assert_eq!(BondKey::from_bytes(&[&key[..], &[0]].concat()), None);
+        assert_eq!(BondSignature::from_bytes(&signature[..BOND_SIGNATURE_BYTES - 1]), None);
+        assert_eq!(BondSignature::from_bytes(&[&signature[..], &[0]].concat()), None);
+        // A hybrid hot key's signature is no bond signature, though tagged and whole.
+        let hybrid = scheme::SecretKey::derive(scheme::Scheme::MlDsa44Ed25519, &[7; 32], 0).unwrap();
+        let tagged = scheme::TaggedSignature::from(&hybrid.sign(BOND_SIGNATURE_CONTEXT, &SIGHASH).unwrap());
+        assert_eq!(BondSignature::from_bytes(tagged.as_bytes()), None);
+    }
+
+    #[test]
+    fn bond_key_and_signature_of_another_scheme_or_length_are_refused_control() {
+        let key = BondKey::from_blincs([7; 24]);
+        let signature = BondSignature::from_blincs(&[7; scheme::BLINCS_BOND_SIGNATURE_BYTES]);
+        assert_eq!(BondKey::from_bytes(key.as_bytes()), Some(key));
+        assert_eq!(format!("{key}").parse::<BondKey>(), Ok(key));
+        assert_eq!(format!("{key}").len(), 50);
+        assert_eq!(BondSignature::from_bytes(signature.as_bytes()), Some(signature.clone()));
+        assert_eq!(signature.as_bytes().len(), 4_853);
+        assert_eq!(serde_json::from_str::<BondSignature>(&serde_json::to_string(&signature).unwrap()).unwrap(), signature);
+        assert_eq!(serde_json::from_str::<BondKey>(&serde_json::to_string(&key).unwrap()).unwrap(), key);
     }
 
     /// A certificate whose `n` signers sit at every `stride`th position, each with the first test

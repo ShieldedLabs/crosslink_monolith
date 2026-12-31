@@ -827,7 +827,7 @@ async fn control(shared: &Shared, queues: &PeerQueues, cmd: ControlCmd) -> Contr
                     Ok(zebra_state::ReadResponse::LastRewardConversion(last_conversion)) => last_conversion,
                     other => return ControlResult::Failed(format!("could not read the finalizer's last conversion: {other:?}")),
                 };
-                let msg = bft::finalizer_reward_conversion_msg(&key.chain_id, identity, &bft::BondKey(bond_key), amount_zats, last_conversion);
+                let msg = bft::finalizer_reward_conversion_msg(&key.chain_id, identity, &bond_key, amount_zats, last_conversion);
                 let hot_keys = key.keys.hot_keys.clone();
                 if !queues.connected() {
                     return ControlResult::Failed("peer disconnected".into());

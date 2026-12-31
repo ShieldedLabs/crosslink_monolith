@@ -6012,7 +6012,7 @@ mod tests {
     #[test]
     fn a_fork_block_bonding_a_keyed_unstaked_identity_has_the_row_the_finalized_writer_writes() {
         use crate::{arbitrary::Prepare, service::{finalized_state::disk_format::SnapshotHotKey, non_finalized_state::NonFinalizedState}};
-        use zcash_primitives::bft::{hot_key::{PublishedHotKey, NODE_HOT_KEY_SCHEME}, identity::grind_intent_secret, scheme::SecretKey, BondKey, BondSalt, BondSignature, FinalizerAddress};
+        use zcash_primitives::bft::{hot_key::{PublishedHotKey, NODE_HOT_KEY_SCHEME}, identity::grind_intent_secret, scheme::SecretKey, BondKey, BondSalt, FinalizerAddress};
         use zcash_primitives::transaction::StakingAction;
         use zebra_chain::transaction::{LockTime, Transaction};
 
@@ -6052,7 +6052,7 @@ mod tests {
             LockTime::unlocked(),
             Height(0),
             Some(StakingAction::Create {
-                amount_zats: 1000, unique_pubkey: BondKey([0x83; 32]), bond_salt: BondSalt([0; 32]), target_finalizer: address, signature: BondSignature::NIL,
+                amount_zats: 1000, unique_pubkey: BondKey::from_blincs([0x83; BondKey::BLINCS_KEY_BYTES]), bond_salt: BondSalt([0; 32]), tag: zcash_primitives::bft::BondTag([0; 32]), target_finalizer: address, signature: None,
             }),
         ));
         let mut staking = zebra_chain::block::Block::clone(&host_pow_block(fork_height));

@@ -2290,7 +2290,10 @@ pub fn update_chain_tip_with_bond(
 ) -> Result<(), ValidateContextError> {
     use zcash_primitives::transaction::StakingActionKind;
 
-    let bond_key = staking_action.bond_key();
+    // A certificate touches no bond: `Chain` keeps hot keys itself.
+    let Some(bond_key) = staking_action.bond_key() else {
+        return Ok(());
+    };
     if staking_action.kind() == StakingActionKind::ConvertFinalizerReward {
         let finalizer = staking_action.target_finalizer(chain_id);
         let bank = pool.bank(finalizer);

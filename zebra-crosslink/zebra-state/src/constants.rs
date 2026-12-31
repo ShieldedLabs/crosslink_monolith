@@ -55,7 +55,7 @@ pub const STATE_DATABASE_KIND: &str = "state";
 ///
 /// Instead of using this constant directly, use [`constants::state_database_format_version_in_code()`]
 /// or [`config::database_format_version_on_disk()`] to get the full semantic format version.
-const DATABASE_FORMAT_VERSION: u64 = 41;
+const DATABASE_FORMAT_VERSION: u64 = 42;
 
 /// The database format minor version, incremented each time the on-disk database format has a
 /// significant data format change.
@@ -66,6 +66,9 @@ const DATABASE_FORMAT_VERSION: u64 = 41;
 /// - breaking changes with compatibility code in all supported Zebra versions.
 ///
 /// Version history:
+/// - 42.0.0: a bond key is 25 bytes, a tagged BLINCS key, in the `bond_by_key`, `bond_status_by_key`
+///   and `staking_pool_bond_by_key` keys. No compatibility code: the node starts a new database
+///   under `v42`.
 /// - 41.0.0: the staking pool's rows replace stored bond and bank amounts. Adds the `staking_pool`,
 ///   `staking_pool_bond_by_key` and `staking_pool_fin_by_key` column families and removes
 ///   `finalizer_reward_by_key`. An active bond's `bond_by_key` amount is its deposit, and an

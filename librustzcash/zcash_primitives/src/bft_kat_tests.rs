@@ -243,17 +243,17 @@ fn kat_hash_keys() {
 fn kat_finalizer_reward_conversion() {
     const CHAIN: [u8; 32] = [6; 32];
     const FINALIZER: PubKeyID = PubKeyID([4; 32]);
-    const BOND_KEY: BondKey = BondKey([5; 32]);
+    const BOND_KEY: BondKey = BondKey::from_blincs([5; 24]);
     const AMOUNT: u64 = 123_456_789;
     const LAST: zcash_protocol::TxId = zcash_protocol::TxId::from_bytes([7; 32]);
-    // By hand: the chain id, the identity, the bond key, 123,456,789 = 0x075bcd15, LE, then the
-    // last conversion's txid.
-    assert_eq!(hex::encode(finalizer_reward_conversion_msg(&CHAIN, FINALIZER, &BOND_KEY, AMOUNT, LAST)), "06060606060606060606060606060606060606060606060606060606060606060404040404040404040404040404040404040404040404040404040404040404050505050505050505050505050505050505050505050505050505050505050515cd5b07000000000707070707070707070707070707070707070707070707070707070707070707");
+    // By hand: the chain id, the identity, the tagged bond key (the bond BLINCS tag 5, then the key),
+    // 123,456,789 = 0x075bcd15, LE, then the last conversion's txid: 129 bytes.
+    assert_eq!(hex::encode(finalizer_reward_conversion_msg(&CHAIN, FINALIZER, &BOND_KEY, AMOUNT, LAST)), "060606060606060606060606060606060606060606060606060606060606060604040404040404040404040404040404040404040404040404040404040404040505050505050505050505050505050505050505050505050515cd5b07000000000707070707070707070707070707070707070707070707070707070707070707");
     let key = scheme::SecretKey::derive(scheme::Scheme::MlDsa44Ed25519, &SIGNER_SEED, 0).unwrap();
     let sig = sign_finalizer_reward_conversion(&key, &CHAIN, FINALIZER, &BOND_KEY, AMOUNT, LAST).unwrap();
     assert_eq!(sig.as_bytes().len(), 1 + scheme::HYBRID_SIGNATURE_BYTES);
     // Recorded from the code: the hybrid signs deterministically.
-    assert_eq!(hex::encode(scheme::hash(sig.as_bytes())), "e34ddba5fcb57582ee1c86379ec328df5829a6d0c6f636c80dd43d353a9100d8");
+    assert_eq!(hex::encode(scheme::hash(sig.as_bytes())), "7505a4dfd7d04b92e8c3bdaa8872cca0b8ca1ef7f49a9ec339a80ac4c6804bff");
     assert!(verify_finalizer_reward_conversion(&key.public_key(), &CHAIN, FINALIZER, &BOND_KEY, AMOUNT, LAST, &sig));
     assert!(!verify_finalizer_reward_conversion(&key.public_key(), &CHAIN, FINALIZER, &BOND_KEY, AMOUNT + 1, LAST, &sig));
     assert!(!verify_finalizer_reward_conversion(&key.public_key(), &CHAIN, FINALIZER, &BOND_KEY, AMOUNT, zcash_protocol::TxId::NULL, &sig));
@@ -274,7 +274,7 @@ fn kat_bft_json() {
     assert_eq!(json(&VALUE), r#""0202020202020202020202020202020202020202020202020202020202020202""#);
     assert_eq!(json(&slashfork(BftHeight64(5))), r#"{"pow_activation_height":20736,"bft_certificate_height":5,"terminated_finalizers":["0303030303030303030303030303030303030303030303030303030303030303","0404040404040404040404040404040404040404040404040404040404040404"]}"#);
     assert_eq!(json(&signed_fat_pointer(&NIL_NAMESPACE)), r#"{"vote_for_block_without_finalizer_public_key":[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,8,7,6,5,4,3,2,1,5,0,0,128],"certificate":{"signers":"03000000000000000000000000000000","signatures":[[1,206,122,102,9,130,221,116,57,101,238,216,196,239,63,104,109,236,204,214,160,23,148,79,125,34,76,164,157,196,114,38,129,243,196,218,245,186,239,250,207,114,212,94,167,189,102,53,16,31,231,13,214,139,143,116,143,26,71,246,19,63,60,121,13],[1,123,227,131,190,252,19,230,251,43,90,120,255,217,41,142,174,136,208,224,51,204,130,89,187,226,126,123,209,53,239,251,123,215,225,151,140,255,115,17,160,213,29,17,240,235,221,247,60,54,218,211,99,175,209,71,209,177,84,121,243,70,112,47,3]]}}"#);
-    assert_eq!(json(&ScanBond { pk: BondKey(ascending), initial_val: 1_000_000, create_height: 20_736, create_txid: zcash_protocol::TxId::from_bytes([0xcc; 32]) }), r#"{"pk":"201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201","initial_val":1000000,"create_height":20736,"create_txid":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}"#);
+    assert_eq!(json(&ScanBond { pk: BondKey::from_blincs(ascending[..24].try_into().unwrap()), initial_val: 1_000_000, create_height: 20_736, create_txid: zcash_protocol::TxId::from_bytes([0xcc; 32]) }), r#"{"pk":"050102030405060708090a0b0c0d0e0f101112131415161718","initial_val":1000000,"create_height":20736,"create_txid":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}"#);
 }
 
 fn json<T: Serialize>(value: &T) -> String {

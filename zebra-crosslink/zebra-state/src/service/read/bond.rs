@@ -244,7 +244,7 @@ mod finalizer_address_tests {
     use std::collections::HashSet;
 
     use zcash_primitives::{
-        bft::{identity::grind_intent_secret, BondSignature, FinalizerAddress, PubKeyID},
+        bft::{identity::grind_intent_secret, FinalizerAddress, PubKeyID},
         transaction::StakingAction,
     };
     use zebra_chain::parameters::Network;
@@ -296,8 +296,8 @@ mod finalizer_address_tests {
 
     fn redelegate(from_finalizer: FinalizerAddress, to_finalizer: FinalizerAddress) -> StakingAction {
         StakingAction::Redelegate {
-            unique_pubkey: zcash_primitives::bft::BondKey([1; 32]),
-            signature: BondSignature::NIL,
+            unique_pubkey: zcash_primitives::bft::BondKey::from_blincs([1; zcash_primitives::bft::BondKey::BLINCS_KEY_BYTES]),
+            signature: None,
             from_finalizer,
             to_finalizer,
             spends: zcash_primitives::transaction::TxId::from_bytes([9; 32]),

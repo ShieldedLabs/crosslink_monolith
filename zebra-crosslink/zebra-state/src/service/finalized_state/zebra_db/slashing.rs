@@ -130,7 +130,7 @@ mod tests {
     };
 
     use super::slash_burn_set;
-    use zcash_primitives::bft::{BondSignature, PubKeyID};
+    use zcash_primitives::bft::PubKeyID;
     use crate::service::{
         burn_bonds,
         finalized_state::disk_format::{BondKey, BondStatus, Bond, TransactionLocation},
@@ -171,7 +171,7 @@ mod tests {
     }
     #[test]
     fn bond_created_before_window_and_unbonded_inside_it_is_burned() {
-        let key = BondKey([1; 32]);
+        let key = BondKey::from_blincs([1; BondKey::BLINCS_KEY_BYTES]);
         let mut bonds = HashMap::from([(key, (bond(SLASHED, 100), BondStatusInChain::Active))]);
         let mut pool = crate::service::staking_pool::ChainStakingPool::seeded(
             &Network::Mainnet,
@@ -183,7 +183,7 @@ mod tests {
             &mut bonds,
             &mut pool,
             &[0; 32],
-            &StakingAction::Unbond { unique_pubkey: key, signature: BondSignature::NIL, spends: SPENT },
+            &StakingAction::Unbond { unique_pubkey: key, signature: None, spends: SPENT },
             &transaction::Hash([0; 32]),
             loc(INSIDE),
         )
@@ -203,7 +203,7 @@ mod tests {
 
     #[test]
     fn bond_loaded_from_finalized_state_unbonded_inside_window_is_burned() {
-        let key = BondKey([1; 32]);
+        let key = BondKey::from_blincs([1; BondKey::BLINCS_KEY_BYTES]);
         let chain = Chain::new(
             &Network::Mainnet,
             Height(INSIDE + 50),
@@ -220,12 +220,12 @@ mod tests {
 
     #[test]
     fn burn_set_covers_exactly_the_bonds_on_the_slashed_finalizer_in_window() {
-        let active = BondKey([1; 32]);
-        let unbonded_just_inside = BondKey([2; 32]);
-        let unbonded_at_window_start = BondKey([3; 32]);
-        let unbonded_before_window = BondKey([4; 32]);
-        let active_elsewhere = BondKey([5; 32]);
-        let unbonding_elsewhere = BondKey([6; 32]);
+        let active = BondKey::from_blincs([1; BondKey::BLINCS_KEY_BYTES]);
+        let unbonded_just_inside = BondKey::from_blincs([2; BondKey::BLINCS_KEY_BYTES]);
+        let unbonded_at_window_start = BondKey::from_blincs([3; BondKey::BLINCS_KEY_BYTES]);
+        let unbonded_before_window = BondKey::from_blincs([4; BondKey::BLINCS_KEY_BYTES]);
+        let active_elsewhere = BondKey::from_blincs([5; BondKey::BLINCS_KEY_BYTES]);
+        let unbonding_elsewhere = BondKey::from_blincs([6; BondKey::BLINCS_KEY_BYTES]);
 
         let bonds = HashMap::from([
             (active, (bond(SLASHED, 100), BondStatusInChain::Active)),

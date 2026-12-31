@@ -71,9 +71,10 @@ byteorder = { workspace = true, optional = true }
 
 # - Digests
 blake2b_simd = { workspace = true }
-# Crosslink: BondSpendingKey derivation and its ed25519 bond keys.
+# Crosslink: BondSpendingKey derivation, and its BLINCS bond keys, which `zcash_primitives` makes
+# and signs with.
 blake3 = "1.8.2"
-ed25519-zebra = "5.0.0"
+zcash_primitives = { workspace = true, features = ["blincs-signing"] }
 
 # - Zcashd compatibility
 bip0039 = { workspace = true, optional = true }

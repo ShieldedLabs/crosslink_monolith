@@ -365,7 +365,7 @@ impl FinalizerSigner for NodeFinalizer {
 
     fn sign_reward_conversion(&self, bond_key: &BondKey, amount_zats: u64) -> Result<(TxId, bft::scheme::TaggedSignature), String> {
         let expected = self.finalizer()?;
-        match self.link.control(ControlCmd::SignFinalizerRewardConversion { bond_key: bond_key.0, amount_zats }, CONTROL_TIMEOUT)? {
+        match self.link.control(ControlCmd::SignFinalizerRewardConversion { bond_key: *bond_key, amount_zats }, CONTROL_TIMEOUT)? {
             ControlResult::FinalizerRewardConversionSignature { finalizer, last_conversion, signature } => {
                 if finalizer != expected {
                     return Err("the node signed as a different finalizer than it reported".into());

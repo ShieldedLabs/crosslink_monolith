@@ -188,8 +188,7 @@ pub fn scan_tx_staking(info: &mut ScanInfo, tx: &Transaction, txid: [u8; 32], co
     let Some(staking_action) = tx.staking_action() else { return false };
     // Create and ConvertFinalizerReward both mint a bond (the latter is funded by the finalizer bank,
     // but the fee-paying notes are still ours)
-    let Some((_target, amount_zats, _salt)) = staking_action.bond_terms() else { return false };
-    let unique_pubkey = staking_action.unique_pubkey();
+    let (Some((_target, amount_zats, _salt)), Some(unique_pubkey)) = (staking_action.bond_terms(), staking_action.bond_key()) else { return false };
     if contains_my_t_spend {
         tracing::debug!(name: "wallet.staking_payment", pool = "transparent", public_key = %unique_pubkey);
     }

@@ -114,8 +114,8 @@ impl BondStatus {
 
 // Disk serialization
 
-/// BondKey is stored as 32 bytes on disk
-const BOND_KEY_DISK_BYTES: usize = 32;
+/// A bond key is stored as its 25 tagged bytes: the BLINCS tag, then the key.
+const BOND_KEY_DISK_BYTES: usize = BondKey::BYTES;
 
 /// Target finalizer is stored as 32 bytes on disk
 const TARGET_FINALIZER_DISK_BYTES: usize = 32;
@@ -137,22 +137,19 @@ impl IntoDisk for BondKey {
     type Bytes = [u8; BOND_KEY_DISK_BYTES];
 
     fn as_bytes(&self) -> Self::Bytes {
-        self.0
+        *BondKey::as_bytes(self)
     }
 }
 
+/// Bytes that are not a tagged BLINCS key were never written as one: the database is corrupt.
 impl FromDisk for BondKey {
     fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
-        BondKey(
-            bytes
-                .as_ref()
-                .try_into()
-                .expect("BondKey should be exactly 32 bytes"),
-        )
+        BondKey::from_bytes(bytes.as_ref())
+            .expect("a stored bond key is 25 bytes tagged as a BLINCS key: the database is corrupt")
     }
 }
 
-/// A finalizer key is stored as its 32 raw bytes, as a bond key is.
+/// A finalizer key is stored as its 32 raw bytes.
 impl IntoDisk for PubKeyID {
     type Bytes = [u8; TARGET_FINALIZER_DISK_BYTES];
 

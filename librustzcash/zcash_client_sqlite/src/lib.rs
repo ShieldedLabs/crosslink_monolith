@@ -4853,7 +4853,7 @@ mod tests {
     /// its create action, which it finds by scanning the stored raw transactions.
     #[test]
     fn get_bond_create_action_finds_a_stored_create() {
-        use zcash_primitives::bft::{BondKey, BondSalt, BondSignature, FinalizerAddress};
+        use zcash_primitives::bft::{BondKey, BondSalt, BondSignature, BondTag, FinalizerAddress};
         use zcash_primitives::transaction::{
             Authorized, StakingAction, TransactionData, TxVersion,
             bytes::{V7AuthBundleBytes, V7EffectBundleBytes},
@@ -4870,15 +4870,16 @@ mod tests {
         // The bond is empty, because nothing in this transaction pays for one.
         let create = StakingAction::Create {
             amount_zats: 0,
-            unique_pubkey: BondKey([0xab; 32]),
+            unique_pubkey: BondKey::from_blincs([0xab; 24]),
             bond_salt: BondSalt([0x5a; 32]),
+            tag: BondTag([0x5b; 32]),
             target_finalizer: FinalizerAddress { cold_key_hash: [0xf0; 32], intent_secret: [0xf1; 16] },
-            signature: BondSignature([0x5c; 64]),
+            signature: Some(BondSignature::from_blincs(&[0x5c; zcash_primitives::bft::scheme::BLINCS_BOND_SIGNATURE_BYTES])),
         };
         let bundle_type = create.bundle_type();
         let bundle = Bundle::from_parts(
             V7EffectBundleBytes::Staking(create.unsigned()),
-            Some(V7AuthBundleBytes::Staking { bundle_type, signature: create.signature() }),
+            Some(V7AuthBundleBytes::Staking { bundle_type, signature: create.signature().unwrap().clone() }),
         )
         .unwrap();
         let tx = TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
@@ -4902,7 +4903,7 @@ mod tests {
             .unwrap();
 
         let find = |key| {
-            crate::wallet::get_bond_create_action(st.wallet().conn(), st.network(), BondKey([key; 32])).unwrap()
+            crate::wallet::get_bond_create_action(st.wallet().conn(), st.network(), BondKey::from_blincs([key; 24])).unwrap()
         };
         assert_eq!(find(0xab), Some(create));
         assert_eq!(find(0xac), None);

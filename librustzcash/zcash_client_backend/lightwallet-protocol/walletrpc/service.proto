@@ -160,7 +160,7 @@ message Balance {
 
 // Request for GetBondInfo RPC
 message BondInfoRequest {
-    bytes bondKey = 1;  // 32-byte bond key
+    bytes bondKey = 1;  // 25-byte tagged BLINCS bond key
 }
 
 // Response for GetBondInfo RPC

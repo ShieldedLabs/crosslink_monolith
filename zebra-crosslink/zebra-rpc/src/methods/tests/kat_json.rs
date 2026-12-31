@@ -139,13 +139,17 @@ fn kat_json_tfl_recency_status() {
 /// are shown, the kind by name, and the bond key as `wallet_staking_positions` shows its `pk`.
 #[test]
 fn kat_json_wallet_replies() {
-    use zcash_primitives::bft::{BondKey, BondSignature, WalletSendReply, WalletStakingActionReply};
+    use zcash_primitives::bft::{BondKey, WalletSendReply, WalletStakingActionReply};
     use zcash_primitives::transaction::StakingAction;
 
     let txid = TxId::from_bytes(std::array::from_fn(|i| 0x20 + i as u8));
-    let bond_key = BondKey(std::array::from_fn(|i| i as u8));
-    let unbond = StakingAction::Unbond { unique_pubkey: bond_key, signature: BondSignature::NIL, spends: TxId::from_bytes([0x44; 32]) };
-    assert_eq!(serde_json::to_string(&WalletStakingActionReply::new(txid, &unbond)).unwrap(), r#"{"txid":"3f3e3d3c3b3a393837363534333231302f2e2d2c2b2a29282726252423222120","kind":"Unbond","bond_key":"1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100"}"#);
+    let bond_key = BondKey::from_blincs(std::array::from_fn(|i| i as u8));
+    let unbond = StakingAction::Unbond { unique_pubkey: bond_key, signature: None, spends: TxId::from_bytes([0x44; 32]) };
+    assert_eq!(
+        serde_json::to_string(&WalletStakingActionReply::new(txid, &unbond)).unwrap(),
+        format!(r#"{{"txid":"3f3e3d3c3b3a393837363534333231302f2e2d2c2b2a29282726252423222120","kind":"Unbond","bond_key":"{:02x}000102030405060708090a0b0c0d0e0f1011121314151617"}}"#, BondKey::BLINCS_TAG),
+        "the bond key's tagged bytes in stored order",
+    );
     assert_eq!(serde_json::to_string(&WalletSendReply { txid }).unwrap(), r#"{"txid":"3f3e3d3c3b3a393837363534333231302f2e2d2c2b2a29282726252423222120"}"#);
 
     // The bond key reads back as the key `wallet_staking_positions` would list.
@@ -172,14 +176,17 @@ fn kat_json_wallet_replies() {
 }
 
 /// The bond object each `wallet_staking_positions` entry is built from (before it adds
-/// `latest_val`): keys and txid as reversed-hex strings.
+/// `latest_val`): the bond key as hex in stored order, the txid reversed.
 #[test]
 fn kat_json_scan_bond() {
     let bond = ScanBond {
-        pk: zcash_primitives::bft::BondKey(std::array::from_fn(|i| i as u8)),
+        pk: zcash_primitives::bft::BondKey::from_blincs(std::array::from_fn(|i| i as u8)),
         initial_val: 1_000_000_000,
         create_height: 1234,
         create_txid: TxId::from_bytes([0x77; 32]),
     };
-    assert_eq!(serde_json::to_string(&bond).unwrap(), r#"{"pk":"1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100","initial_val":1000000000,"create_height":1234,"create_txid":"7777777777777777777777777777777777777777777777777777777777777777"}"#);
+    assert_eq!(
+        serde_json::to_string(&bond).unwrap(),
+        format!(r#"{{"pk":"{:02x}000102030405060708090a0b0c0d0e0f1011121314151617","initial_val":1000000000,"create_height":1234,"create_txid":"7777777777777777777777777777777777777777777777777777777777777777"}}"#, zcash_primitives::bft::BondKey::BLINCS_TAG),
+    );
 }

@@ -296,8 +296,8 @@ pub trait Rpc {
     ///
     /// # Parameters
     ///
-    /// - `bond_key`: (string, required) The 32-byte bond key as 64 hex characters, byte-reversed
-    ///   as every RPC prints a key: the `pk` that `wallet_staking_positions` lists.
+    /// - `bond_key`: (string, required) The 25-byte bond key, a tagged BLINCS key, as 50 hex
+    ///   characters in byte order: the `pk` that `wallet_staking_positions` lists.
     ///
     /// # Returns
     ///
@@ -2187,7 +2187,13 @@ where
     }
 
     async fn get_bond_info(&self, bond_key: String) -> Result<Option<GetBondInfoResponse>> {
-        let bond_key: zcash_primitives::bft::BondKey = parse_reversed_hex_key(&bond_key, "bond_key")?;
+        let bond_key: zcash_primitives::bft::BondKey = bond_key.parse().map_err(|error| {
+            ErrorObject::owned(
+                ErrorCode::InvalidParams.code(),
+                format!("invalid bond_key: {error}, in byte order as wallet_staking_positions prints it"),
+                None::<()>,
+            )
+        })?;
 
         let request = zebra_state::ReadRequest::BondInfo(bond_key);
         let response = self
@@ -6528,9 +6534,9 @@ fn build_height_range(
     Ok(start..=end)
 }
 
-/// Parses a 32-byte key parameter named `param` from the byte-reversed hex every RPC prints keys
-/// in (`wallet_staking_positions`' `pk` and the finalizers it groups by, a roster's `pub_key`),
-/// so any key an RPC prints can be passed back. A malformed key is an invalid-params error.
+/// Parses a 32-byte key parameter named `param` from the byte-reversed hex every RPC prints
+/// finalizer keys in (the finalizers `wallet_staking_positions` groups by, a roster's `pub_key`),
+/// so any such key an RPC prints can be passed back. A malformed key is an invalid-params error.
 fn parse_reversed_hex_key<K: std::str::FromStr<Err = hex::FromHexError>>(key: &str, param: &str) -> Result<K> {
     K::from_str(key).map_err(|err| {
         let problem = match err {

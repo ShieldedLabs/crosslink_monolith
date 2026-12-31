@@ -126,10 +126,15 @@ pub fn test_finalizer_secret(seed: &[u8]) -> [u8; 32] {
 }
 
 /// The Ed25519 key of the test fixture named `seed`, derived from [test_finalizer_secret] by
-/// [finalizer_key_from_node_secret]. Tests use it for bond keys and other plain Ed25519 keys; a
-/// finalizer's identity and hot key are [test_finalizer_keys]'.
+/// [finalizer_key_from_node_secret]. Tests use it for plain Ed25519 keys; a finalizer's identity
+/// and hot key are [test_finalizer_keys]', and a bond's key is [test_bond_key]'s.
 pub fn test_finalizer_key(seed: &[u8]) -> (ed25519_zebra::SigningKey, PubKeyID) {
     finalizer_key_from_node_secret(&test_finalizer_secret(seed))
+}
+
+/// The BLINCS bond signing key of the test fixture named `seed`, made once a process.
+pub fn test_bond_key(seed: &[u8]) -> zcash_primitives::bft::BondSigningKey {
+    zebra_chain::transaction::test_bond_signing_key(blake3::derive_key("Crosslink test bond key", seed))
 }
 
 /// How many bytes of a proposal's value each bit of a `BFT_RECV_PROPOSAL`'s chunk mask covers.
@@ -823,7 +828,7 @@ impl TFInstr {
             | Some(TestInstr::ExpectMempoolAbsent(tx))
             | Some(TestInstr::ExpectMempoolRejected(tx)) => str += &tx.hash().to_string(),
             Some(TestInstr::ExpectBond(key, status, amount)) => {
-                str += &format!("{} status {status} amount {amount}", BondKey(key))
+                str += &format!("{key} status {status} amount {amount}")
             }
             Some(TestInstr::ExpectFinalizerBank(pub_key, amount)) => {
                 str += &format!("{} => {amount}", PubKeyID(pub_key))
@@ -1330,8 +1335,8 @@ impl TF {
     }
 
     /// `status` is a `TF_BOND_*` code; either argument may be `TEST_STAKE_IGNORED`.
-    pub fn push_instr_expect_bond(&mut self, bond_key: [u8; 32], status: u64, amount: u64, flags: u32) {
-        self.push_instr_ex(TFInstr::EXPECT_BOND, flags, &bond_key, [amount, status])
+    pub fn push_instr_expect_bond(&mut self, bond_key: BondKey, status: u64, amount: u64, flags: u32) {
+        self.push_instr_ex(TFInstr::EXPECT_BOND, flags, bond_key.as_bytes(), [amount, status])
     }
 
     pub fn push_instr_expect_finalizer_bank(&mut self, pub_key: [u8; 32], amount: u64, flags: u32) {
@@ -2052,7 +2057,7 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             Transaction::zcash_deserialize(instr.data_slice(bytes)).ok()?,
         )),
         TFInstr::EXPECT_BOND => Some(TestInstr::ExpectBond(
-            instr.data_slice(bytes).try_into().ok()?,
+            BondKey::from_bytes(instr.data_slice(bytes))?,
             instr.val[1],
             instr.val[0],
         )),
@@ -2299,7 +2304,7 @@ pub(crate) enum TestInstr {
     ExpectMempoolAbsent(Transaction),
     ExpectMempoolRejected(Transaction),
     /// (bond key, expected status, expected amount)
-    ExpectBond([u8; 32], u64, u64),
+    ExpectBond(BondKey, u64, u64),
     ExpectFinalizerBank([u8; 32], u64),
     /// [delegated, undelegated, finalizer rewards]
     ExpectPoolTotals([u64; 3]),
@@ -3129,7 +3134,7 @@ pub(crate) async fn handle_instr(
         TestInstr::ExpectBond(key, status, amount) => {
             let answer = tokio::time::timeout(
                 NODE_ANSWER_WAIT,
-                internal_handle.call.state(StateRequest::BondInfo(zebra_state::BondKey(key))),
+                internal_handle.call.state(StateRequest::BondInfo(key)),
             )
             .await;
             let (holds, message) = match answer {
@@ -3151,12 +3156,12 @@ pub(crate) async fn handle_instr(
                     (
                         status_holds && amount_holds,
                         format!("bond {}: expected status {} amount {}, actually {actual}{}",
-                            BondKey(key), stake_expectation(status), stake_expectation(amount), ledger_identity(&key)),
+                            key, stake_expectation(status), stake_expectation(amount), ledger_identity(key.as_bytes())),
                     )
                 }
-                Ok(Ok(other)) => (false, format!("bond {}: the bond request answered {other:?}", BondKey(key))),
-                Ok(Err(err)) => (false, format!("bond {}: the bond request failed: {err}", BondKey(key))),
-                Err(_) => (false, format!("bond {}: no answer within {NODE_ANSWER_WAIT:?}", BondKey(key))),
+                Ok(Ok(other)) => (false, format!("bond {}: the bond request answered {other:?}", key)),
+                Ok(Err(err)) => (false, format!("bond {}: the bond request failed: {err}", key)),
+                Err(_) => (false, format!("bond {}: no answer within {NODE_ANSWER_WAIT:?}", key)),
             };
             test_check(flags, holds, &message);
         }
@@ -4658,7 +4663,7 @@ fn ledger_evidence() -> bool {
     std::env::var_os("CROSSLINK_TEST_LEDGER_EVIDENCE").is_some()
 }
 
-fn ledger_identity(key: &[u8; 32]) -> String {
+fn ledger_identity(key: &[u8]) -> String {
     if ledger_evidence() {
         format!("; identity {}", blake3::hash(key))
     } else {

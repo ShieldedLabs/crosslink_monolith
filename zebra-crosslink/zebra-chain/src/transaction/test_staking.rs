@@ -14,7 +14,7 @@ use incrementalmerkletree::{Hashable, Level};
 use rand::{rngs::StdRng, SeedableRng};
 use sapling_crypto::prover::mock::{MockOutputProver, MockSpendProver};
 use zcash_primitives::{
-    ed25519_zebra::SigningKey,
+    bft::{BondSigner, BondSigningKey},
     transaction::{
         builder::{BuildConfig, Builder, BundlePadding},
         fees::zip317::FeeRule,
@@ -191,7 +191,7 @@ impl IronwoodCoins {
         height: Height,
         coin: &IronwoodCoin,
         action: &StakingAction,
-        bond_key: Option<SigningKey>,
+        bond_key: Option<BondSigningKey>,
     ) -> Result<Transaction, BoxError> {
         let spending_key = Self::spending_key();
         let viewing_key = FullViewingKey::from(&spending_key);
@@ -221,7 +221,12 @@ impl IronwoodCoins {
                     MemoBytes::empty(),
                 )
                 .map_err(|error| format!("{error:?}"))?;
-            builder.put_staking_action(action.clone(), bond_key);
+            builder.put_staking_action(
+                action.clone(),
+                bond_key
+                    .clone()
+                    .map(|key| Box::new(key) as Box<dyn BondSigner>),
+            );
             Ok(builder)
         };
 

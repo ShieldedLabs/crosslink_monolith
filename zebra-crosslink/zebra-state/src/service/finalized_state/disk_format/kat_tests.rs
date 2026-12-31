@@ -125,11 +125,22 @@ fn kat_fin_marker() {
     assert_disk_kat(FinMarker { height: Height(0x0102_0304), hash: block::Hash([0xab; 32]) }, "01020304abababababababababababababababababababababababababababababababab");
 }
 
-/// A bond key is the 32-byte unique pubkey, verbatim.
+/// A bond key is its 25 tagged bytes, verbatim: the bond key tag, then the key.
 #[test]
 fn kat_bond_key() {
-    let key = BondKey(std::array::from_fn(|i| i as u8));
-    assert_disk_kat(key, "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+    let key = BondKey::from_blincs(std::array::from_fn(|i| i as u8));
+    let expected = format!("{:02x}{}", BondKey::BLINCS_TAG, "000102030405060708090a0b0c0d0e0f1011121314151617");
+    assert_disk_kat(key, &expected);
+}
+
+/// Stored bytes tagged with any scheme but BLINCS were never written as a bond key: reading them
+/// as one is corruption, not a key. `kat_bond_key` is the control.
+#[test]
+#[should_panic(expected = "the database is corrupt")]
+fn a_stored_bond_key_of_another_scheme_is_corruption() {
+    let mut bytes = *BondKey::from_blincs([7; BondKey::BLINCS_KEY_BYTES]).as_bytes();
+    bytes[0] = 1;
+    let _ = <BondKey as FromDisk>::from_bytes(bytes);
 }
 
 /// A bond: amount u64 BE, target finalizer, creation location, then its txid.

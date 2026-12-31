@@ -63,6 +63,17 @@ pub mod bytes32 {
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; 32], D::Error> { read_n::<D, 32>(d) }
 }
 
+/// A [BondKey] as its tagged bytes, a byte string. Bytes of another scheme are no bond key.
+pub mod bond_key {
+    use super::*;
+    use zcash_primitives::bft::BondKey;
+    pub fn serialize<S: Serializer>(v: &BondKey, s: S) -> Result<S::Ok, S::Error> { s.serialize_bytes(v.as_bytes()) }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BondKey, D::Error> {
+        let bytes = read_n::<D, { BondKey::BYTES }>(d)?;
+        BondKey::from_bytes(&bytes).ok_or_else(|| D::Error::custom("not a tagged BLINCS bond key"))
+    }
+}
+
 /// `[u8; 16]` as a byte string.
 pub mod bytes16 {
     use super::*;

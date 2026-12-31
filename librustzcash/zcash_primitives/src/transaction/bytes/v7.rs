@@ -354,7 +354,7 @@ pub enum V7EffectBundleBytes {
     /// Ironwood effecting data.
     Ironwood(V7OrchardBundleBytes),
     /// The staking action of a staking pool's bundle. Its bond signature is authorizing data, so
-    /// it is [`BondSignature::NIL`] here.
+    /// it has none here.
     Staking(StakingAction),
     /// An entry whose payload is not interpreted in this map.
     Opaque(OpaqueEffectBundleBytes),
@@ -407,7 +407,7 @@ impl V7EffectBundleBytes {
             Self::Transparent(effects) => effects.validate(),
             Self::Sapling(effects) => effects.validate(),
             Self::Orchard(effects) | Self::Ironwood(effects) => effects.validate(),
-            Self::Staking(action) if action.signature() != BondSignature::NIL => Err(
+            Self::Staking(action) if action.signature().is_some() => Err(
                 invalid_input("a staking action's bond signature is authorizing data"),
             ),
             Self::Coinbase(_) | Self::Staking(_) | Self::Opaque(_) => Ok(()),
@@ -1049,7 +1049,7 @@ impl V7TransactionBodyBytes {
 }
 
 /// Parses one effecting-data map entry.
-fn parse_effect(
+pub(crate) fn parse_effect(
     bundle_type: BundleType,
     bundle_variant: BundleVariant,
     payload: &[u8],

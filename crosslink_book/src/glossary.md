@@ -33,6 +33,8 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Bond state.** Where a bond is in its life: active or unbonding. Defined in [Staking § Bond states](zips/draft-shieldedlabs-crosslink-staking.md#bond-states). Code: `BondStatus`.
 
+**Bond viewing key.** A key derived from the secret that an account's bond keys derive from, which recognises the account's bonds on the chain by their detection tags and cannot sign for them. Defined in [Staking § Bond keys](zips/draft-shieldedlabs-crosslink-staking.md#bond-keys). Code: `BondViewingKey`.
+
 **Burn set.** The bonds that a slash fork rule burns. Defined in [Slash Forks § Burning bonds](zips/draft-shieldedlabs-crosslink-slash-forks.md#burning-bonds).
 
 **Candidate ($\mathsf{candidate}(H)$).** For a proof-of-work block $H$ with a fat pointer, the lower of the snapshot of the TFC it names and the block $\sigma$ below $H$. Defined in [Trailing Finality § Local finality](zips/draft-shieldedlabs-crosslink-finality.md#local-finality).
@@ -50,6 +52,8 @@ reference implementation uses where it differs; it appears nowhere else in the b
 **Crosslink test network.** The test network that runs Crosslink, separate from Zcash's Testnet. Defined in [Trailing Finality § Terminology](zips/draft-shieldedlabs-crosslink-finality.md#terminology).
 
 **Decided TFC.** A TFC with a valid fat pointer whose parent is decided; the genesis TFC is decided by construction. Defined in [Trailing Finality § Terminology](zips/draft-shieldedlabs-crosslink-finality.md#terminology).
+
+**Detection tag.** A keyed hash, under the holder's bond viewing key, of a new bond's key and the terms of its creation, which a create or a conversion carries so that the holder can recognise the bond. Defined in [Staking § Bond keys](zips/draft-shieldedlabs-crosslink-staking.md#bond-keys). Code: `BondTag`.
 
 **Equivocation.** Signing two conflicting messages. Defined in [BFT Protocol § Equivocation](zips/draft-shieldedlabs-crosslink-bft-protocol.md#equivocation).
 

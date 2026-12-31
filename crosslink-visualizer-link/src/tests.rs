@@ -139,7 +139,10 @@ fn client_messages_roundtrip() {
         ClientMsg::Control(ControlCmd::LoadTestFormat(vec![0, 1, 2, 255])),
         ClientMsg::Control(ControlCmd::ExportChainPrefix),
         ClientMsg::Control(ControlCmd::FinalizerPubKey),
-        ClientMsg::Control(ControlCmd::SignFinalizerRewardConversion { bond_key: h(5), amount_zats: 12345 }),
+        ClientMsg::Control(ControlCmd::SignFinalizerRewardConversion {
+            bond_key: zcash_primitives::bft::BondKey::from_blincs(std::array::from_fn(|i| i as u8)),
+            amount_zats: 12345,
+        }),
         ClientMsg::Control(ControlCmd::PrepareHotKeyCertificate { key_version: 3 }),
         ClientMsg::Control(ControlCmd::SignColdRequestWithNodeKey(vec![1; 2800])),
         ClientMsg::Control(ControlCmd::SubmitColdSigned(vec![2; 6739])),

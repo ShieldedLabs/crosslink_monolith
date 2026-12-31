@@ -137,7 +137,7 @@ pub(crate) async fn total_issuance_from_key(
             if let (Some(staking_action), Some((_, txid_lrz))) = (staking_action, &parsed) {
                 debug_assert_eq!(*txid_lrz, tx.hash().0, "txids from zebra/librustzcash disagree");
                 if staking_action.kind() == zcash_primitives::transaction::StakingActionKind::Withdraw {
-                    let key = staking_action.bond_key();
+                    let key = staking_action.bond_key().expect("a withdrawal names a bond");
                     if let Some((bond, _)) = staking.bonds.get(&key) {
                         ended.insert((key, bond.created_at.height.0), (u64::from(bond.amount), false));
                     }

@@ -857,7 +857,7 @@ fn node_keys_match_u32_keys() {
         k[1..5].copy_from_slice(&id.to_be_bytes());
         k
     };
-    let (bk, fk) = (|id: u32| BondKey(key(1, id)), |id: u32| PubKeyID(key(2, id)));
+    let (bk, fk) = (|id: u32| BondKey::from_blincs(key(1, id)[..BondKey::BLINCS_KEY_BYTES].try_into().unwrap()), |id: u32| PubKeyID(key(2, id)));
     let policy = Policy { roster_n: 6, ..Policy::NODE };
     let blocks = for_policy(policy, &lifecycle(3, 1500));
     let mut by_id = SharePool::new(policy, Options::pencilled());

@@ -56,8 +56,7 @@ fn verification_errors_have_high_misbehavior_score() {
         TransactionError::Ed25519(zebra_chain::primitives::ed25519::Error::InvalidSignature),
         TransactionError::RedJubjub(zebra_chain::primitives::redjubjub::Error::InvalidSignature),
         TransactionError::RedPallas(zebra_chain::primitives::reddsa::Error::InvalidSignature),
-        TransactionError::StakingActionBondKeyInvalid { bond_key: BondKey([0; 32]) },
-        TransactionError::StakingActionSignatureInvalid { bond_key: BondKey([0; 32]) },
+        TransactionError::StakingActionSignatureInvalid { bond_key: BondKey::from_blincs([0; BondKey::BLINCS_KEY_BYTES]) },
         TransactionError::Script(zebra_script::Error::ScriptInvalid),
     ] {
         assert_eq!(error.mempool_misbehavior_score(), 100, "{error:?}");
@@ -79,8 +78,7 @@ fn crypto_and_structural_failures_are_state_independent() {
         TransactionError::RedJubjub(zebra_chain::primitives::redjubjub::Error::InvalidSignature),
         TransactionError::RedPallas(zebra_chain::primitives::reddsa::Error::InvalidSignature),
         TransactionError::Script(zebra_script::Error::ScriptInvalid),
-        TransactionError::StakingActionBondKeyInvalid { bond_key: BondKey([0; 32]) },
-        TransactionError::StakingActionSignatureInvalid { bond_key: BondKey([0; 32]) },
+        TransactionError::StakingActionSignatureInvalid { bond_key: BondKey::from_blincs([0; BondKey::BLINCS_KEY_BYTES]) },
         TransactionError::StakingActionInvalidFinalizerAddress { address: zcash_primitives::bft::FinalizerAddress { cold_key_hash: [0; 32], intent_secret: [0; 16] } },
         TransactionError::StakingActionHotKeyCertificateInvalid { identity: PubKeyID([0; 32]), reason: "its cold signature does not verify".to_string() },
         TransactionError::BadBalance,
@@ -104,7 +102,7 @@ fn sighash_failures_depend_on_schedule_without_embedded_branch_id() {
         TransactionError::RedJubjub(zebra_chain::primitives::redjubjub::Error::InvalidSignature),
         TransactionError::RedPallas(zebra_chain::primitives::reddsa::Error::InvalidSignature),
         TransactionError::Script(zebra_script::Error::ScriptInvalid),
-        TransactionError::StakingActionSignatureInvalid { bond_key: BondKey([0; 32]) },
+        TransactionError::StakingActionSignatureInvalid { bond_key: BondKey::from_blincs([0; BondKey::BLINCS_KEY_BYTES]) },
     ] {
         assert!(error.is_state_dependent(false), "{error:?}");
     }
@@ -151,7 +149,7 @@ fn contextual_failures_are_state_dependent() {
             period: 2,
             window: 1,
         },
-        TransactionError::StakingActionBondNotFound { bond_key: BondKey([0; 32]) },
+        TransactionError::StakingActionBondNotFound { bond_key: BondKey::from_blincs([0; BondKey::BLINCS_KEY_BYTES]) },
         TransactionError::TransparentInputNotFound,
         TransactionError::DuplicateTransparentSpend(outpoint),
         TransactionError::NonStandardInputs,

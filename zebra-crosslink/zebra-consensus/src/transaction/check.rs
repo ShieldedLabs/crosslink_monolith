@@ -1178,7 +1178,8 @@ pub fn staking_action_amount(tx: &Transaction) -> Result<(), TransactionError> {
 }
 
 /// Every staking action must be signed by the bond key it names, over the sighash of its staking
-/// bundle.
+/// bundle: a BLINCS signature in the bond context. A bond key or signature of another scheme does
+/// not parse, so it never reaches this check.
 ///
 /// That sighash commits to the spent outputs, so the caller passes the sighasher it built once
 /// those were resolved; that is why this runs after them, apart from the height-only staking
@@ -1187,35 +1188,18 @@ pub fn staking_action_signature(
     tx: &Transaction,
     sighasher: &zebra_chain::transaction::SigHasher,
 ) -> Result<(), TransactionError> {
-    use zebra_chain::primitives::ed25519::{Signature, VerificationKey};
-
     let Some(action) = tx.staking_action() else {
         return Ok(());
     };
     // A hot-key certificate is signed by its cold key, over the certificate, not the sighash.
-    if !action.is_bond_signed() {
+    let Some(bond_key) = action.bond_key() else {
         return Ok(());
-    }
-    let bond_key = action.unique_pubkey();
-
-    let Ok(verification_key) = VerificationKey::try_from(bond_key.0) else {
-        return Err(TransactionError::StakingActionBondKeyInvalid { bond_key });
     };
 
-    let Some(sighash) = sighasher.v7_staking_sighash() else {
+    let (Some(sighash), Some(signature)) = (sighasher.v7_staking_sighash(), action.signature()) else {
         return Err(TransactionError::StakingActionSignatureInvalid { bond_key });
     };
-
-    // ZIP 215 verification accepts small-order keys, and under one the all-zero signature
-    // verifies over any message, so a bond with such a key could be spent by anyone. That
-    // property is the test: a key the zero signature verifies under is not a bond key.
-    let zero_signature = Signature::from([0u8; 64]);
-    if verification_key.verify(&zero_signature, sighash.as_ref()).is_ok() {
-        return Err(TransactionError::StakingActionBondKeyInvalid { bond_key });
-    }
-
-    let signature = Signature::from(action.signature().0);
-    if verification_key.verify(&signature, sighash.as_ref()).is_err() {
+    if !zcash_primitives::bft::verify_bond_signature(&bond_key, sighash.as_ref(), signature) {
         return Err(TransactionError::StakingActionSignatureInvalid { bond_key });
     }
 

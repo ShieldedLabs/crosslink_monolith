@@ -43,9 +43,15 @@ pub enum Scheme {
     /// SHA-512 pre-hash and [`HYBRID_LABEL`] as its label. Tag 2 was Bonsai's and is not reused.
     MlDsa44Ed25519 = 3,
     /// BLINCS of the shape [`BLINCS_SHAPE`], as `blincs-verify` verifies it: for hot keys and cold
-    /// keys.
+    /// keys. Tag 5, [`BLINCS_BOND_TAG`], is BLINCS of the bonds' shape, which no hot or cold key
+    /// takes.
     Blincs = 4,
 }
+
+/// The tag of a bond key and a bond signature (`zcash_protocol::bft::BondKey`): BLINCS of the
+/// shape [`BLINCS_BOND_SHAPE`]. [`Scheme::from_tag`] knows no scheme by it, so no bond key is ever
+/// taken for a hot or cold key, nor one of those for a bond key.
+pub const BLINCS_BOND_TAG: u8 = 5;
 
 /// The first four bytes of every BLINCS signature here: a hypertree of 14 levels under one of 20.
 /// `blincs-verify` verifies any shape, and others give signatures of this same length, so
@@ -55,6 +61,12 @@ pub const BLINCS_SHAPE: [u8; 4] = [0x39, 0x14, 0x00, 0x08];
 pub const BLINCS_PUBLIC_KEY_BYTES: usize = blincs_verify::VERIFYING_KEY_LEN;
 pub const BLINCS_SIGNATURE_BYTES: usize = 4948;
 const _: () = assert!(BLINCS_PUBLIC_KEY_BYTES == 24);
+
+/// The first four bytes of every bond signature's BLINCS signature: a hypertree of 14 levels under
+/// one of 14. Its budget is 17.8 million signatures at 128-bit security or more, which no bond
+/// nears, and a key takes tens of milliseconds to make.
+pub const BLINCS_BOND_SHAPE: [u8; 4] = [0x39, 0x0e, 0x00, 0x08];
+pub const BLINCS_BOND_SIGNATURE_BYTES: usize = 4852;
 
 /// ML-DSA-44's encoded public key and signature (FIPS 204, table 2).
 const ML_DSA_44_PUBLIC_KEY_BYTES: usize = ml_dsa_44::PK_LEN;
@@ -183,10 +195,23 @@ fn blincs_vote(context: &[u8], message: &[u8]) -> Option<[u8; 32]> {
 }
 
 /// Whether `signature` is `key`'s over `message` in `context`, and of the shape [`BLINCS_SHAPE`].
-/// Every BLINCS signature the chain takes is checked here.
+/// Every BLINCS signature of a hot or cold key the chain takes is checked here.
 fn blincs_verifies(key: &[u8; BLINCS_PUBLIC_KEY_BYTES], context: &[u8], message: &[u8], signature: &[u8]) -> bool {
-    signature.len() == BLINCS_SIGNATURE_BYTES
-        && signature.starts_with(&BLINCS_SHAPE)
+    blincs_shape_verifies(BLINCS_SHAPE, BLINCS_SIGNATURE_BYTES, key, context, message, signature)
+}
+
+/// Whether `signature` is `key`'s over `message` in `context`, and of the shape
+/// [`BLINCS_BOND_SHAPE`]: an untagged bond signature. Every bond signature the chain takes is
+/// checked here.
+pub fn blincs_bond_verifies(key: &[u8; BLINCS_PUBLIC_KEY_BYTES], context: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    blincs_shape_verifies(BLINCS_BOND_SHAPE, BLINCS_BOND_SIGNATURE_BYTES, key, context, message, signature)
+}
+
+/// `blincs-verify` verifies every shape, and a key commits to its own; the shape and length are
+/// checked here as well so that each kind of key takes signatures of its one shape alone.
+fn blincs_shape_verifies(shape: [u8; 4], len: usize, key: &[u8; BLINCS_PUBLIC_KEY_BYTES], context: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    signature.len() == len
+        && signature.starts_with(&shape)
         && blincs_verify::VerifyingKey::from_bytes(*key).verify(context, message, signature).is_ok()
 }
 
@@ -611,8 +636,9 @@ fn derivation_input(scheme: Scheme, seed: &[u8; 32], key_index: u32) -> [u8; 2 +
 #[cfg(any(test, feature = "blincs-signing"))]
 pub const BLINCS_TREE_BYTES: usize = blincs_signer::TREE_BYTES;
 
-/// A BLINCS key, for signing. Making one takes seconds on every thread; a signature takes tens of
-/// milliseconds on every thread. It holds about 200 KiB.
+/// A BLINCS key, for signing. Making one of the finalizers' shape takes seconds on every thread,
+/// and it holds about 200 KiB; one of the bonds' shape takes tens of milliseconds. A signature
+/// takes tens of milliseconds on every thread.
 #[cfg(any(test, feature = "blincs-signing"))]
 pub struct BlincsSecretKey {
     seed: [u8; 32],
@@ -621,12 +647,12 @@ pub struct BlincsSecretKey {
 
 #[cfg(any(test, feature = "blincs-signing"))]
 impl BlincsSecretKey {
-    fn from_seed(seed: [u8; 32]) -> BlincsSecretKey {
-        BlincsSecretKey { seed, signer: blincs_signer::BlincsSigner::from_seed(&seed) }
+    fn from_seed(seed: [u8; 32], layers: blincs_signer::Layers) -> BlincsSecretKey {
+        BlincsSecretKey { seed, signer: blincs_signer::BlincsSigner::from_seed(&seed, layers) }
     }
 
-    fn from_seed_and_tree(seed: [u8; 32], tree: &[u8]) -> Option<BlincsSecretKey> {
-        Some(BlincsSecretKey { seed, signer: blincs_signer::BlincsSigner::from_seed_and_tree(&seed, tree)? })
+    fn from_seed_and_tree(seed: [u8; 32], layers: blincs_signer::Layers, tree: &[u8]) -> Option<BlincsSecretKey> {
+        Some(BlincsSecretKey { seed, signer: blincs_signer::BlincsSigner::from_seed_and_tree(&seed, layers, tree)? })
     }
 
     /// Signs `message` in `context`, and checks the signature before returning it. BLINCS asks for
@@ -635,7 +661,8 @@ impl BlincsSecretKey {
     /// and message give one signature, as SLH-DSA's deterministic variant does and as the other
     /// schemes here do. Only the key's holder can predict it, which is what BLINCS's message hash
     /// needs of it.
-    fn sign(&self, randomness_context: &str, context: &[u8], message: &[u8]) -> Result<Box<[u8; BLINCS_SIGNATURE_BYTES]>, Error> {
+    /// `LEN` is the length of a signature of the key's shape.
+    fn sign<const LEN: usize>(&self, randomness_context: &str, context: &[u8], message: &[u8]) -> Result<Box<[u8; LEN]>, Error> {
         let len = u8::try_from(context.len()).map_err(|_| Error::ContextTooLong)?;
         let mut material = Vec::with_capacity(self.seed.len() + 1 + context.len() + message.len());
         material.extend_from_slice(&self.seed);
@@ -645,10 +672,11 @@ impl BlincsSecretKey {
         let mut opt_rand = [0u8; 32];
         derive(randomness_context, &material, &mut opt_rand);
         let signature = self.signer.sign(&opt_rand, context, message);
-        if !blincs_verifies(self.signer.public_key(), context, message, &signature[..]) {
+        let layers = self.signer.layers();
+        if !blincs_shape_verifies(layers.shape_bytes(), LEN, self.signer.public_key(), context, message, &signature) {
             return Err(Error::BadBlincsSignature);
         }
-        Ok(signature)
+        signature.try_into().map_err(|_| Error::BadBlincsSignature)
     }
 }
 
@@ -688,7 +716,10 @@ impl SecretKey {
                 derived(HYBRID_ED25519_CONTEXT),
             ))),
             #[cfg(any(test, feature = "blincs-signing"))]
-            Scheme::Blincs => SecretKey::Blincs(Box::new(BlincsSecretKey::from_seed(derived(BLINCS_HOT_SEED_CONTEXT)))),
+            Scheme::Blincs => SecretKey::Blincs(Box::new(BlincsSecretKey::from_seed(
+                derived(BLINCS_HOT_SEED_CONTEXT),
+                blincs_signer::Layers::FINALIZER,
+            ))),
             #[cfg(not(any(test, feature = "blincs-signing")))]
             Scheme::Blincs => return Err(Error::NoBlincsSigner),
         })
@@ -711,7 +742,7 @@ impl SecretKey {
     pub fn derive_from_tree(seed: &[u8; 32], key_index: u32, tree: &[u8]) -> Option<SecretKey> {
         let mut blincs_seed = [0u8; 32];
         derive(BLINCS_HOT_SEED_CONTEXT, &derivation_input(Scheme::Blincs, seed, key_index), &mut blincs_seed);
-        Some(SecretKey::Blincs(Box::new(BlincsSecretKey::from_seed_and_tree(blincs_seed, tree)?)))
+        Some(SecretKey::Blincs(Box::new(BlincsSecretKey::from_seed_and_tree(blincs_seed, blincs_signer::Layers::FINALIZER, tree)?)))
     }
 
     pub fn scheme(&self) -> Scheme {
@@ -889,13 +920,13 @@ impl ColdSecretKey {
     /// The BLINCS key whose seed is [`derive`] of `cold_seed` under [`BLINCS_SEED_CONTEXT`]. Takes
     /// seconds.
     pub fn from_cold_seed(cold_seed: &[u8; 32]) -> ColdSecretKey {
-        ColdSecretKey(BlincsSecretKey::from_seed(cold_blincs_seed(cold_seed)))
+        ColdSecretKey(BlincsSecretKey::from_seed(cold_blincs_seed(cold_seed), blincs_signer::Layers::FINALIZER))
     }
 
     /// The key of [`ColdSecretKey::from_cold_seed`], from the tree that key gave
     /// ([`ColdSecretKey::tree`]): see [`SecretKey::derive_from_tree`].
     pub fn from_cold_seed_and_tree(cold_seed: &[u8; 32], tree: &[u8]) -> Option<ColdSecretKey> {
-        BlincsSecretKey::from_seed_and_tree(cold_blincs_seed(cold_seed), tree).map(ColdSecretKey)
+        BlincsSecretKey::from_seed_and_tree(cold_blincs_seed(cold_seed), blincs_signer::Layers::FINALIZER, tree).map(ColdSecretKey)
     }
 
     pub fn public_key(&self) -> ColdPublicKey {
@@ -911,6 +942,50 @@ impl ColdSecretKey {
     /// message give one signature.
     pub fn sign(&self, context: &[u8], message: &[u8]) -> Result<ColdSignature, Error> {
         self.0.sign(BLINCS_COLD_RANDOMNESS_CONTEXT, context, message).map(ColdSignature::Blincs)
+    }
+}
+
+/// The length of a bond key's tree ([`BlincsBondKey::tree`]).
+#[cfg(any(test, feature = "blincs-signing"))]
+pub const BLINCS_BOND_TREE_BYTES: usize = blincs_signer::Layers::BOND.tree_bytes();
+
+/// A BLINCS key of the bonds' shape, [`BLINCS_BOND_SHAPE`], made from a 32-byte seed its owner
+/// derives (`bft::BondSigningKey`), which draws each signature's randomness under
+/// `randomness_context` ([`BlincsSecretKey::sign`]). Making one takes tens of milliseconds;
+/// [`BlincsBondKey::from_seed_and_tree`] makes it again at once.
+#[cfg(any(test, feature = "blincs-signing"))]
+pub struct BlincsBondKey {
+    key: BlincsSecretKey,
+    randomness_context: &'static str,
+}
+
+#[cfg(any(test, feature = "blincs-signing"))]
+impl BlincsBondKey {
+    pub fn from_seed(seed: [u8; 32], randomness_context: &'static str) -> BlincsBondKey {
+        BlincsBondKey { key: BlincsSecretKey::from_seed(seed, blincs_signer::Layers::BOND), randomness_context }
+    }
+
+    /// The key of [`BlincsBondKey::from_seed`], from the tree that key gave
+    /// ([`BlincsBondKey::tree`]): see [`SecretKey::derive_from_tree`].
+    pub fn from_seed_and_tree(seed: [u8; 32], tree: &[u8], randomness_context: &'static str) -> Option<BlincsBondKey> {
+        let key = BlincsSecretKey::from_seed_and_tree(seed, blincs_signer::Layers::BOND, tree)?;
+        Some(BlincsBondKey { key, randomness_context })
+    }
+
+    /// BLINCS's verifying key, untagged.
+    pub fn public_key(&self) -> [u8; BLINCS_PUBLIC_KEY_BYTES] {
+        *self.key.signer.public_key()
+    }
+
+    /// The nodes of the key's top tree, [`BLINCS_BOND_TREE_BYTES`] long. They are not secret.
+    pub fn tree(&self) -> &[u8] {
+        self.key.signer.tree()
+    }
+
+    /// Signs `message` in `context`, untagged, as [`blincs_bond_verifies`] checks it. One key,
+    /// context and message give one signature.
+    pub fn sign(&self, context: &[u8], message: &[u8]) -> Result<Box<[u8; BLINCS_BOND_SIGNATURE_BYTES]>, Error> {
+        self.key.sign(self.randomness_context, context, message)
     }
 }
 
