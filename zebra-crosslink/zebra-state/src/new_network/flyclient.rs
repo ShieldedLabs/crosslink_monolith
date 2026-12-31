@@ -1,39 +1,50 @@
 //! FlyClient: proofs of a chain's total proof of work, sampled from its ZIP 221 history trees.
 //!
-//! A peer names a tip header. Every header commits to the root of the history tree of the blocks
-//! before it, and every tree node carries the total work beneath it, so the roots give the work
-//! the peer claims. The verifier then picks random offsets into that work, and the peer shows the
-//! block at each one: its header, its leaf, and the nodes that join the leaf to the root. A block
-//! that was never mined has no valid header to show, so a chain padded with invented work fails
-//! in proportion to the padding. (Bünz, Kiffer, Luu, Zamani: "FlyClient: Super-Light Clients for
-//! Cryptocurrencies", 2019.)
+//! Every header commits to the root of the history tree of the blocks before it, and every tree
+//! node carries the total work beneath it, so a tip leads to the work its chain claims. A proof
+//! shows the last `SUFFIX_BLOCKS` blocks below the tip, and the blocks at `samples` offsets into
+//! the claimed work: each one's header, its leaf, and the nodes that join the leaf to the root. A
+//! block that was never mined has no valid header to show. (Bünz, Kiffer, Luu, Zamani:
+//! "FlyClient: Super-Light Clients for Cryptocurrencies", 2019.)
+//!
+//! The offsets come from a hash of the claim itself, so the prover cannot choose them, one
+//! message is the whole proof, and one proof serves every peer that asks. `positions` draws them
+//! with integers alone, since prover and verifier must agree on every one.
 //!
 //! The tree starts again at each network upgrade, so a tip sits on one tree for each upgrade
 //! below it. An upgrade's first block commits to the whole tree of the upgrade before it, which
-//! chains the trees together.
+//! chains the trees together, and every proof shows it.
 //!
 //! The tree's shape is ZIP 221's: the leaves split into perfect subtrees ("peaks") of falling
 //! size, and the root folds the peaks together from the left. The node store holds the perfect
 //! subtrees only; everything else is folded from them.
 //!
+//! # What a proof is worth
+//!
+//! Take a chain that leaves the honest one at some block, and of whose claimed work after it less
+//! than half was mined. Wherever the invented blocks lie, one sample finds one of them with
+//! probability at least `1 / octaves`: they are not in the suffix, which is shown whole, and the
+//! offsets crowd toward the tip as FlyClient's do. All samples miss them with probability at most
+//! `(1 - 1 / octaves)^samples <= 2^-SECURITY_BITS`. A forger may try in private, but the offsets
+//! change only with the tip's hash, so each try costs it a new proof of work for the tip.
+//!
 //! # Difficulty adjustment is not checked
 //!
-//! Nothing checks that a sampled block's target is the one the difficulty adjustment gives it. A
+//! Nothing checks that a shown block's target is the one the difficulty adjustment gives it. A
 //! miner may therefore put its work into one block of very high declared difficulty. Its
 //! expected work is unchanged, but its luck is not: with a third of the honest hash rate it
 //! shows more work than the honest chain about 28% of the time (the difficulty-raising attack,
 //! FlyClient section 6.1). More connected honest peers do not help against it, because one
 //! connection is enough to show the proof.
 //!
-//! The check is left out on purpose. A sound one needs the 28 leaves before each sample proven
-//! against the same root, which about triples a proof, and it would buy little. A proof here
-//! only chooses where block downloads start and tells the node how far behind it is; it never
-//! makes a block valid. Full validation refuses the forged block and the node drops the peer that
-//! sent it. So the most a forged proof can do is keep lighter peers out for a time, and `download_sources` and `fork_below_finality`
-//! bound that: never the peers near this node's own tip, and never by a chain that differs from
-//! what this node has finalized. What is left is a node far behind the tip, held up by a forger
-//! that proves its work and then serves nothing, until the honest chain outgrows the claim. Its
-//! miners go on meanwhile: `LeadWatch` stops counting a lead whose blocks do not arrive.
+//! A proof here only chooses where block downloads start and tells the node how far behind it is;
+//! it never makes a block valid. Full validation refuses the forged block and the node drops the
+//! peer that sent it. So the most a forged proof can do is keep lighter peers out for a time, and
+//! `download_sources` and `fork_below_finality` bound that: never the peers near this node's own
+//! tip, and never by a chain that differs from what this node has finalized. What is left is a
+//! node far behind the tip, held up by a forger that proves its work and then serves nothing,
+//! until the honest chain outgrows the claim. Its miners go on meanwhile: `LeadWatch` stops
+//! counting a lead whose blocks do not arrive.
 //!
 //! @Todo: Stop `download_sources` too from counting the proof of a peer that delivers no blocks, if
 //! that delay is ever seen.
@@ -45,7 +56,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use static_assertions::const_assert;
+use rayon::prelude::*;
+use tenderlink::transport::MAX_MESSAGE_SIZE;
 use zcash_history::{NodeData, NodeDataV2, NodeDataV3, Version, V1, V2, V3};
 use zebra_chain::{
     block::{self, Block, Header, Height},
@@ -64,25 +76,19 @@ use crate::{
     HashOrHeight,
 };
 
-/// Random samples in one proof. A chain of `n` blocks of which only a share `c` of the work past
-/// its fork point was mined gets through with probability at most `(1 - 1/k)^SAMPLES`, where
-/// `k = log(n / SLACK_BLOCKS) / log(1 / c)`. At 200,000 blocks that is about 1 in 4,500 for
-/// `c = 1/2` and 1 in 80 million for `c = 1/4`; at 3,500,000 blocks, 1 in 200 and 1 in 70,000. A
-/// failed try costs the peer its connection.
-pub const SAMPLES: usize = 60;
-/// The most offsets one request may name: the samples, and one forced for each tree after the
-/// first. Every tree starts at a network upgrade's activation height.
-pub fn max_positions(network: &Network) -> usize {
-    SAMPLES + network.activation_list().len()
-}
-// The count of offsets, and of samples, travels as a u16. A network has at most one activation
-// height for each `NetworkUpgrade`, and the enum has no more values than its size can hold.
-const_assert!(SAMPLES + (1 << (8 * std::mem::size_of::<NetworkUpgrade>())) <= u16::MAX as usize);
-/// Two proofs within this many blocks' work of each other are not told apart, and the sampling
-/// leaves at most that much below the proven tip unchecked (`unsampled_blocks`). It is the reorg
+/// A chain of which less than half the work after its fork point was mined is proven with
+/// probability at most `2^-SECURITY_BITS` for each tip its maker mines.
+pub const SECURITY_BITS: u32 = 80;
+/// A proof shows this many blocks below the tip, or all there are.
+pub const SUFFIX_BLOCKS: u32 = 128;
+/// The fewest samples a proof draws, unless its suffix already holds all of the claimed work.
+pub const MIN_SAMPLES: u32 = 256;
+/// A chain whose suffix holds less than `2^-MAX_OCTAVES` of its work cannot be proven.
+pub const MAX_OCTAVES: u32 = 32;
+/// Two proofs within this many blocks' work of each other are not told apart. It is the reorg
 /// limit: two chains that close are ones fork choice can still decide between, so nothing is
-/// gained by choosing here, and a smaller figure would turn away honest peers whose proof is a little old. The lower bound is
-/// `REFRESH_BLOCKS`, how far a proof may trail its peer.
+/// gained by choosing here, and a smaller figure would turn away honest peers whose proof is a
+/// little old. The lower bound is `REFRESH_BLOCKS`, how far a proof may trail its peer.
 pub const SLACK_BLOCKS: u32 = MAX_BLOCK_REORG_HEIGHT;
 
 /// A history tree node of any tree version.
@@ -120,7 +126,8 @@ impl Node {
             Node::V3(d) => (d.v2.orchard_tx, d.ironwood_tx),
         };
         let v1 = node.v1();
-        let sane = v1.subtree_total_work.bits() <= 128
+        // A message holds fewer than 2^15 nodes, so no sum of their works reaches 2^127.
+        let sane = v1.subtree_total_work.bits() <= 112
             && v1.sapling_tx < MAX_COUNT
             && orchard_tx < MAX_COUNT
             && ironwood_tx < MAX_COUNT
@@ -212,15 +219,19 @@ fn peaks(n: u32) -> Vec<(u32, u32)> {
     out
 }
 
+/// The fold of the subtrees to the left, `bag`, and the next one.
+fn append(bag: Option<&Node>, next: &Node) -> Option<Node> {
+    match bag {
+        Some(bag) => bag.combine(next),
+        None => Some(next.clone()),
+    }
+}
+
 /// The root of the tree of the first `n` leaves.
 pub fn root(n: u32, get: &impl Fn(u32, u32) -> Option<Node>) -> Option<Node> {
     let mut bag: Option<Node> = None;
     for (lo, level) in peaks(n) {
-        let peak = get(lo, level)?;
-        bag = Some(match bag {
-            Some(bag) => bag.combine(&peak)?,
-            None => peak,
-        });
+        bag = Some(append(bag.as_ref(), &get(lo, level)?)?);
     }
     bag
 }
@@ -238,96 +249,24 @@ pub fn completed_nodes(k: u32, leaf: Node, get: &impl Fn(u32, u32) -> Option<Nod
     Some(nodes)
 }
 
-/// Finds the leaf holding work offset `pos` in the tree of `n` leaves. Returns its index, the
-/// leaf, and its path: the siblings inside its peak from the top down, then the fold of the
-/// peaks to its left if there are any, then the peaks to its right.
-fn prove(n: u32, mut pos: u128, get: &impl Fn(u32, u32) -> Option<Node>) -> Option<(u32, Node, Vec<Node>)> {
-    let peaks = peaks(n);
-    let mut bag: Option<Node> = None;
-    let mut path = Vec::new();
-    for (j, &(mut lo, level)) in peaks.iter().enumerate() {
-        let peak = get(lo, level)?;
-        if pos >= peak.work() && j + 1 < peaks.len() {
-            pos -= peak.work();
-            bag = Some(match bag {
-                Some(bag) => bag.combine(&peak)?,
-                None => peak,
-            });
+/// The leaf holding work offset `position` in the tree of `n` leaves.
+fn leaf_at(n: u32, mut position: u128, get: &impl Fn(u32, u32) -> Option<Node>) -> Option<u32> {
+    for (mut lo, level) in peaks(n) {
+        let work = get(lo, level)?.work();
+        if position >= work {
+            position -= work;
             continue;
         }
         for level in (0..level).rev() {
-            let left = get(lo, level)?;
-            if pos < left.work() {
-                path.push(get(lo + (1 << level), level)?);
-            } else {
-                pos -= left.work();
+            let left = get(lo, level)?.work();
+            if position >= left {
+                position -= left;
                 lo += 1 << level;
-                path.push(left);
             }
         }
-        path.extend(bag);
-        for &(lo, level) in &peaks[j + 1..] {
-            path.push(get(lo, level)?);
-        }
-        return Some((lo, get(lo, 0)?, path));
+        return Some(lo);
     }
     None
-}
-
-/// What a path proves about leaf `k` of a tree of `n` leaves.
-struct PathResult {
-    root: Node,
-    /// The root of the tree of the `k` leaves before this one, which this leaf's header commits to.
-    prefix: Option<Node>,
-    /// The work of those `k` leaves.
-    work_before: u128,
-}
-
-fn root_from_path(n: u32, k: u32, leaf: &Node, path: &[Node]) -> Option<PathResult> {
-    let peaks = peaks(n);
-    let j = peaks.iter().position(|&(lo, level)| k >= lo && k - lo < 1 << level)?;
-    let (peak_lo, level) = peaks[j];
-    let level = level as usize;
-    let has_bag = j > 0;
-    if path.len() != level + usize::from(has_bag) + (peaks.len() - 1 - j) {
-        return None;
-    }
-    let (in_peak, rest) = path.split_at(level);
-    let (bag, right_peaks) = rest.split_at(usize::from(has_bag));
-    let bag = bag.first();
-    let is_left = |l: usize| (k - peak_lo) >> l & 1 == 1;
-
-    let mut node = leaf.clone();
-    let mut work_before = bag.map_or(0, Node::work);
-    for l in 0..level {
-        let sibling = &in_peak[level - 1 - l];
-        if is_left(l) {
-            work_before += sibling.work();
-            node = sibling.combine(&node)?;
-        } else {
-            node = node.combine(sibling)?;
-        }
-    }
-
-    let mut prefix = bag.cloned();
-    for l in (0..level).rev() {
-        if is_left(l) {
-            let sibling = &in_peak[level - 1 - l];
-            prefix = Some(match prefix {
-                Some(prefix) => prefix.combine(sibling)?,
-                None => sibling.clone(),
-            });
-        }
-    }
-
-    let mut root = match bag {
-        Some(bag) => bag.combine(&node)?,
-        None => node,
-    };
-    for peak in right_peaks {
-        root = root.combine(peak)?;
-    }
-    Some(PathResult { root, prefix, work_before })
 }
 
 // ---------------------------------------------------------------------------
@@ -365,48 +304,172 @@ pub fn epochs(network: &Network, tip_height: u32) -> Vec<Epoch> {
     out
 }
 
-/// A peer's claim: its tip, and the roots of the trees below it.
+/// A header, and what its block commitments take of the block beyond it.
 #[derive(Clone, Debug)]
-pub struct Tip {
-    pub height: u32,
+pub struct Opening {
     pub header: Header,
-    /// The certificate history root the header's commitment covers.
+    /// The certificate history root, or zeros if the header commits to none.
     pub history_root: [u8; 32],
+    /// The authorizing data root, or zeros if the header commits to none.
     pub auth_data_root: [u8; 32],
-    pub roots: Vec<Node>,
 }
 
-impl Tip {
-    pub fn hash(&self) -> block::Hash {
-        self.header.hash()
-    }
+// ---------------------------------------------------------------------------
+// Which blocks a proof shows.
+// ---------------------------------------------------------------------------
 
-    /// The work of the trees below the tip.
-    pub fn work(&self) -> u128 {
-        self.roots.iter().map(Node::work).sum()
-    }
+fn total_work(roots: &[Node]) -> u128 {
+    roots.iter().map(Node::work).sum()
 }
 
-/// One sampled block.
-#[derive(Clone, Debug)]
-pub struct Sample {
-    pub height: u32,
-    pub header: Header,
-    /// The certificate history root the header's commitment covers.
-    pub history_root: [u8; 32],
-    pub auth_data_root: [u8; 32],
-    pub leaf: Node,
-    pub path: Vec<Node>,
+/// The height of the first block of the suffix of a proof for a tip at `tip_height`. `None` when
+/// no history tree is below the tip.
+fn suffix_start(epochs: &[Epoch], tip_height: u32) -> Option<u32> {
+    Some(tip_height.saturating_sub(SUFFIX_BLOCKS).max(epochs.first()?.start))
+}
+
+/// How many times the work of the suffix must double to reach `total`.
+fn octaves(total: u128, suffix_work: u128) -> Option<u32> {
+    (0..=MAX_OCTAVES).find(|&octaves| total.div_ceil(1 << octaves) <= suffix_work)
+}
+
+/// How many offsets a proof draws: `SECURITY_BITS * octaves * ln 2`, rounded up.
+pub const fn samples(octaves: u32) -> u32 {
+    if octaves == 0 {
+        return 0;
+    }
+    let samples = (SECURITY_BITS * octaves * 6932).div_ceil(10_000);
+    if samples > MIN_SAMPLES { samples } else { MIN_SAMPLES }
+}
+
+/// The offsets into the total work whose blocks a proof shows, drawn from a hash of the claim.
+///
+/// Each offset is a share of the total work back from the tip: a uniform choice of octave, `(1/2,
+/// 1]` of the total being the first, `(1/4, 1/2]` the second and so on, and within it a share of
+/// density `1/share`, by rejection. That is FlyClient's distribution without a logarithm.
+fn positions(network: &Network, tip_height: u32, tip_hash: &block::Hash, roots: &[Node], octaves: u32) -> Vec<u128> {
+    let total = total_work(roots);
+    let mut hasher = blake3::Hasher::new_derive_key("Crosslink 2026-12-31 FlyClient sample offsets v1");
+    hasher.update(&network.magic().0);
+    hasher.update(&network.genesis_hash().0);
+    for parameter in [SECURITY_BITS, SUFFIX_BLOCKS, MIN_SAMPLES, octaves, tip_height] {
+        hasher.update(&parameter.to_le_bytes());
+    }
+    hasher.update(&tip_hash.0);
+    hasher.update(&total.to_le_bytes());
+    for root in roots {
+        let bytes = root.to_bytes();
+        hasher.update(&(bytes.len() as u16).to_le_bytes());
+        hasher.update(&bytes);
+    }
+    let mut stream = hasher.finalize_xof();
+    let mut word = || {
+        let mut bytes = [0; 8];
+        stream.fill(&mut bytes);
+        u128::from(u64::from_le_bytes(bytes))
+    };
+
+    (0..samples(octaves))
+        .map(|_| loop {
+            let octave = (word() * u128::from(octaves)) >> 64;
+            // The share, times 2^(64 + octave).
+            let share = (word() >> 1) | (1 << 63);
+            if word() * share < 1 << 127 {
+                let (high, low) = (total >> 64, total & u128::from(u64::MAX));
+                break total - 1 - ((high * share + ((low * share) >> 64)) >> octave);
+            }
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
 // Prover.
 // ---------------------------------------------------------------------------
 
-/// The history tree nodes that end in blocks above the finalized tip, by last block and level. The
-/// database holds the others. A block's hash fixes the chain below it, so an entry never changes.
+/// The heights of the blocks that a proof for the tip shows, in order.
+fn heights_shown(network: &Network, tip_height: u32, tip_hash: &block::Hash, node: &impl Fn(&Epoch, u32, u32) -> Option<Node>) -> Option<Vec<u32>> {
+    let epochs = epochs(network, tip_height);
+    let roots = epochs
+        .iter()
+        .map(|epoch| root(epoch.leaves, &|first_leaf, level| node(epoch, first_leaf, level)))
+        .collect::<Option<Vec<_>>>()?;
+
+    let mut heights: Vec<u32> = (suffix_start(&epochs, tip_height)?..tip_height).collect();
+    let mut suffix_work = 0;
+    for &height in &heights {
+        let epoch = epochs.iter().rev().find(|epoch| epoch.start <= height)?;
+        suffix_work += node(epoch, height - epoch.start, 0)?.work();
+    }
+    heights.extend(epochs[1..].iter().map(|epoch| epoch.start));
+
+    let works: Vec<u128> = roots.iter().map(Node::work).collect();
+    let octaves = octaves(total_work(&roots), suffix_work)?;
+    for position in positions(network, tip_height, tip_hash, &roots, octaves) {
+        let (e, local) = locate(&works, position)?;
+        let epoch = &epochs[e];
+        heights.push(epoch.start + leaf_at(epoch.leaves, local, &|first_leaf, level| node(epoch, first_leaf, level))?);
+    }
+    heights.sort_unstable();
+    heights.dedup();
+    Some(heights)
+}
+
+/// The proof for the tip that shows the blocks at `heights`, whose openings are in `shown`.
+fn write_proof(
+    network: &Network,
+    tip_height: u32,
+    tip: &Opening,
+    shown: &[(u32, Opening)],
+    node: &impl Fn(&Epoch, u32, u32) -> Option<Node>,
+) -> Option<Vec<u8>> {
+    let mut out = tip_height.to_le_bytes().to_vec();
+    write_opening(&mut out, tip);
+    let mut shown = shown;
+    for epoch in epochs(network, tip_height) {
+        for (first_leaf, level) in peaks(epoch.leaves) {
+            write_subtree(&mut out, &epoch, first_leaf, level, &mut shown, node)?;
+        }
+    }
+    Some(out)
+}
+
+/// Writes a perfect subtree, and takes the blocks in it off the front of `shown`.
+fn write_subtree<'a>(
+    out: &mut Vec<u8>,
+    epoch: &Epoch,
+    first_leaf: u32,
+    level: u32,
+    shown: &mut &'a [(u32, Opening)],
+    node: &impl Fn(&Epoch, u32, u32) -> Option<Node>,
+) -> Option<()> {
+    let end = u64::from(epoch.start + first_leaf) + (1 << level);
+    let blocks: &'a [(u32, Opening)] = *shown;
+    let Some(((_, opening), rest)) = blocks.split_first().filter(|(block, _)| u64::from(block.0) < end) else {
+        out.push(CLOSED);
+        write_node(out, &node(epoch, first_leaf, level)?);
+        return Some(());
+    };
+    out.push(OPEN);
+    if level == 0 {
+        write_opening(out, opening);
+        write_node(out, &node(epoch, first_leaf, 0)?);
+        *shown = rest;
+        return Some(());
+    }
+    write_subtree(out, epoch, first_leaf, level - 1, shown, node)?;
+    write_subtree(out, epoch, first_leaf + (1 << (level - 1)), level - 1, shown, node)
+}
+
+/// What the prover keeps between proofs.
 #[derive(Default)]
-pub struct NodeCache(RefCell<HashMap<(block::Hash, u32), Node>>);
+pub struct NodeCache {
+    /// The history tree nodes that end in blocks above the finalized tip, by last block and level.
+    /// The database holds the others. A block's hash fixes the chain below it, so an entry never
+    /// changes.
+    nodes: RefCell<HashMap<(block::Hash, u32), Node>>,
+    /// The last PROOF built, and its tip.
+    proof: RefCell<Option<(block::Hash, Vec<u8>)>>,
+}
 
 /// The chain a proof is cut from: a non-finalized chain, if there is one, on top of the database.
 pub(crate) struct ProofChain<'a> {
@@ -437,13 +500,29 @@ impl<'a> ProofChain<'a> {
         self.chain.as_ref().and_then(|chain| chain.hash_by_height(Height(height))).or_else(|| self.db.hash(Height(height)))
     }
 
-    /// The block at `height`, and the certificate history root after it.
-    fn block(&self, height: u32) -> Option<(Arc<Block>, [u8; 32])> {
-        let id = HashOrHeight::Height(Height(height));
-        if let Some(block) = self.chain.as_ref().and_then(|chain| chain.block(id)) {
-            return Some((block.block.clone(), block.pointer_history.as_ref()?.root()));
-        }
-        Some((self.db.block(id).ok()??, self.db.pow_history_root(Height(height))?))
+    /// The openings of our blocks at `heights`.
+    // @Speed: Each opening reads a whole block for its authorizing data root.
+    fn open(&self, heights: &[u32]) -> Option<Vec<Opening>> {
+        let (db, chain, network) = (self.db, self.chain.as_ref(), self.db.network());
+        heights
+            .par_iter()
+            .map(|&height| {
+                let id = HashOrHeight::Height(Height(height));
+                let (block, history_root) = match chain.and_then(|chain| chain.block(id)) {
+                    Some(block) => (block.block.clone(), block.pointer_history.as_ref().map(|history| history.root())),
+                    None => (db.block(id).ok()??, db.pow_history_root(Height(height))),
+                };
+                let commits_past_header = matches!(
+                    block.header.commitment(&network, Height(height)),
+                    Ok(block::Commitment::ChainHistoryBlockTxAuthCommitment(_))
+                );
+                Some(Opening {
+                    header: (*block.header).clone(),
+                    history_root: if commits_past_header && network.crosslink_is_active(Height(height)) { history_root? } else { [0; 32] },
+                    auth_data_root: if commits_past_header { block.auth_data_root().into() } else { [0; 32] },
+                })
+            })
+            .collect()
     }
 
     fn header(&self, height: u32) -> Option<Arc<Header>> {
@@ -460,7 +539,7 @@ impl<'a> ProofChain<'a> {
         let Some((chain, hash)) = self.chain.as_ref().and_then(|chain| Some((chain, chain.hash_by_height(end)?))) else {
             return Node::read(epoch.upgrade, &self.db.flyclient_node(end, level as u8)?);
         };
-        let cached = self.nodes.0.borrow().get(&(hash, level)).cloned();
+        let cached = self.nodes.nodes.borrow().get(&(hash, level)).cloned();
         if cached.is_some() {
             return cached;
         }
@@ -476,7 +555,7 @@ impl<'a> ProofChain<'a> {
             let left = self.node(epoch, first_leaf, level - 1)?;
             left.combine(&self.node(epoch, first_leaf + (1 << (level - 1)), level - 1)?)?
         };
-        self.nodes.0.borrow_mut().insert((hash, level), node.clone());
+        self.nodes.nodes.borrow_mut().insert((hash, level), node.clone());
         Some(node)
     }
 
@@ -494,45 +573,31 @@ impl<'a> ProofChain<'a> {
         Some((epochs, roots))
     }
 
-    /// The claim for our tip. `None` when the chain has no history tree yet or a node is missing.
-    fn tip(&self) -> Option<Tip> {
-        let height = self.tip_height()?;
-        let (_, roots) = self.trees(height).filter(|(epochs, _)| !epochs.is_empty())?;
-        let (block, history_root) = self.block(height)?;
-        Some(Tip { height, header: (*block.header).clone(), history_root, auth_data_root: block.auth_data_root().into(), roots })
-    }
-
-    /// The blocks at work offsets `positions` below the block `tip_hash`.
-    fn samples(&self, tip_hash: block::Hash, positions: &[u128]) -> Option<Vec<Sample>> {
-        let Height(tip_height) = match &self.chain {
-            Some(chain) => chain.height_by_hash(tip_hash)?,
-            None => self.db.height(tip_hash)?,
-        };
-        let (epochs, roots) = self.trees(tip_height)?;
-        let works: Vec<u128> = roots.iter().map(Node::work).collect();
-        let mut samples = Vec::with_capacity(positions.len());
-        for &position in positions {
-            let (e, local) = locate(&works, position)?;
-            let epoch = &epochs[e];
-            let (k, leaf, path) = prove(epoch.leaves, local, &|first_leaf, level| self.node(epoch, first_leaf, level))?;
-            let height = epoch.start + k;
-            let (block, history_root) = self.block(height)?;
-            samples.push(Sample { height, header: (*block.header).clone(), history_root, auth_data_root: block.auth_data_root().into(), leaf, path });
+    /// The proof for our tip at `tip_height`. `None` when the chain has no history tree yet or a
+    /// node is missing.
+    fn proof(&self, tip_height: u32) -> Option<Vec<u8>> {
+        if !self.db.flyclient_nodes_ready() {
+            return None;
         }
-        Some(samples)
+        let network = self.db.network();
+        let node = |epoch: &Epoch, first_leaf, level| self.node(epoch, first_leaf, level);
+        let tip = self.open(&[tip_height])?.pop()?;
+        let heights = heights_shown(&network, tip_height, &tip.header.hash(), &node)?;
+        let openings = self.open(&heights)?;
+        let shown: Vec<(u32, Opening)> = heights.into_iter().zip(openings).collect();
+        write_proof(&network, tip_height, &tip, &shown, &node)
     }
 
     /// What our chain weighs, for comparing peers' proofs with it. `None` while there is no tip.
     pub(crate) fn weigh(&self) -> Option<OurWork> {
         let Height(finalized_height) = self.db.finalized_tip_height()?;
-        self.nodes.0.borrow_mut().retain(|_, node| node.v1().end_height > u64::from(finalized_height));
+        self.nodes.nodes.borrow_mut().retain(|_, node| node.v1().end_height > u64::from(finalized_height));
 
         let tip_height = self.tip_height()?;
         let first_recent = tip_height.saturating_sub(BEHIND_BLOCKS - 1);
         let work_at = |height| Some(self.header(height)?.difficulty_threshold.to_work()?.as_u128());
         Some(OurWork {
             total: self.trees(tip_height).map(|(_, roots)| roots.iter().map(Node::work).sum()),
-            tip_work: work_at(tip_height)?,
             recent: (first_recent..=tip_height).filter_map(work_at).sum(),
             recent_blocks: tip_height - first_recent + 1,
         })
@@ -545,25 +610,31 @@ pub struct OurWork {
     /// The work of the history trees below our tip. `None` while the trees' nodes are not all in
     /// the database.
     pub total: Option<u128>,
-    /// The work of our tip, which `total` leaves out.
-    pub tip_work: u128,
     /// The work of our last `recent_blocks` blocks: `BEHIND_BLOCKS`, or all of a shorter chain.
     pub recent: u128,
     pub recent_blocks: u32,
 }
 
-/// The TIP answering a TIP_REQ: the claim for our best tip, or "no proof to offer".
-pub(crate) fn serve_tip(db: &ZebraDb, non_finalized: &NonFinalizedState, nodes: &NodeCache, packet_type: u8) -> Vec<u8> {
-    tip_packet(packet_type, ProofChain::best(db, non_finalized, nodes).tip().as_ref())
-}
-
-/// The PROOF answering the PROOF_REQ in `body`, empty when it cannot be given. `None` is a
-/// malformed request.
-// @Speed: Each sample reads a whole block for its header and auth data root.
-pub(crate) fn serve_proof(db: &ZebraDb, non_finalized: &NonFinalizedState, nodes: &NodeCache, packet_type: u8, body: &[u8]) -> Option<Vec<u8>> {
-    let (tip_hash, positions) = read_proof_request(&db.network(), body)?;
-    let samples = ProofChain::holding(db, non_finalized, nodes, tip_hash).samples(tip_hash, &positions).unwrap_or_default();
-    Some(proof_packet(packet_type, tip_hash, &samples))
+/// The PROOF answering a PROOF_REQ: for our best tip, or "no proof to offer".
+pub(crate) fn serve_proof(db: &ZebraDb, non_finalized: &NonFinalizedState, nodes: &NodeCache, packet_type: u8) -> Vec<u8> {
+    let no_proof = [&[packet_type][..], &0u32.to_le_bytes()].concat();
+    let chain = ProofChain::best(db, non_finalized, nodes);
+    let Some((height, hash)) = chain.tip_height().and_then(|height| Some((height, chain.hash(height)?))) else {
+        return no_proof;
+    };
+    if let Some((_, packet)) = nodes.proof.borrow().as_ref().filter(|(tip_hash, _)| *tip_hash == hash) {
+        return packet.clone();
+    }
+    let Some(proof) = chain.proof(height) else {
+        return no_proof;
+    };
+    let mut packet = [&[packet_type][..], proof.as_slice()].concat();
+    if packet.len() > MAX_MESSAGE_SIZE {
+        tracing::warn!(name: "flyclient.proof_too_large", height, bytes = packet.len(), "the proof of our chain does not fit in a message");
+        packet = no_proof;
+    }
+    nodes.proof.replace(Some((hash, packet.clone())));
+    packet
 }
 
 /// The tree holding work offset `position`, and the offset within it.
@@ -593,153 +664,208 @@ fn proof_of_work_is_valid(network: &Network, header: &Header) -> bool {
         && header.solution.check(header).is_ok()
 }
 
-/// Whether `header` commits to `root` as the history tree of the blocks before it; `None` is the
-/// first block of the first tree, which has nothing to commit to.
-fn commits_to(network: &Network, header: &Header, history_root: &[u8; 32], height: u32, auth_data_root: [u8; 32], root: Option<&Node>) -> bool {
+/// Whether `opening` is of a header at `height` that commits to `root` as the history tree of the
+/// blocks before it; `None` is the first block of the first tree, which has nothing to commit to.
+/// What the header does not commit to must be zero, or anyone could change a proof on its way.
+fn commits_to(network: &Network, opening: &Opening, height: u32, root: Option<&Node>) -> bool {
     use block::Commitment::*;
     let root = root.map(Node::hash);
-    let terminator = if network.crosslink_is_active(Height(height)) {
-        block::fat_pointer_history::crosslink(history_root)
-    } else {
-        [0; 32]
-    };
-    match header.commitment(network, Height(height)) {
-        Ok(ChainHistoryActivationReserved) => root.is_none(),
-        Ok(ChainHistoryRoot(actual)) => root == Some(actual.into()),
-        Ok(ChainHistoryBlockTxAuthCommitment(actual)) => root.is_some_and(|root| {
+    let has_history = network.crosslink_is_active(Height(height));
+    let terminator = if has_history { block::fat_pointer_history::crosslink(&opening.history_root) } else { [0; 32] };
+    let no_history = opening.history_root == [0; 32];
+    let header_only = no_history && opening.auth_data_root == [0; 32];
+    match opening.header.commitment(network, Height(height)) {
+        Ok(ChainHistoryActivationReserved) => header_only && root.is_none(),
+        Ok(ChainHistoryRoot(actual)) => header_only && root == Some(actual.into()),
+        Ok(ChainHistoryBlockTxAuthCommitment(actual)) => (has_history || no_history) && root.is_some_and(|root| {
             actual == block::ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
-                &root.into(), &auth_data_root.into(), &terminator,
+                &root.into(), &opening.auth_data_root.into(), &terminator,
             )
         }),
         _ => false,
     }
 }
 
-/// Checks what a claim can be checked for before any sample: that it names a tree for each
-/// upgrade, and that its header carries valid proof of work and commits to the last tree.
-pub fn tip_is_plausible(network: &Network, tip: &Tip) -> bool {
-    let epochs = epochs(network, tip.height);
-    !epochs.is_empty()
-        && epochs.len() == tip.roots.len()
-        && epochs.iter().zip(&tip.roots).all(|(epoch, root)| {
-            root.v1().start_height == u64::from(epoch.start) && root.v1().end_height == u64::from(epoch.start + epoch.leaves - 1)
-        })
-        && proof_of_work_is_valid(network, &tip.header)
-        && commits_to(network, &tip.header, &tip.history_root, tip.height, tip.auth_data_root, tip.roots.last())
+/// What a valid proof shows.
+#[derive(Clone, Debug)]
+pub struct Verified {
+    pub tip_height: u32,
+    pub tip_hash: block::Hash,
+    pub tip_work: u128,
+    /// The work of the blocks below the tip.
+    pub work: u128,
+    /// The height and hash of each block shown, lowest first. The tip is the last.
+    pub shown: Vec<(u32, block::Hash)>,
 }
 
-/// How many blocks below the tip at `tip_height` the samples may miss: a tenth of how far it is
-/// past ours. A smaller figure catches less padding deep in a long chain, and a larger one would
-/// hide a lead as short as `BEHIND_BLOCKS`.
-fn unsampled_blocks(tip_height: u32, our_tip_height: u32) -> u32 {
-    (tip_height.saturating_sub(our_tip_height) / 10).clamp(2, SLACK_BLOCKS)
-}
+const MALFORMED: &str = "malformed proof";
 
-/// The work of `blocks` blocks at the tip's difficulty.
-fn tail_work(tip: &Tip, blocks: u32) -> u128 {
-    let tip_work = tip.header.difficulty_threshold.to_work().map_or(0, |work| work.as_u128());
-    tip_work.saturating_mul(u128::from(blocks))
-}
-
-/// The work offsets to ask a peer for, of which the last `unsampled` blocks' work may get none.
-/// Offsets crowd toward the tip (FlyClient's distribution, density 1/(1-x)), because a forger's invented work must lie after its fork point, and the
-/// later that is, the smaller the share of the whole it takes up. One offset per later tree is
-/// forced to the tree's first block, whose header ties the tree before it to the tip.
-pub fn sample_positions(tip: &Tip, unsampled: u32, mut uniform: impl FnMut() -> f64) -> Vec<u128> {
-    let total = tip.work();
-    let mut positions = Vec::new();
-    let mut before = 0;
-    for root in &tip.roots[..tip.roots.len().saturating_sub(1)] {
-        before += root.work();
-        positions.push(before);
+/// Checks a PROOF without its packet type. `None` is a peer with no proof to offer.
+///
+/// The proof of work of the samples is checked last, since it costs the most, and that of the tip
+/// first, so that whoever sends a false proof has mined a block for it.
+pub fn verify(network: &Network, body: &[u8]) -> Result<Option<Verified>, &'static str> {
+    if body.len() > MAX_MESSAGE_SIZE {
+        return Err(MALFORMED);
     }
-    let unsampled_tail = (tail_work(tip, unsampled) as f64 / total.max(1) as f64).clamp(1e-9, 0.5);
-    for _ in 0..SAMPLES {
-        let x = 1.0 - unsampled_tail.powf(uniform());
-        positions.push(((x * total as f64) as u128).min(total.saturating_sub(1)));
+    let mut reader = Reader(body);
+    let tip_height = reader.u32().ok_or(MALFORMED)?;
+    if tip_height == 0 {
+        return if reader.0.is_empty() { Ok(None) } else { Err(MALFORMED) };
     }
-    positions
+    let tip = reader.opening().ok_or(MALFORMED)?;
+    if !proof_of_work_is_valid(network, &tip.header) {
+        return Err("the tip has no valid proof of work");
+    }
+
+    let epochs = epochs(network, tip_height);
+    let suffix_start = suffix_start(&epochs, tip_height).ok_or("no history tree below the tip")?;
+    let mut trees = TreeReader { network, reader, roots: Vec::new(), work_below: 0, shown: Vec::new() };
+    for epoch in &epochs {
+        let mut bag: Option<Node> = None;
+        for (first_leaf, level) in peaks(epoch.leaves) {
+            let peak = trees.subtree(epoch, first_leaf, level, bag.as_ref())?;
+            bag = Some(append(bag.as_ref(), &peak).ok_or(MALFORMED)?);
+        }
+        let root = bag.ok_or(MALFORMED)?;
+        trees.work_below += root.work();
+        trees.roots.push(root);
+    }
+    let TreeReader { reader, roots, work_below: work, shown, .. } = trees;
+    if !reader.0.is_empty() {
+        return Err(MALFORMED);
+    }
+    if !commits_to(network, &tip, tip_height, roots.last()) {
+        return Err("the tip does not commit to the blocks before it");
+    }
+
+    let suffix = shown.partition_point(|block| block.height < suffix_start);
+    if shown.len() - suffix != (tip_height - suffix_start) as usize {
+        return Err("a block of the suffix is missing");
+    }
+    let octaves = octaves(work, work - shown[suffix].work_before).ok_or("the suffix holds too little of the work")?;
+    let mut wanted = vec![false; shown.len()];
+    wanted[suffix..].fill(true);
+    for epoch in &epochs[1..] {
+        let first = shown.binary_search_by_key(&epoch.start, |block| block.height).map_err(|_| "a history tree is not tied to the tip")?;
+        wanted[first] = true;
+    }
+    let tip_hash = tip.header.hash();
+    for position in positions(network, tip_height, &tip_hash, &roots, octaves) {
+        let sample = shown
+            .partition_point(|block| block.work_before <= position)
+            .checked_sub(1)
+            .filter(|&i| position - shown[i].work_before < shown[i].work)
+            .ok_or("no block is shown at a sampled offset")?;
+        wanted[sample] = true;
+    }
+    if wanted.contains(&false) {
+        return Err("a block is shown that was not sampled");
+    }
+    if !shown.par_iter().all(|block| proof_of_work_is_valid(network, &block.header)) {
+        return Err("a sampled header has no valid proof of work");
+    }
+
+    let tip_work = tip.header.difficulty_threshold.to_work().ok_or("bad header difficulty")?.as_u128();
+    let shown = shown.iter().map(|block| (block.height, block.hash)).chain([(tip_height, tip_hash)]).collect();
+    Ok(Some(Verified { tip_height, tip_hash, tip_work, work, shown }))
 }
 
-/// Checks a peer's samples against its claim and the offsets it was asked for. Returns the work
-/// the claim then stands for.
-pub fn verify(network: &Network, tip: &Tip, positions: &[u128], samples: &[Sample]) -> Result<u128, &'static str> {
-    let epochs = epochs(network, tip.height);
-    if samples.len() != positions.len() || epochs.len() != tip.roots.len() {
-        return Err("wrong sample count");
+/// A block that a proof shows.
+struct Shown {
+    height: u32,
+    hash: block::Hash,
+    header: Header,
+    /// The work of all blocks before this one, back to the first history tree.
+    work_before: u128,
+    work: u128,
+}
+
+/// Reads the trees of a proof from the left, and folds each from what the proof shows of it.
+struct TreeReader<'a> {
+    network: &'a Network,
+    reader: Reader<'a>,
+    /// The roots of the trees read so far.
+    roots: Vec<Node>,
+    /// The work of those trees.
+    work_below: u128,
+    /// The blocks shown so far.
+    shown: Vec<Shown>,
+}
+
+impl TreeReader<'_> {
+    /// Reads the perfect subtree of `epoch`'s tree at `level` that starts at `first_leaf`. `bag` is
+    /// the root of the tree of the leaves before it.
+    fn subtree(&mut self, epoch: &Epoch, first_leaf: u32, level: u32, bag: Option<&Node>) -> Result<Node, &'static str> {
+        let node = match self.reader.u8() {
+            Some(CLOSED) => self.reader.node(epoch.upgrade).ok_or(MALFORMED)?,
+            Some(OPEN) if level == 0 => self.leaf(epoch, first_leaf, bag)?,
+            Some(OPEN) => {
+                let shown_before = self.shown.len();
+                let left = self.subtree(epoch, first_leaf, level - 1, bag)?;
+                let bag = append(bag, &left).ok_or(MALFORMED)?;
+                let right = self.subtree(epoch, first_leaf + (1 << (level - 1)), level - 1, Some(&bag))?;
+                if self.shown.len() == shown_before {
+                    return Err("a subtree is open that shows no block");
+                }
+                left.combine(&right).ok_or(MALFORMED)?
+            }
+            _ => return Err(MALFORMED),
+        };
+        let start = u64::from(epoch.start + first_leaf);
+        if (node.v1().start_height, node.v1().end_height) != (start, start + (1 << level) - 1) {
+            return Err("a node covers other blocks than its place in the tree does");
+        }
+        Ok(node)
     }
-    let works: Vec<u128> = tip.roots.iter().map(Node::work).collect();
-    // Tree e is tied to the tip once tree e+1's first block is shown committing to it.
-    let mut tied = vec![false; epochs.len()];
-    *tied.last_mut().ok_or("no history tree")? = true;
 
-    for (&position, sample) in positions.iter().zip(samples) {
-        let (e, local) = locate(&works, position).ok_or("offset past the claimed work")?;
-        let epoch = &epochs[e];
-        let k = sample.height.checked_sub(epoch.start).filter(|&k| k < epoch.leaves).ok_or("sample outside its tree")?;
-
-        let header = &sample.header;
-        let leaf = sample.leaf.v1();
+    fn leaf(&mut self, epoch: &Epoch, first_leaf: u32, bag: Option<&Node>) -> Result<Node, &'static str> {
+        let height = epoch.start + first_leaf;
+        let opening = self.reader.opening().ok_or(MALFORMED)?;
+        let node = self.reader.node(epoch.upgrade).ok_or(MALFORMED)?;
+        let header = &opening.header;
+        let hash = header.hash();
+        let leaf = node.v1();
         let time = u32::try_from(header.time.timestamp()).map_err(|_| "bad header time")?;
         let work = header.difficulty_threshold.to_work().ok_or("bad header difficulty")?.as_u128();
-        let leaf_is_header = leaf.subtree_commitment == header.hash().0
-            && (leaf.start_height, leaf.end_height) == (u64::from(sample.height), u64::from(sample.height))
+        let leaf_is_header = leaf.subtree_commitment == hash.0
             && (leaf.start_time, leaf.end_time) == (time, time)
             && (leaf.start_target, leaf.end_target) == (header.difficulty_threshold.0, header.difficulty_threshold.0)
-            && sample.leaf.work() == work;
+            && node.work() == work;
         if !leaf_is_header {
-            return Err("leaf does not describe its header");
+            return Err("a leaf does not describe its header");
         }
-        if !proof_of_work_is_valid(network, header) {
-            return Err("sampled header has no valid proof of work");
+        // The first block of a tree commits to the whole tree before it.
+        if !commits_to(self.network, &opening, height, bag.or(self.roots.last())) {
+            return Err("a sampled header does not commit to the blocks before it");
         }
-
-        let path = root_from_path(epoch.leaves, k, &sample.leaf, &sample.path).ok_or("malformed path")?;
-        if path.root.hash() != tip.roots[e].hash() {
-            return Err("path does not lead to the claimed root");
-        }
-        if !(path.work_before <= local && local < path.work_before + work) {
-            return Err("sample is not at the offset asked for");
-        }
-        let committed = match (k, e) {
-            (0, 0) => None,
-            (0, _) => Some(&tip.roots[e - 1]),
-            _ => path.prefix.as_ref(),
-        };
-        if !commits_to(network, header, &sample.history_root, sample.height, sample.auth_data_root, committed) {
-            return Err("sampled header does not commit to the blocks before it");
-        }
-        if k == 0 && e > 0 {
-            tied[e - 1] = true;
-        }
+        let work_before = self.work_below + bag.map_or(0, Node::work);
+        self.shown.push(Shown { height, hash, header: opening.header, work_before, work });
+        Ok(node)
     }
-
-    if tied.contains(&false) {
-        return Err("a history tree is not tied to the tip");
-    }
-    Ok(tip.work())
 }
 
 // ---------------------------------------------------------------------------
-// Packets. Integers are little-endian. A header is its consensus serialization behind a u32
-// length; a node is its ZIP 221 serialization behind a u16 length.
+// Packets. Integers are little-endian. A node is its ZIP 221 serialization behind a u16 length.
 //
-//   TIP_REQ    (empty)
-//   TIP        height u32 (0: no proof to offer, and nothing follows), header, auth data root [32],
-//              root count u8, roots
-//   PROOF_REQ  tip hash [32], count u16, offsets count x u128
-//   PROOF      tip hash [32], count u16 (0: cannot prove that tip), then per sample:
-//              height u32, header, auth data root [32], leaf, path length u8, path nodes
+//   PROOF_REQ  (empty)
+//   PROOF      tip height u32 (0: no proof to offer, and nothing follows), tip opening, then the
+//              peaks of each history tree below the tip, oldest tree first, each a subtree
+//
+//   opening    header in its consensus serialization, certificate history root [32],
+//              authorizing data root [32]
+//   subtree    CLOSED, node; or OPEN and, for a single block, its opening and its leaf, else the
+//              left half and the right half, each a subtree
 // ---------------------------------------------------------------------------
+
+const CLOSED: u8 = 0;
+const OPEN: u8 = 1;
 
 struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        if self.0.len() < n {
-            return None;
-        }
-        let (head, tail) = self.0.split_at(n);
+        let (head, tail) = self.0.split_at_checked(n)?;
         self.0 = tail;
         Some(head)
     }
@@ -755,11 +881,9 @@ impl<'a> Reader<'a> {
     fn u32(&mut self) -> Option<u32> {
         Some(u32::from_le_bytes(self.array()?))
     }
-    fn prefix(&mut self) -> Option<(Header, [u8; 32])> {
-        let len = self.u32()? as usize;
-        let mut bytes = self.take(len)?;
-        let header = Header::zcash_deserialize(&mut bytes).ok()?;
-        Some((header, bytes.try_into().ok()?))
+    fn opening(&mut self) -> Option<Opening> {
+        let header = Header::zcash_deserialize(&mut self.0).ok()?;
+        Some(Opening { header, history_root: self.array()?, auth_data_root: self.array()? })
     }
     fn node(&mut self, upgrade: NetworkUpgrade) -> Option<Node> {
         let len = usize::from(self.u16()?);
@@ -767,109 +891,16 @@ impl<'a> Reader<'a> {
     }
 }
 
-// The length frames both the header and its certificate history root.
-fn write_prefix(out: &mut Vec<u8>, header: &Header, history_root: &[u8; 32]) {
-    let mut bytes = header.zcash_serialize_to_vec().expect("writing to a Vec does not fail");
-    bytes.extend_from_slice(history_root);
-    out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-    out.extend_from_slice(&bytes);
+fn write_opening(out: &mut Vec<u8>, opening: &Opening) {
+    opening.header.zcash_serialize(&mut *out).expect("writing to a Vec does not fail");
+    out.extend_from_slice(&opening.history_root);
+    out.extend_from_slice(&opening.auth_data_root);
 }
 
 fn write_node(out: &mut Vec<u8>, node: &Node) {
     let bytes = node.to_bytes();
     out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
     out.extend_from_slice(&bytes);
-}
-
-pub fn tip_packet(packet_type: u8, tip: Option<&Tip>) -> Vec<u8> {
-    let mut out = vec![packet_type];
-    let Some(tip) = tip else {
-        out.extend_from_slice(&0u32.to_le_bytes());
-        return out;
-    };
-    out.extend_from_slice(&tip.height.to_le_bytes());
-    write_prefix(&mut out, &tip.header, &tip.history_root);
-    out.extend_from_slice(&tip.auth_data_root);
-    out.push(tip.roots.len() as u8);
-    for root in &tip.roots {
-        write_node(&mut out, root);
-    }
-    out
-}
-
-/// `Some(None)` is a peer with no proof to offer; `None` is a malformed packet.
-pub fn read_tip(network: &Network, body: &[u8]) -> Option<Option<Tip>> {
-    let mut r = Reader(body);
-    let height = r.u32()?;
-    if height == 0 {
-        return Some(None);
-    }
-    let (header, history_root) = r.prefix()?;
-    let auth_data_root = r.array()?;
-    let epochs = epochs(network, height);
-    if usize::from(r.u8()?) != epochs.len() {
-        return None;
-    }
-    let roots = epochs.iter().map(|epoch| r.node(epoch.upgrade)).collect::<Option<Vec<_>>>()?;
-    r.0.is_empty().then_some(Some(Tip { height, header, history_root, auth_data_root, roots }))
-}
-
-pub fn proof_request_packet(packet_type: u8, tip_hash: block::Hash, positions: &[u128]) -> Vec<u8> {
-    let mut out = vec![packet_type];
-    out.extend_from_slice(&tip_hash.0);
-    out.extend_from_slice(&(positions.len() as u16).to_le_bytes());
-    for position in positions {
-        out.extend_from_slice(&position.to_le_bytes());
-    }
-    out
-}
-
-pub fn read_proof_request(network: &Network, body: &[u8]) -> Option<(block::Hash, Vec<u128>)> {
-    let mut r = Reader(body);
-    let tip_hash = block::Hash(r.array()?);
-    let count = usize::from(r.u16()?);
-    if count > max_positions(network) {
-        return None;
-    }
-    let positions = (0..count).map(|_| Some(u128::from_le_bytes(r.array()?))).collect::<Option<Vec<_>>>()?;
-    r.0.is_empty().then_some((tip_hash, positions))
-}
-
-pub fn proof_packet(packet_type: u8, tip_hash: block::Hash, samples: &[Sample]) -> Vec<u8> {
-    let mut out = vec![packet_type];
-    out.extend_from_slice(&tip_hash.0);
-    out.extend_from_slice(&(samples.len() as u16).to_le_bytes());
-    for sample in samples {
-        out.extend_from_slice(&sample.height.to_le_bytes());
-        write_prefix(&mut out, &sample.header, &sample.history_root);
-        out.extend_from_slice(&sample.auth_data_root);
-        write_node(&mut out, &sample.leaf);
-        out.push(sample.path.len() as u8);
-        for node in &sample.path {
-            write_node(&mut out, node);
-        }
-    }
-    out
-}
-
-/// The samples of a proof for the tip at `tip_height`, with the tip hash the peer answered for.
-pub fn read_proof(network: &Network, tip_height: u32, body: &[u8]) -> Option<(block::Hash, Vec<Sample>)> {
-    let mut r = Reader(body);
-    let tip_hash = block::Hash(r.array()?);
-    let count = usize::from(r.u16()?);
-    let epochs = epochs(network, tip_height);
-    let mut samples = Vec::with_capacity(count);
-    for _ in 0..count {
-        let height = r.u32()?;
-        let upgrade = epochs.iter().rev().find(|epoch| epoch.start <= height)?.upgrade;
-        let (header, history_root) = r.prefix()?;
-        let auth_data_root = r.array()?;
-        let leaf = r.node(upgrade)?;
-        let path_len = usize::from(r.u8()?);
-        let path = (0..path_len).map(|_| r.node(upgrade)).collect::<Option<Vec<_>>>()?;
-        samples.push(Sample { height, header, history_root, auth_data_root, leaf, path });
-    }
-    r.0.is_empty().then_some((tip_hash, samples))
 }
 
 // ---------------------------------------------------------------------------
@@ -888,12 +919,13 @@ pub const REFRESH_BLOCKS: u32 = SLACK_BLOCKS / 2;
 /// A node this many blocks behind is not synchronized: `SyncStatus::MIN_DIST_FROM_TIP` in zebrad.
 /// A peer that states a tip this far past ours is asked for a proof.
 pub const BEHIND_BLOCKS: u32 = 20;
-/// The wait before asking a peer again, doubled for each ask it has left unanswered.
-const ASK_INTERVAL: Duration = Duration::from_secs(5);
+/// The wait before asking a peer again, doubled for each ask it has left unanswered. A proof is a
+/// few megabytes, which a slow link takes some seconds to carry.
+const ASK_INTERVAL: Duration = Duration::from_secs(10);
 /// A peer that has left more asks than this unanswered counts as having no proof to give.
 const ASKS_BEFORE_GIVING_UP: u32 = 2;
 /// A peer is served one proof in this long; an honest one asks far less often.
-const SERVE_INTERVAL: Duration = Duration::from_secs(1);
+const SERVE_INTERVAL: Duration = Duration::from_secs(5);
 
 /// The work a peer has shown.
 #[derive(Clone, Copy, Debug)]
@@ -902,8 +934,6 @@ pub struct Proven {
     pub tip_height: u32,
     /// `SLACK_BLOCKS` blocks' work at the proven tip's difficulty.
     pub slack: u128,
-    /// The part of `work` just below the tip that the samples may have missed.
-    pub unsampled: u128,
     /// The tip the peer stated when it was asked.
     pub stated_height: u32,
 }
@@ -927,8 +957,8 @@ pub struct PeerState {
     proven_at: i64,
     /// Set when the peer's last proof showed a chain that leaves ours below our finalized tip.
     pub fork: Option<Fork>,
-    /// The claim the peer made, the offsets it was then asked for, and `unsampled_blocks` for them.
-    pending: Option<(Tip, Vec<u128>, u32)>,
+    /// Whether an ask is open that a proof may still answer.
+    pending: bool,
     asked_at: Option<Instant>,
     /// The tip the peer stated at the last ask.
     stated_height: u32,
@@ -975,7 +1005,7 @@ impl PeerState {
         let by_height = proven.tip_height.saturating_sub(our_tip_height);
         let by_work = match ours {
             Some(&OurWork { total: Some(total), recent, recent_blocks, .. }) => {
-                let more = proven.work.saturating_sub(proven.unsampled).saturating_sub(total);
+                let more = proven.work.saturating_sub(total);
                 more.saturating_mul(u128::from(recent_blocks)) / recent.max(1)
             }
             _ => u128::MAX,
@@ -987,9 +1017,10 @@ impl PeerState {
     /// be well ahead of ours. `hash_at` reads the block's own chain, and `mined_at` is its header
     /// time.
     ///
-    /// The proof shows only some of its chain's blocks, so a block that miners put on top of our
-    /// own chain may pass for one of the peer's until our chain reaches a height the proof shows.
-    /// The time tells those apart: everything the peer has proven was mined before it proved it.
+    /// Below its suffix the proof shows only some of its chain's blocks, so a block that miners put
+    /// on top of our own chain may pass for one of the peer's until our chain reaches a height the
+    /// proof shows. The time tells those apart: everything the peer has proven was mined before it
+    /// proved it.
     pub fn delivered(&self, our_tip_height: u32, ours: Option<&OurWork>, height: u32, mined_at: i64, hash_at: impl Fn(u32) -> Option<block::Hash>) -> bool {
         if self.lead(our_tip_height, ours) < BEHIND_BLOCKS || self.proven.is_none_or(|proven| height > proven.tip_height) {
             return false;
@@ -1007,11 +1038,11 @@ impl PeerState {
     /// Forgets the peer's proof and counts the peer as having none to give.
     pub fn disown(&mut self) {
         self.proven = None;
-        self.pending = None;
+        self.pending = false;
         self.unanswered = ASKS_BEFORE_GIVING_UP + 1;
     }
 
-    /// Whether to send the peer a TIP_REQ now. Counts the ask when it says yes.
+    /// Whether to send the peer a PROOF_REQ now. Counts the ask when it says yes.
     pub fn ask(&mut self, view: &PeerView, our_tip_height: u32, our_finalized_height: u32, now: Instant) -> bool {
         let wait = ASK_INTERVAL * (1 << self.unanswered.min(4));
         let due = self.asked_at.is_none_or(|asked_at| now.duration_since(asked_at) >= wait);
@@ -1022,7 +1053,7 @@ impl PeerState {
         self.asked_at = Some(now);
         self.stated_height = view.tip_height;
         self.unanswered += 1;
-        self.pending = None;
+        self.pending = true;
         true
     }
 
@@ -1036,66 +1067,31 @@ impl PeerState {
     }
 
     fn no_proof_offered(&mut self) {
-        self.pending = None;
+        self.pending = false;
         self.unanswered = self.unanswered.max(ASKS_BEFORE_GIVING_UP + 1);
-    }
-
-    /// Takes the peer's TIP. Returns the PROOF_REQ to send back, nothing when there is nothing
-    /// to ask, or an error when the peer should be dropped.
-    pub fn on_tip(&mut self, network: &Network, our_tip_height: u32, ours: Option<&OurWork>, proof_req_type: u8, body: &[u8], uniform: impl FnMut() -> f64) -> Result<Option<Vec<u8>>, &'static str> {
-        let tip = read_tip(network, body).ok_or("malformed FLY_TIP")?;
-        if self.asked_at.is_none() || self.pending.is_some() {
-            return Ok(None);
-        }
-        let Some(tip) = tip else {
-            self.no_proof_offered();
-            return Ok(None);
-        };
-        if !tip_is_plausible(network, &tip) {
-            return Err("FLY_TIP does not hold together");
-        }
-        let unsampled = unsampled_blocks(tip.height, our_tip_height);
-        let mut positions = sample_positions(&tip, unsampled, uniform);
-        // One offset goes to the block after our tip, so that `delivered` can tell at once whether
-        // a block on top of our tip is the peer's.
-        let next = ours.and_then(|ours| Some(ours.total? + ours.tip_work)).filter(|&next| next < tip.work());
-        if let (Some(next), Some(position)) = (next, positions.last_mut()) {
-            *position = next;
-        }
-        let packet = proof_request_packet(proof_req_type, tip.hash(), &positions);
-        self.pending = Some((tip, positions, unsampled));
-        Ok(Some(packet))
     }
 
     /// Takes the peer's PROOF. Returns the work it proves and the blocks it showed, nothing when
     /// it answers no open request, or an error when the peer should be dropped.
     pub fn on_proof(&mut self, network: &Network, body: &[u8], unix_time: i64) -> Result<Option<(Proven, Vec<(u32, block::Hash)>)>, &'static str> {
-        let Some((tip, positions, unsampled)) = &self.pending else {
-            return Ok(None);
-        };
-        let (tip_hash, samples) = read_proof(network, tip.height, body).ok_or("malformed FLY_PROOF")?;
-        if tip_hash != tip.hash() {
+        if !self.pending {
             return Ok(None);
         }
-        if samples.is_empty() {
+        let Some(Verified { tip_height, tip_work, work, shown, .. }) = verify(network, body)? else {
             self.no_proof_offered();
             return Ok(None);
-        }
-        let work = verify(network, tip, positions, &samples)?;
+        };
         let proven = Proven {
             work,
-            tip_height: tip.height,
-            slack: tail_work(tip, SLACK_BLOCKS),
-            unsampled: tail_work(tip, *unsampled),
+            tip_height,
+            slack: tip_work.saturating_mul(u128::from(SLACK_BLOCKS)),
             stated_height: self.stated_height,
         };
-        let mut shown: Vec<_> = samples.iter().map(|sample| (sample.height, sample.header.hash())).collect();
-        shown.sort_by_key(|&(height, _)| height);
         self.proven = Some(proven);
         self.shown = shown.clone();
         self.proven_at = unix_time;
         self.fork = None;
-        self.pending = None;
+        self.pending = false;
         self.unanswered = 0;
         Ok(Some((proven, shown)))
     }
@@ -1354,7 +1350,7 @@ mod tests {
     fn download_sources_follow_the_proofs() {
         // Heights in units of the reorg limit, which the thresholds follow.
         const L: u32 = MAX_BLOCK_REORG_HEIGHT;
-        let proven = |work: u32, tip_height| PeerState { proven: Some(Proven { work: work.into(), tip_height, slack: L.into(), unsampled: L.into(), stated_height: tip_height + L }), ..Default::default() };
+        let proven = |work: u32, tip_height| PeerState { proven: Some(Proven { work: work.into(), tip_height, slack: L.into(), stated_height: tip_height + L }), ..Default::default() };
         let view = |offers_proofs, tip_height: u32| PeerView { offers_proofs, tip_height };
         let (long, short, unasked, silent) = (proven(2 * L, 2 * L), proven(L / 2, L / 2), PeerState::default(), PeerState { unanswered: 3, ..Default::default() });
         let (long_tip, short_tip) = (3 * L, 3 * L / 2);
@@ -1417,7 +1413,6 @@ mod tests {
                             work: u128::from(tip) * WORK + rng.random_range(0..work_jitter),
                             tip_height: tip,
                             slack: u128::from(SLACK_BLOCKS) * WORK,
-                            unsampled: 0,
                             stated_height: tip_height.saturating_sub(rng.random_range(0..9 * L / 10)),
                         });
                     }
@@ -1520,7 +1515,7 @@ mod tests {
             // and has `peer_work` in each block after that.
             let work = 1u128 << rng.random_range(10..60u32);
             let our_tip: u32 = rng.random_range(1..4_000_000);
-            let ours = OurWork { total: Some(u128::from(our_tip) * work), tip_work: work, recent: 20 * work, recent_blocks: 20 };
+            let ours = OurWork { total: Some(u128::from(our_tip) * work), recent: 20 * work, recent_blocks: 20 };
             let depth = rng.random_range(0..=our_tip.min(1000));
             let lead = 1u32 << rng.random_range(0..20u32);
             let lead = rng.random_range(lead / 2..=lead);
@@ -1530,12 +1525,10 @@ mod tests {
                 _ => work,
             };
             let proven_tip = our_tip + lead;
-            let unsampled = unsampled_blocks(proven_tip, our_tip);
             let proven = Proven {
                 work: u128::from(our_tip - depth) * work + u128::from(depth + lead) * peer_work,
                 tip_height: proven_tip,
                 slack: 0,
-                unsampled: u128::from(unsampled) * peer_work,
                 stated_height: proven_tip,
             };
             let stated = proven_tip + rng.random_range(0..200);
@@ -1552,8 +1545,8 @@ mod tests {
                 assert_eq!((behind, asking), (0, view.offers_proofs && !state.gave_up()), "{context}");
                 saw("only stated");
             } else if peer_work == work {
-                // Honest work counts in full, but for the part the samples may miss.
-                assert_eq!(behind, lead.saturating_sub(unsampled), "{context}");
+                // Honest work counts in full.
+                assert_eq!(behind, lead, "{context}");
                 saw("proven");
             } else if peer_work < work {
                 assert!(behind <= lead / 1000 + 1, "cheap blocks count for their work: {behind} {context}");
@@ -1656,7 +1649,7 @@ mod tests {
                 holding_since_pass += step;
                 let context = format!("seed {seed} run {run} at {now:?}");
                 let our_tip = best.len() as u32 - 1;
-                let ours = OurWork { total: Some(u128::from(our_tip) * WORK), tip_work: WORK, recent: 20 * WORK, recent_blocks: 20 };
+                let ours = OurWork { total: Some(u128::from(our_tip) * WORK), recent: 20 * WORK, recent_blocks: 20 };
 
                 // Reconnecting, or another peer taking its turn, brings a fresh proof.
                 if now >= switch_at {
@@ -1665,11 +1658,10 @@ mod tests {
                     let prover = &provers[active];
                     let owner = |height: u32| if height > prover.fork { prover.chain } else { 0 };
                     let mut heights: Vec<u32> = (0..rng.random_range(0..20)).map(|_| rng.random_range(1..=prover.tip)).collect();
-                    // The block after our tip, which `on_tip` always asks for.
-                    heights.push((our_tip + 1).min(prover.tip));
+                    heights.extend(prover.tip.saturating_sub(SUFFIX_BLOCKS)..=prover.tip);
                     heights.sort();
                     state = PeerState {
-                        proven: Some(Proven { work: u128::from(prover.tip) * WORK, tip_height: prover.tip, slack: 0, unsampled: 0, stated_height: prover.tip }),
+                        proven: Some(Proven { work: u128::from(prover.tip) * WORK, tip_height: prover.tip, slack: 0, stated_height: prover.tip }),
                         shown: heights.into_iter().map(|height| (height, hash(owner(height), height))).collect(),
                         proven_at: now.as_secs() as i64,
                         ..Default::default()
@@ -1748,78 +1740,6 @@ mod tests {
         }
     }
 
-    /// A chain whose last blocks past our tip were never mined, on random lengths: some offset
-    /// falls in them all but about once in 50,000 tries at the longest length here. A try that
-    /// gets through has still cost the peer one mined block, the tip.
-    #[test]
-    fn samples_find_a_lead_that_was_never_mined() {
-        use zebra_chain::serialization::ZcashDeserializeInto;
-
-        let seed: u64 = rand::rng().random();
-        println!("seed {seed}");
-        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(seed);
-        let block: Block = zebra_test::vectors::BLOCK_MAINNET_903001_BYTES.zcash_deserialize_into().unwrap();
-        let work = block.header.difficulty_threshold.to_work().unwrap().as_u128();
-        let mut missed = 0;
-        for _ in 0..5000 {
-            let our_tip = 1u32 << rng.random_range(0..22u32);
-            let longest = rng.random_range(0..12u32);
-            let lead = rng.random_range(0..=BEHIND_BLOCKS << longest) + BEHIND_BLOCKS;
-            let height = our_tip + lead;
-            let mut data = leaf(0, 0);
-            data.subtree_total_work = (u128::from(height) * work).into();
-            let tip = Tip { height, header: (*block.header).clone(), history_root: [0; 32], auth_data_root: [0; 32], roots: vec![Node::V1(data)] };
-            let positions = sample_positions(&tip, unsampled_blocks(height, our_tip), || rng.random());
-            assert_eq!(positions.len(), SAMPLES);
-            assert!(positions.iter().all(|&position| position < tip.work()));
-            missed += u32::from(positions.iter().all(|&position| position < u128::from(our_tip) * work));
-        }
-        assert!(missed <= 3, "seed {seed}: {missed} of 5000 got through");
-    }
-
-    #[test]
-    fn random_paths_prove_their_leaf_and_nothing_else() {
-        let seed: u64 = rand::rng().random();
-        println!("seed {seed}");
-        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(seed);
-        let works: Vec<u64> = (0..3000).map(|_| rng.random_range(1..1000)).collect();
-        let store = store(&works);
-        let get = |lo, level| store.get(&(lo, level)).cloned();
-
-        for _ in 0..3000 {
-            let n = if rng.random_bool(0.2) { rng.random_range(1..=40) } else { rng.random_range(1..=works.len() as u32) };
-            let total: u128 = works[..n as usize].iter().map(|&w| u128::from(w)).sum();
-            let pos = rng.random_range(0..total);
-            let (k, leaf, mut path) = prove(n, pos, &get).unwrap();
-            let before: u128 = works[..k as usize].iter().map(|&w| u128::from(w)).sum();
-            assert!(before <= pos && pos < before + u128::from(works[k as usize]), "n {n} pos {pos} k {k}");
-
-            let result = root_from_path(n, k, &leaf, &path).unwrap();
-            let expected_root = root(n, &get).unwrap();
-            assert_eq!(result.root.hash(), expected_root.hash(), "n {n} k {k}");
-            assert_eq!(result.root.work(), total);
-            assert_eq!(result.work_before, before);
-            assert_eq!(result.prefix.map(|p| p.hash()), root(k, &get).map(|p| p.hash()), "n {n} k {k}");
-
-            // Any change to the path or the index loses the root. A wrong tree size may not: two
-            // sizes can fold a path the same way, and it is the header's commitment to the root,
-            // which holds its own block range, that fixes the size.
-            let differs = |result: Option<PathResult>| result.is_none_or(|r| r.root.hash() != expected_root.hash());
-            if !path.is_empty() {
-                let i = rng.random_range(0..path.len());
-                let Node::V1(data) = &mut path[i] else { unreachable!() };
-                data.subtree_total_work = data.subtree_total_work + 1;
-                assert!(differs(root_from_path(n, k, &leaf, &path)));
-                let Node::V1(data) = &mut path[i] else { unreachable!() };
-                data.subtree_total_work = data.subtree_total_work - 1;
-            }
-            let other_k = rng.random_range(0..n);
-            if other_k != k {
-                assert!(differs(root_from_path(n, other_k, &leaf, &path)));
-            }
-        }
-    }
-
     /// Mainnet's first Heartwood block, proven under the block after it: real proof of work and
     /// a real header commitment.
     #[test]
@@ -1834,23 +1754,20 @@ mod tests {
         let no_root = Default::default();
         let roots = BlockCommitmentTreeRoots { sapling: &sapling, orchard: &no_root, ironwood: &no_root };
         let leaf = Node::from_block(&network, first.clone(), roots).unwrap();
+        let node = |_: &Epoch, _: u32, _: u32| Some(leaf.clone());
+        let open = |block: &Block| Opening { header: (*block.header).clone(), history_root: [0; 32], auth_data_root: [0; 32] };
 
-        let tip = Tip { height: 903_001, header: (*second.header).clone(), history_root: [0x77; 32], auth_data_root: second.auth_data_root().into(), roots: vec![leaf.clone()] };
-        assert!(tip_is_plausible(&network, &tip));
-        let sample = Sample { height: 903_000, header: (*first.header).clone(), history_root: [0x77; 32], auth_data_root: first.auth_data_root().into(), leaf, path: vec![] };
-        assert_eq!(verify(&network, &tip, &[0], &[sample.clone()]), Ok(tip.work()));
+        assert_eq!(heights_shown(&network, 903_001, &second.hash(), &node).unwrap(), [903_000]);
+        let proof = write_proof(&network, 903_001, &open(&second), &[(903_000, open(&first))], &node).unwrap();
+        let verified = verify(&network, &proof).unwrap().unwrap();
+        assert_eq!(verified.work, leaf.work());
+        assert_eq!(verified.shown, [(903_000, first.hash()), (903_001, second.hash())]);
 
-        // A header whose proof of work no longer holds is refused, as the sample and as the tip.
-        let mut forged = sample.clone();
+        // A header whose proof of work no longer holds is refused.
+        let mut forged = open(&second);
         forged.header.nonce.0[0] ^= 1;
-        let Node::V1(data) = &mut forged.leaf else { unreachable!() };
-        data.subtree_commitment = forged.header.hash().0;
-        let forged_tip = Tip { roots: vec![forged.leaf.clone()], ..tip.clone() };
-        assert_eq!(verify(&network, &forged_tip, &[0], &[forged]), Err("sampled header has no valid proof of work"));
-        let mut forged_tip = tip.clone();
-        forged_tip.header.nonce.0[0] ^= 1;
-        assert!(!tip_is_plausible(&network, &forged_tip));
-        // A sample from another chain's tree is refused too.
-        assert!(verify(&network, &tip, &[0], &[Sample { height: 903_000, header: (*second.header).clone(), ..sample }]).is_err());
+        assert!(!proof_of_work_is_valid(&network, &forged.header));
+        let proof = write_proof(&network, 903_001, &forged, &[(903_000, open(&first))], &node).unwrap();
+        assert_eq!(verify(&network, &proof).unwrap_err(), "the tip has no valid proof of work");
     }
 }

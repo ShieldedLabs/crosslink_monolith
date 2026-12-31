@@ -209,10 +209,8 @@ ignores.
 | 0x40 | Decided length | control | How many heights of TFCs the sender has decided. |
 | 0x41 | BFT request | control | Asks for a range of decided heights. |
 | 0x42 | BFT decisions | bulk | Decided heights, each with its TFC and fat pointer. |
-| 0x43 | Tip request | control | Asks for a peer's claim about its chain's work. |
-| 0x44 | Tip | control | The claim. |
-| 0x45 | Proof request | control | Asks for samples of the claimed chain. |
-| 0x46 | Proof | bulk | The samples. |
+| 0x45 | Proof request | control | Asks for a proof of the work of the peer's chain. |
+| 0x46 | Proof | bulk | The proof. |
 | 0x47 | Certificate proof request | control | Asks for a proof of certificates. |
 | 0x48 | Certificate proof | bulk | The proof, with what it proves. |
 | 0x49 | BFT request without signatures | control | Asks for a range of decided heights without signatures. |
@@ -236,13 +234,13 @@ After the handshake, each side sends a hello once.
 |---|---|---|---|
 | Type | 1 | byte | 0x07. |
 | Version | 2 | unsigned integer | The protocol version: 1 for the protocol described here. |
-| Capabilities | 8 | bit set | Bit 0: speaks Crosslink's extensions (types 0x40 to 0x7F). Bit 1: reserved. Bit 2: answers tip and proof requests. Bit 3: reads certificate proof requests. |
+| Capabilities | 8 | bit set | Bit 0: speaks Crosslink's extensions (types 0x40 to 0x7F). Bit 1: reserved. Bit 2: answers proof requests. Bit 3: reads certificate proof requests. |
 
 A receiver MUST allow trailing bytes after the capabilities, so that a later version may append
 fields, and does not close the connection because the version differs: it uses the version only to
 tell a message of a later protocol from a malformed one. A node SHOULD NOT send a request of a type
-0x40 to 0x7F to a peer whose hello does not set bit 0, a tip or proof request to one whose hello
-does not set bit 2, or a certificate proof request to one whose hello does not set bit 3. A node that
+0x40 to 0x7F to a peer whose hello does not set bit 0, a proof request to one whose hello does not
+set bit 2, or a certificate proof request to one whose hello does not set bit 3. A node that
 has not yet received a peer's hello treats the peer as having no capabilities.
 
 ## Peer addresses and discovery
@@ -476,90 +474,121 @@ once. It SHOULD keep no other decision it did not ask for.
 A node that is far behind a peer's tip needs to decide which peers claim the heaviest chain without
 downloading it. It uses the chain history trees of ZIP 221 [^zip-0221]. Every block header commits
 to the root of the history tree of the blocks before it, and every node of the tree carries the
-total work beneath it. A node asks a peer for a tip, which names a header and the roots of the trees
-that lead to it, and then for samples. A sample shows a block at an offset into the total work: its
-header, its leaf and the nodes that join the leaf to the root. A chain padded with invented work
-fails the sampling in proportion to the padding [^FlyClient].
+total work beneath it. The tree starts again at each network upgrade, and the first block of an
+upgrade commits to the whole tree of the upgrade before it. A tip therefore leads to one tree for
+each network upgrade, at or after the first that has a history tree, whose first block is below the
+tip. These are the trees *under* the tip, and their total work $\Lambda ⦂ \mathbb{N}$ is the work the
+tip claims.
+
+A proof shows some of the blocks in the trees: the header of each, its leaf, and the nodes that join
+the leaf to the root. A hash of the claim chooses the blocks, so the prover does not, and a proof
+needs no question from the verifier: a node MAY send the same proof to every peer that asks until its
+tip changes [^FlyClient].
 
 A node asks a peer for a proof only when the peer's tip is far enough above its own that the peer's
 blocks could matter to it, and only from a peer that announced the capability.
 
-### Tip
+### Blocks shown
 
-A tip request (type byte 0x43) has no body. A node that has a proof to offer answers with a tip
-message (type byte 0x44) for the tip of its best chain:
+The *suffix* is the last $\mathsf{PROOF\_SUFFIX\_BLOCKS}$ blocks below the tip, or all the blocks in
+the trees if there are fewer. Let $\Lambda_s ⦂ \mathbb{N}$ be the work of the suffix, and let the
+number of octaves $k ⦂ \mathbb{N}$ be the least with $\Lambda_s \cdot 2^k \geq \Lambda$. A chain for
+which $k$ is above $\mathsf{PROOF\_MAX\_OCTAVES}$ has no proof. The number of samples is
+$m ⦂ \mathbb{N} = 0$ if $k = 0$, and otherwise
+
+$$m = \max(\mathsf{PROOF\_MIN\_SAMPLES}, \lceil \mathsf{PROOF\_SECURITY\_BITS} \cdot k \cdot 0.6932 \rceil).$$
+
+The factor is $\ln 2$ rounded up. A proof shows exactly these blocks:
+
+- the suffix;
+- the first block of each tree after the first, whose header ties the tree before it to the tip; and
+- for each of $m$ sampled offsets into the total work, the block that holds the offset: the one for
+  which the work of all blocks before it in the trees is at most the offset, and that work with its
+  own is more.
+
+The offsets are drawn from the output of BLAKE3 [^BLAKE3] in key derivation mode with extendable
+output, with the context string `Crosslink 2026-12-31 FlyClient sample offsets v1`, over these
+fields in order:
+
+| Field | Size (bytes) | Type | Meaning |
+|---|---|---|---|
+| Network magic | 4 | byte string | The magic value of the network. |
+| Genesis hash | 32 | byte string | The hash of the network's genesis block. |
+| Security bits | 4 | unsigned integer | $\mathsf{PROOF\_SECURITY\_BITS}$. |
+| Suffix blocks | 4 | unsigned integer | $\mathsf{PROOF\_SUFFIX\_BLOCKS}$. |
+| Least samples | 4 | unsigned integer | $\mathsf{PROOF\_MIN\_SAMPLES}$. |
+| Octaves | 4 | unsigned integer | $k$. |
+| Tip height | 4 | unsigned integer | The height of the tip. |
+| Tip hash | 32 | byte string | The hash of the tip's header. |
+| Total work | 16 | unsigned integer | $\Lambda$. |
+| Roots | variable | length and node | For each tree, oldest first, a 2-byte length and the root node in the serialization of ZIP 221 for its upgrade. |
+
+The output is read as a sequence of 8-byte unsigned integers. Each offset takes three at a time,
+$a, b, c ⦂ \mathbb{N}$, until a triple is accepted. With $i ⦂ \mathbb{N} = \lfloor a k / 2^{64} \rfloor$
+and $s ⦂ \mathbb{N} = 2^{63} + \lfloor b / 2 \rfloor$, the triple is accepted if $c \cdot s < 2^{127}$,
+and the offset is then
+
+$$\Lambda - 1 - \left\lfloor \frac{\Lambda \cdot s}{2^{64 + i}} \right\rfloor.$$
+
+### Proof request and proof
+
+A proof request (type byte 0x45) has no body. A node that receives one answers with a proof message
+(type byte 0x46) for the tip of its best chain, on the bulk channel. It MAY leave a request
+unanswered that follows another from the same peer within a few seconds.
 
 | Field | Size (bytes) | Type | Meaning |
 |---|---|---|---|
 | Height | 4 | unsigned integer | The height of the tip. 0 means that the sender has no proof to offer, and nothing follows. |
-| Header | variable | length, header and opening | A 4-byte length, then the block header of the tip in its consensus serialization, then its opening. |
-| Authorizing data root | 32 | byte string | The block's authorizing data root, which the header commits to together with the history tree root. |
-| Root count | 1 | unsigned integer | The number of history trees that lead to the tip: one for each network upgrade at or after the first that has a history tree, as of ZIP 221. |
-| Roots | variable | length and node | For each tree, a 2-byte length and the root node in the serialization of ZIP 221 for that upgrade. |
+| Tip | variable | opening | The opening of the tip. |
+| Trees | variable | subtrees | For each tree under the tip, oldest first, its peaks from the left, each a subtree. |
 
-The opening is what the header's block commitments take of the block beyond the header. Where the
-block commits to a certificate history, it is that history's 32-byte root. Otherwise, for a header
-of version 5 or above, it is 92 bytes: the fat pointer's fixed part, its bitmap, and the 32-byte
-digest of the rest of the fat pointer that the block commitments take
-[^crosslink-finality-block-commitments]. For an earlier header it is empty.
+A node whose proof would be larger than $\mathsf{MAX\_MESSAGE\_SIZE}$ has no proof to offer.
 
-A receiver checks the claim before it asks for any sample: that there is one root for each upgrade,
-that each root covers exactly the heights of its upgrade's tree, that the header carries valid proof
-of work, and that the header commits to the last root.
-
-### Proof
-
-A node that has checked a tip chooses offsets into the total work the roots show, and sends a proof
-request (type byte 0x45):
+An *opening* is a block header and what its block commitments take of the block beyond it
+[^crosslink-finality-block-commitments]:
 
 | Field | Size (bytes) | Type | Meaning |
 |---|---|---|---|
-| Tip hash | 32 | byte string | The hash of the header of the tip. |
-| Count | 2 | unsigned integer | The number of offsets. |
-| Offsets | 16 each | unsigned integers | Offsets into the total work. |
+| Header | variable | header | The block header in its consensus serialization. |
+| Certificate history root | 32 | byte string | The root of the block's certificate history, or zeros if the header does not commit to one. |
+| Authorizing data root | 32 | byte string | The block's authorizing data root, or zeros if the header does not commit to one. |
 
-The receiver MUST refuse a request with more than $\mathsf{PROOF\_SAMPLES}$ offsets plus one for
-each tree after the first.
+The peaks of a history tree are the perfect subtrees of falling size into which ZIP 221 splits its
+leaves. A *subtree* is one byte and then,
 
-The verifier draws the offsets at random, so that they crowd toward the tip: for a uniform random
-variable $u ⦂ \mathbb{R}$ in $[0, 1)$ the offset is $x \cdot \Lambda$ where $\Lambda ⦂ \mathbb{N}$
-is the total work and $x ⦂ \mathbb{R} = 1 - \theta^{u}$, with $\theta ⦂ \mathbb{R}$ the share of the
-total work that the last $t ⦂ \mathbb{N}$ blocks have, at the tip's difficulty, bounded below by
-$10^{-9}$ and above by $\tfrac{1}{2}$. Here $t$ is a tenth of the number of blocks from the
-verifier's own tip to the peer's, but at least 2 and at most $\mathsf{SLACK\_BLOCKS}$. The verifier
-sets one offset to the work of its own chain, which shows whether the peer's chain extends it. In
-addition the verifier asks for the first block of each tree after the first, whose header commits to
-the tree before it and so ties the trees to one another.
+- if the byte is 0, the subtree is closed: its root node follows, as a 2-byte length and the node in
+  the serialization of ZIP 221;
+- if the byte is 1 and the subtree is a single block, the block is shown: its opening follows, and
+  then its leaf, as a 2-byte length and the node;
+- if the byte is 1 and the subtree is larger, its left half and its right half follow, each a
+  subtree.
 
-The prover answers with a proof message (type byte 0x46), on the bulk channel:
+A subtree is closed exactly if no block in it is shown.
 
-| Field | Size (bytes) | Type | Meaning |
-|---|---|---|---|
-| Tip hash | 32 | byte string | The tip the proof is for. |
-| Count | 2 | unsigned integer | The number of samples; 0 if the prover cannot prove that tip. |
-| Samples | variable | samples | Each as below. |
+### Verification
 
-A sample is the block's height (4 bytes), its header (a 4-byte length, the serialization and the
-opening, as in a tip), its
-authorizing data root (32 bytes), its leaf (a 2-byte length and the node), and a path (a 1-byte
-count and that many nodes, each a 2-byte length and the node).
+A verifier folds the nodes of the proof into the roots of the trees. It accepts the proof if
 
-A verifier accepts a proof if, for every offset asked, the sample
+- the message decodes exactly as above, with no bytes after the last subtree;
+- the tip's header has valid proof of work and commits to the root of the last tree;
+- each node, whether read or folded, covers exactly the heights of its place in the tree;
+- the leaf of each block shown describes its header: the hash, height, time, target and work of the
+  header;
+- the header of each block shown commits to the blocks before it: the root of its tree before its
+  leaf, or, for the first block of a tree, the root of the tree before it;
+- the blocks shown are exactly those that the claim selects; and
+- the header of each block shown has valid proof of work.
 
-- is in the tree that holds the offset, and its leaf describes its header: the hash, height, time,
-  target and work of the header;
-- has a header with valid proof of work;
-- has a path which, with the leaf, gives the root the tip named for the tree;
-- has a leaf whose position, counted in work, includes the offset; and
-- has a header that commits to the blocks before it: the root of its tree before its leaf, or, for
-  the first block of a tree, the root of the tree before it.
+A verifier MUST reject a node with a work of $2^{112}$ or more, a transaction count of $2^{48}$ or
+more, or a height of $2^{32}$ or more, so that no sum overflows. A verifier SHOULD check the proof of
+work of the tip first and that of the blocks shown last, since the other checks cost little.
 
-The claim then stands for the whole of the work in the roots. With $\mathsf{PROOF\_SAMPLES}$
-samples, a prover that invented a share of the work is caught with a probability that grows with the
-share (see [Rationale for proofs of chain work](#rationale-for-proofs-of-chain-work)); the verifier
-MAY ask for fewer samples than the most a prover answers.
+The claim then stands for the whole of $\Lambda$. A chain that leaves the honest chain at some block,
+and of whose claimed work after that block less than half was mined, is accepted with probability at
+most $2^{-\mathsf{PROOF\_SECURITY\_BITS}}$ for each tip that its maker mines (see [Rationale for
+proofs of chain work](#rationale-for-proofs-of-chain-work)).
 
-The difficulty adjustment of the sampled blocks is not checked. The proof only chooses where block
+The difficulty adjustment of the blocks shown is not checked. The proof only chooses where block
 downloads start and tells a node whether it is too far behind its peers to mine. A proven lead keeps
 a node from mining only while blocks of the proven chain keep arriving. A proof never makes a block
 valid: every block is validated fully when it arrives, and a peer whose proof does not verify, or
@@ -667,7 +696,10 @@ TODO: Does NewNet replace the Zcash peer-to-peer protocol on Mainnet, or do the 
 | $\mathsf{MAX\_TXS\_PER\_MESSAGE} ⦂ \mathbb{N}$ | 64 | TODO |
 | $\mathsf{MAX\_TX\_MESSAGE\_SIZE} ⦂ \mathbb{N}$ | 1,048,576 bytes | TODO |
 | $\mathsf{MAX\_PROPOSAL\_SIZE} ⦂ \mathbb{N}$ | 1,048,576 bytes | TODO |
-| $\mathsf{PROOF\_SAMPLES} ⦂ \mathbb{N}$ | 60 | TODO |
+| $\mathsf{PROOF\_SECURITY\_BITS} ⦂ \mathbb{N}$ | 80 | TODO |
+| $\mathsf{PROOF\_SUFFIX\_BLOCKS} ⦂ \mathbb{N}$ | 128 | TODO |
+| $\mathsf{PROOF\_MIN\_SAMPLES} ⦂ \mathbb{N}$ | 256 | TODO |
+| $\mathsf{PROOF\_MAX\_OCTAVES} ⦂ \mathbb{N}$ | 32 | TODO |
 
 $\mathsf{SLACK\_BLOCKS} ⦂ \mathbb{N}$ is the reorganization limit that Zcash nodes enforce.
 $\mathsf{MAX\_PROPOSAL\_SIZE}$ is the constant of the same name in Crosslink: BFT Protocol
@@ -706,13 +738,35 @@ a peer's tip, which a Crosslink node needs because its fork choice depends on wh
 ## Rationale for proofs of chain work
 
 A node that believes the peer with the highest claimed tip downloads forever from one that lies.
-Sampling bounds the lie cheaply, and full validation makes it harmless to correctness. The proof
-does not check difficulty adjustment: a miner with a third of the honest hash power that put all its
-work into one block of very high declared difficulty would show more work than the honest chain
-about 28% of the time [^FlyClient]. A sound check needs the blocks before each sample proven against
-the same root, which roughly triples a proof, and buys little since a forged proof only delays a
-node's downloads from honest peers until the honest chain outgrows the claim, and its mining for as
-long as one block may take to download.
+Sampling bounds the lie cheaply, and full validation makes it harmless to correctness.
+
+Take a chain of which a share $c ⦂ \mathbb{R}$ of the claimed work after its fork point was mined. Its
+invented blocks are outside the suffix, which is shown whole. The sampled offsets crowd toward the
+tip: the share of the total work between an offset and the tip has density proportional to its
+inverse, from $2^{-k}$ to 1, which is FlyClient's distribution [^FlyClient]. Wherever the fork point
+is, the invented blocks are hardest to hit when they come directly after it, and one offset then
+falls in them with probability $\log_2(1/c) / k$. With $c = \tfrac{1}{2}$ that is $1/k$, and all $m$
+offsets miss them with probability at most
+
+$$\left(1 - \tfrac{1}{k}\right)^m \leq e^{-m/k} \leq 2^{-\mathsf{PROOF\_SECURITY\_BITS}}.$$
+
+A prover whose offsets are fixed by a hash can try many claims in private. The offsets depend on the
+tip's hash, so each try takes a new proof of work for the tip, at the least difficulty the network
+allows or more, and 80 bits leave no hope of success at any number of tries that can be paid for.
+
+A forger that mined more than half of the work it claims has better odds: at $k = 13$ a chain of
+which three quarters were mined passes one try in about $2^{34}$, and one of which nine tenths were
+mined about one in $2^{12}$. Such a forger has done most of the work, and gains at most the rest.
+
+For 1,000,000 blocks of equal work, $k = 13$ and $m = 721$, and a proof is about 2.8 megabytes. For
+3,500,000 blocks, $k = 15$, $m = 832$, and a proof is about 3.4 megabytes. A proof outgrows
+$\mathsf{MAX\_MESSAGE\_SIZE}$ at about 16,000,000 blocks.
+
+The proof does not check difficulty adjustment: a miner with a third of the honest hash power that
+put all its work into one block of very high declared difficulty would show more work than the honest
+chain about 28% of the time [^FlyClient]. A forged proof only delays a node's downloads from honest
+peers until the honest chain outgrows the claim, and its mining for as long as one block may take to
+download.
 
 ## Rationale for decided TFCs travelling as data
 
@@ -784,6 +838,8 @@ TODO: How does a node on Mainnet find its first peers: by configured addresses a
 [^zip-0244]: [ZIP 244: Transaction Identifier Non-Malleability](https://zips.z.cash/zip-0244)
 
 [^Noise]: [T. Perrin. "The Noise Protocol Framework"](https://noiseprotocol.org/noise.html)
+
+[^BLAKE3]: [BLAKE3: one function, fast everywhere](https://github.com/BLAKE3-team/BLAKE3-specs/blob/master/blake3.pdf)
 
 [^FlyClient]: [B. Bünz, L. Kiffer, L. Luu, M. Zamani. "FlyClient: Super-Light Clients for Cryptocurrencies"](https://eprint.iacr.org/2019/226)
 
