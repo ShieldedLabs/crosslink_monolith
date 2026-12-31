@@ -496,7 +496,10 @@ def restore(root, zebrad, base_root):
         start_node(root, n, zebrad, started)
     for n in NODES:
         wait(f"node{n}'s RPC", lambda: tip(n) >= 0)
-    say(f"both nodes answer, at tips {[tip(n) for n in NODES]}")
+    tips = [tip(n) for n in NODES]
+    say(f"both nodes answer, at tips {tips}")
+    if min(tips) < FINALITY:
+        raise Failure(f"the base's chain was not taken up (tips {tips}): this zebrad keeps its chain in a folder of another name")
     return started
 
 
