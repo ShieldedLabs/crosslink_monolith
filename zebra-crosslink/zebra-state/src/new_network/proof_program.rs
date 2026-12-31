@@ -281,6 +281,42 @@ impl ProofProgram {
             }
         }
         let mut child = command.spawn()?;
+        #[cfg(windows)]
+        #[allow(unsafe_code)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            #[repr(C)]
+            struct PowerThrottling {
+                version: u32,
+                control_mask: u32,
+                state_mask: u32,
+            }
+            const PROCESS_POWER_THROTTLING: i32 = 4;
+            const EXECUTION_SPEED: u32 = 1;
+            unsafe extern "system" {
+                fn SetProcessInformation(
+                    process: *mut std::ffi::c_void,
+                    class: i32,
+                    information: *const PowerThrottling,
+                    size: u32,
+                ) -> i32;
+            }
+            // Windows may run a process of low priority that has no window on its efficiency
+            // cores at a reduced clock, which made a proof take three to five times as long.
+            // Naming execution speed in the control mask with a clear state bit asks for full
+            // speed; the priority stays below normal, so the node's own threads still go first.
+            let state = PowerThrottling { version: 1, control_mask: EXECUTION_SPEED, state_mask: 0 };
+            // SAFETY: the handle is the live child's, and the structure outlives the call, which
+            // only reads it. A Windows too old to know the setting refuses, and nothing is lost.
+            unsafe {
+                SetProcessInformation(
+                    child.as_raw_handle(),
+                    PROCESS_POWER_THROTTLING,
+                    &state,
+                    size_of::<PowerThrottling>() as u32,
+                );
+            }
+        }
         let stdin = child.stdin.take().expect("stdin is piped");
         let stdout = child.stdout.take().expect("stdout is piped");
         Ok(Running { child, stdin, stdout })
