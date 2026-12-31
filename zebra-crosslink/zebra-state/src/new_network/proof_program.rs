@@ -261,6 +261,25 @@ impl ProofProgram {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             command.creation_flags(BELOW_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW);
         }
+        #[cfg(unix)]
+        #[allow(unsafe_code)]
+        {
+            use std::os::unix::process::CommandExt;
+            unsafe extern "C" {
+                fn nice(increment: std::ffi::c_int) -> std::ffi::c_int;
+            }
+            // Niceness belongs to a thread and is inherited, so it is set before the program
+            // starts, where every thread the prover makes takes it. The node's own threads then
+            // win the processor whenever both want it.
+            // SAFETY: `nice` is one system call, which takes no lock and allocates nothing, so it
+            // is safe between fork and exec.
+            unsafe {
+                command.pre_exec(|| {
+                    nice(19);
+                    Ok(())
+                });
+            }
+        }
         let mut child = command.spawn()?;
         let stdin = child.stdin.take().expect("stdin is piped");
         let stdout = child.stdout.take().expect("stdout is piped");
