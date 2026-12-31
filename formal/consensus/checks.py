@@ -116,7 +116,7 @@ def tlc(module, config, *dependencies, records=None, dfid=None, timeout=180):
             target = Path(tmp) / "Replay.tla"
             target.write_text(f"---- MODULE Replay ----\nEXTENDS {module.stem}\n"
                               f"Observations == <<\n{data}\n>>\n====\n", encoding="utf-8")
-        command = ["tlc", "-workers", "1", *([] if dfid is None else ["-dfid", str(dfid)]),
+        command = [shutil.which("tlc") or "tlc", "-workers", "1", *([] if dfid is None else ["-dfid", str(dfid)]),
                    "-config", config.name, target.name]
         try:
             return subprocess.run(command, cwd=tmp, env=java_env(tmp), text=True, stdout=subprocess.PIPE,
