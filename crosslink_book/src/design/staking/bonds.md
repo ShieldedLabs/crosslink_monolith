@@ -24,13 +24,13 @@ A transaction carries at most one staking action, and a coinbase transaction car
 
 ## Creating a bond
 
-A holder spends shielded funds in a transaction that carries a create action. The action names an amount, which must be a power of ten zatoshi, and a target finalizer through its finalizer address. The result is an active bond controlled by an Ed25519 key.
+A holder spends shielded funds in a transaction that carries a create action. The action names an amount, which must be a power of ten zatoshi, and a target finalizer through its finalizer address. The result is an active bond controlled by a key of its own, under BLINCS, the hash-based signature scheme of finalizers' keys.
 
 The bond key is derived by the holder's wallet from a secret held for the account and from the terms of the creation: the target finalizer, the amount and a random salt that the action publishes. Three properties follow.
 
 - Holding the key is holding the bond, so a bond can be operated anonymously, apart from the funds that created it.
 - The salt makes the key depend on the terms, so one account can create identical bonds that nobody can link.
-- A wallet restored from its seed alone finds its bonds by reading the create actions on the chain and testing whether each published key matches its own derivation.
+- A wallet restored from its seed alone finds its bonds by a detection tag that each create action carries, a hash keyed by the account's bond viewing key, which links the bond to nothing for anyone else.
 
 The power-of-ten amount is privacy quantization: a bond cannot be recognised by its size. The value then grows with rewards, which every node computes. What stays public is the total delegated to each finalizer, because voting power is computed from it, and, at withdrawal, the bond's value.
 

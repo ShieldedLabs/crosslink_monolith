@@ -66,6 +66,14 @@ Bond salt
 : A random value in the terms of a bond's creation that keeps two otherwise identical bonds from
   deriving the same bond key.
 
+Bond viewing key
+: A key derived from the secret that an account's bond keys derive from, which recognises the
+  account's bonds on the chain and cannot sign for them.
+
+Detection tag
+: A keyed hash, under the holder's bond viewing key, that a create or a conversion carries so that
+  the holder can recognise the new bond.
+
 Bond state
 : Where a bond is in its life: active or unbonding.
 
@@ -161,7 +169,8 @@ enough that a slash fork has time to reach the bonds it targets.
 - Bond amounts at creation are powers of ten of a zatoshi, so a bond cannot be recognised by its
   size.
 - A bond is controlled by its own key, not linked on chain to the holder's other bonds or funds. The
-  key is derived with a salt, so bonds of identical terms are unlinked.
+  key is derived with a salt, so bonds of identical terms are unlinked. Its detection tag links it
+  to the holder's other bonds only for whoever holds the holder's bond viewing key.
 - The total stake delegated to each finalizer, finalizer addresses and finalizer rewards are public,
   because voting weight and commission are computed from them.
 - Creating, unbonding and withdrawing happen only on staking days, which batches them and removes
@@ -403,25 +412,40 @@ count in its stake.
 
 ### Bond keys
 
-A bond key is an Ed25519 public key, 32 bytes. A bond key MUST be a valid encoding of an Ed25519
-public key and MUST NOT be small-order (see [Finalizers](#finalizers)), since anyone could then act
-on the bond. Every staking action carries the bond key's signature, 64 bytes, over the transaction's
-signature hash (see [Transaction digests](#transaction-digests)), verified by the rules of ZIP 215
-[^zip-0215].
+A bond key is a key of BLINCS, the hash-based signature scheme of finalizer keys (finalizer keys
+and signatures [^crosslink-finality-finalizer-keys-and-signatures]), with two hash trees of 14
+levels each. It is 25 bytes: the scheme tag 5, then the 24-byte BLINCS verifying key. No other key
+or signature has the scheme tag 5. A bond key whose scheme tag is not 5 is invalid.
+
+Every staking action that names a bond carries the bond key's signature over the transaction's
+signature hash (see [Transaction digests](#transaction-digests)), under the BLINCS context string
+`Crosslink bond v1`. A bond signature is 4,853 bytes: the scheme tag 5, then a BLINCS signature of
+4,852 bytes. A bond signature MUST have the scheme tag 5, MUST begin its BLINCS signature with the
+four bytes $\mathtt{0x39}$, $\mathtt{0x0e}$, $\mathtt{0x00}$, $\mathtt{0x08}$, which name its two
+trees, and MUST verify under the bond key.
 
 A wallet derives each bond key from a secret held for the account and from the terms of the bond's
 creation: the target finalizer, the amount, and a random 32-byte bond salt that the creating action
 publishes. The derivation makes the key a function of those inputs, so that one account can create
-identical bonds that nobody can link, and a wallet restored from its seed finds its bonds by reading
-the creating actions from the chain, re-deriving the key from each and testing whether it matches
-the published key. A bond created by converting finalizer rewards derives its key the same way, with
-the finalizer in the role of the target and the converted amount in the role of the amount.
+identical bonds that nobody can link. A bond created by converting finalizer rewards derives its key
+the same way, with the finalizer in the role of the target and the converted amount in the role of
+the amount.
 
-The derivation hashes the account's bond secret, the 32-byte finalizer key, the amount as 8 bytes
-little-endian and the salt, under a fixed context string, and uses the 32-byte result as an Ed25519
-signing key seed. The account's bond secret is derived from the wallet's seed (32 to 252 bytes) and
-the account number (below $2^{31}$). The terms hashed are those of the bond's creating action: after
-a redelegate, a wallet still derives the key from the finalizer the creating action named.
+The derivation hashes the account's bond secret, the target, the amount as 8 bytes little-endian
+and the salt, under a fixed context string, and uses the 32-byte result as the seed of the bond's
+BLINCS key. The target is the 32 bytes by which the creating action names its finalizer: the hash
+$K$ in a create's finalizer address, or a conversion's finalizer identity. The account's bond
+secret is derived from the wallet's seed (32 to 252 bytes) and the account number (below $2^{31}$).
+The terms hashed are those of the bond's creating action: after a redelegate, a wallet still derives
+the key from the finalizer the creating action named.
+
+The account's bond viewing key is the hash of its bond secret under a fixed context string. A create
+and a conversion carry the new bond's 32-byte detection tag: the hash, under a fixed context string,
+of the viewing key, the 25-byte bond key, the target, the amount as 8 bytes little-endian and the
+salt. Consensus checks only the tag's length. A wallet computes, under its viewing key, the tag of
+each create and conversion on the chain, and takes as its own each bond whose tag matches and whose
+key it derives from the action's terms. The tag covers the bond key and every term of its
+derivation, so a tag copied onto another bond does not match there.
 
 TODO: Is the account's bond secret derived from the seed and account number by a registered ZIP 32 derivation [^zip-0032] or by a BLAKE3 key derivation, under which ZIP number, and what are the final context strings? The two give different keys, so the choice is fixed before a network carries real bonds.
 
@@ -643,7 +667,7 @@ The authorizing data of a staking bundle is the bond key's signature:
 | Bytes | Name | Type | Meaning |
 |---|---|---|---|
 | 2 | sighash information | byte[2] | 1, the length of the sighash information, then 0, the sighash variant. |
-| 64 | bond signature | byte[64] | The bond key's signature over the signature hash. |
+| 4,853 | bond signature | byte[4853] | The bond key's signature over the signature hash: the scheme tag 5, then the BLINCS signature. |
 
 A bundle that publishes a hot key has no authorizing data, since no bond key signs it. Every other
 staking bundle MUST have it. Sighash variant 0 is the only one defined, with no associated data.
@@ -652,8 +676,9 @@ Create (kind 1):
 
 | Bytes | Name | Type | Meaning |
 |---|---|---|---|
-| 32 | bond key | byte[32] | The new bond's Ed25519 public key. |
+| 25 | bond key | byte[25] | The new bond's key: the scheme tag 5, then the BLINCS verifying key. |
 | 32 | bond salt | byte[32] | The random salt in the bond key derivation. |
+| 32 | detection tag | byte[32] | The new bond's detection tag. |
 | 48 | target finalizer address | byte[48] | The finalizer's cold key hash $K$, then its intent secret $r$. |
 | 8 | amount | u64 | The amount in zatoshi. |
 
@@ -661,16 +686,17 @@ Convert finalizer reward (kind 5):
 
 | Bytes | Name | Type | Meaning |
 |---|---|---|---|
-| 32 | bond key | byte[32] | The new bond's Ed25519 public key. |
+| 25 | bond key | byte[25] | The new bond's key: the scheme tag 5, then the BLINCS verifying key. |
 | 32 | bond salt | byte[32] | The random salt in the bond key derivation. |
+| 32 | detection tag | byte[32] | The new bond's detection tag. |
 | 32 | finalizer | byte[32] | The identity of the finalizer whose rewards are converted, and the new bond's target. |
 | 8 | amount | u64 | The amount in zatoshi. |
 | 32 | last conversion | byte[32] | The identifier of the finalizer's last conversion, or zeros if it has none. |
 | 1 + n | finalizer signature | tagged signature | A scheme tag, then the $n$-byte signature of that scheme by the finalizer's hot key over the conversion message. |
 
-The conversion message is the 32-byte hash of the network's genesis block, the 32-byte finalizer
-identity, the 32-byte bond key, the 8-byte amount and the 32-byte last conversion, signed under the
-context string `Crosslink/reward-conversion/v1`.
+The conversion message is 129 bytes: the 32-byte hash of the network's genesis block, the 32-byte
+finalizer identity, the 25-byte bond key, the 8-byte amount and the 32-byte last conversion. It is
+signed under the context string `Crosslink/reward-conversion/v1`.
 
 TODO: The scheme tags and the signature length each gives (`librustzcash/zcash_primitives/src/bft/scheme.rs`).
 
@@ -678,14 +704,14 @@ Unbond (kind 6):
 
 | Bytes | Name | Type | Meaning |
 |---|---|---|---|
-| 32 | bond key | byte[32] | The bond's key. |
+| 25 | bond key | byte[25] | The bond's key. |
 | 32 | current transaction | byte[32] | The identifier of the bond's current transaction. |
 
 Withdraw (kind 7):
 
 | Bytes | Name | Type | Meaning |
 |---|---|---|---|
-| 32 | bond key | byte[32] | The bond's key. |
+| 25 | bond key | byte[25] | The bond's key. |
 | 8 | amount | u64 | The bond's value as the unbond fixed it, in zatoshi. |
 | 32 | current transaction | byte[32] | The identifier of the bond's current transaction. |
 
@@ -693,7 +719,7 @@ Redelegate (kind 8):
 
 | Bytes | Name | Type | Meaning |
 |---|---|---|---|
-| 32 | bond key | byte[32] | The bond's key. |
+| 25 | bond key | byte[25] | The bond's key. |
 | 48 | from finalizer address | byte[48] | The bond's current target. |
 | 48 | to finalizer address | byte[48] | The new target. |
 | 32 | current transaction | byte[32] | The identifier of the bond's current transaction. |
@@ -1050,8 +1076,8 @@ action. A create is funded by Ironwood spends, and a withdrawal is paid out by I
 A wallet SHOULD proceed as follows.
 
 - To create a bond, choose a power-of-ten amount, a target finalizer address, and a fresh random
-  salt, derive the bond key, and build a create in a transaction that funds the amount, to be mined
-  in a staking day. If a bond already has that key, pick a new salt.
+  salt, derive the bond key and its detection tag, and build a create in a transaction that funds
+  the amount, to be mined in a staking day. If a bond already has that key, pick a new salt.
 - To redelegate, name the finalizer the bond currently targets, read from the chain, as the one to
   move from, and the finalizer to move to.
 - To unbond, wait until the bond is at least $\mathsf{STAKING\_ACTION\_DELAY}$ blocks old and a
@@ -1065,8 +1091,8 @@ A wallet SHOULD proceed as follows.
 - Name in each action the bond's current transaction, which the wallet reads from the chain after
   each action it sends. A second action on the bond in the same block names the first action's
   transaction, as the sequences under [Boundaries and sequences](#boundaries-and-sequences) allow.
-- A wallet restored from its seed finds its bonds by testing the bond key of each create and
-  conversion on the chain against its own derivation, and then reads each bond's record. A bond
+- A wallet restored from its seed finds its bonds by the detection tag of each create and
+  conversion on the chain (see [Bond keys](#bond-keys)), and then reads each bond's record. A bond
   without a record was withdrawn, if a withdrawal of it is on the chain, and burned otherwise.
 - Show a bond's value as the chain's value, which grows each block. A withdrawal names the value
   that the unbond fixed.
@@ -1108,6 +1134,17 @@ by rewards, which every node computes. A bond is held by its own key so that it 
 anonymously, decoupled from the funds that created it. Deriving the key with a salt gives bonds of
 identical terms distinct, unlinked keys, and carrying the salt in the action lets a wallet recover
 its bonds from the chain.
+
+A bond key signs for one bond, and the only action it can repeat in every block is a redelegate,
+which has no staking day or delay condition. Two trees of 14 levels give it a budget of about 17.8
+million signatures at a security level of 128 bits or more, enough for a redelegate in every block
+for 14 years, and make a bond key in tens of milliseconds, where the finalizer keys' taller trees
+take seconds. Every two-tree shape of 28 levels in all gives signatures of the same length, so a
+bond signature is checked for its shape's four bytes as well. The scheme tag 5 names this shape
+alone, so no bond key is taken for a finalizer key, nor the reverse.
+
+The detection tag lets a wallet find its bonds with one hash for each create and conversion on the
+chain, and lets the holder of a viewing key, which cannot sign, find them too.
 
 ## Rationale for finalizer addresses
 
@@ -1338,8 +1375,6 @@ TODO: Should a staking action have a minimum fee that consensus enforces, given 
 [^zip-0032]: [ZIP 32: Shielded Hierarchical Deterministic Wallets](https://zips.z.cash/zip-0032)
 
 [^zip-0200]: [ZIP 200: Network Upgrade Mechanism](https://zips.z.cash/zip-0200)
-
-[^zip-0215]: [ZIP 215: Explicitly Defining and Modifying Ed25519 Validation Rules](https://zips.z.cash/zip-0215)
 
 [^zip-0235]: [ZIP 235: Remove 60% of Transaction Fees From Circulation](https://zips.z.cash/zip-0235)
 

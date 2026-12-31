@@ -130,7 +130,7 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 3. Accept `zfin1…`, `zfintest1…` and `zfinregtest1…` finalizer addresses. Refuse `zfinv1…`.
 4. Connect to the light wallet server over TLS, with the node's self-signed certificate trusted or pinned, or put the server in `plaintext` mode on loopback.
 5. Sign with the consensus branch ID of the next block: `0xc9c6a952` from the Crosslink activation height (48,384), `0x42e13092` below it. Transaction version 7 stays, with version group `0x8787A320` and the ZIP 248 format.
-6. If you derive bond keys yourself, use the new derivation strings. See [Bond keys](#bond-keys).
+6. If you derive bond keys yourself, make BLINCS keys from the new derivation strings, and put the detection tag in each Create and ConvertFinalizerReward. See [Bond keys](#bond-keys).
 7. Treat every balance, address history and transaction ID from the old chain as gone.
 8. Replace every stored address of a Crosslink wallet. The same seed or phrase gives new ones. See [Wallet addresses](#wallet-addresses).
 
@@ -535,7 +535,7 @@ Where: `crosslink-wallet/src/wallet/rpc.rs`. The wallet's server takes HTTP POST
 | `sendrawtransaction` | | Bytes after the end of the transaction are refused with code `-22` | Send the exact bytes. |
 | any method, with a missing or wrong cookie or password | an empty reply | HTTP status 401 with a JSON-RPC error | Read the status. |
 | `getaddresstxids`, `getaddressutxos` | | Refuse a request with more than 10,000 addresses or 100,000 results | Ask for fewer addresses or a shorter range. |
-| `getbondinfo` | `amount`, `status`, `last_action_height` | same, or `null` once the bond is withdrawn or burned | `amount` is the value now for an active bond, and the value that will be paid out for an unbonding one. `status` is 0 active or 1 unbonding. A bond with no record was withdrawn if a withdrawal of it is on the chain, and burned otherwise. |
+| `getbondinfo` | parameter: the bond key as 64 characters of byte-reversed hex. Result: `amount`, `status`, `last_action_height` | parameter: the bond key as 50 characters of hex in byte order, as `wallet_staking_positions` prints it. Result: the same, or `null` once the bond is withdrawn or burned | Send the new key form. `amount` is the value now for an active bond, and the value that will be paid out for an unbonding one. `status` is 0 active or 1 unbonding. A bond with no record was withdrawn if a withdrawal of it is on the chain, and burned otherwise. |
 
 A roster member as JSON:
 
@@ -610,7 +610,7 @@ Service: `cash.z.wallet.sdk.rpc.CompactTxStreamer`. The `.proto` messages and fi
 | `RequestFaucetDonation` | served | status 12 (`UNIMPLEMENTED`) | Use the wallet app's `requestfaucetdonation`. |
 | `GetLightdInfo` on Regtest | chain name `test` | chain name `regtest` | Accept `regtest`. |
 | `GetRoster` | records with a 64-byte address signature | records with a 48-byte address | Change the parser, as below. |
-| `GetBondInfo` | `version` meaningful from `FeaturenetUpgrade3` | `version` always meaningful | Put its 32 bytes in the `spends` field of the next action on the bond. |
+| `GetBondInfo` | `bondKey` 32 bytes; `version` meaningful from `FeaturenetUpgrade3` | `bondKey` the 25 bytes of the tagged bond key; `version` always meaningful | Send the new key. Put the 32 bytes of `version` in the `spends` field of the next action on the bond. |
 
 `GetRoster` returns records back to back in `Bytes.data`. One record (`RosterMember::write_to_vec` in `librustzcash/zcash_primitives/src/transaction/staking.rs`):
 
@@ -772,8 +772,9 @@ A key or signature starts with a one-byte scheme tag. Where: `librustzcash/zcash
 | 2 | unused | | | |
 | 3 | ML-DSA-44 and Ed25519 together | 1,344 = 1,312 + 32 | 2,484 = 2,420 + 64 | hot keys in hybrid builds only; refused as a hot key by a default build |
 | 4 | BLINCS, a hash-based scheme, as commit `226c9583008a50903562e66bcf203bb862a2c3fa` of `github.com/servil-software-factory/blincs` defines it, with trees of 14 and 20 levels | 24 | 4,948 | hot keys: votes, proposals, reward conversion. Cold keys: hot-key certificates |
+| 5 | BLINCS as in tag 4, with two trees of 14 levels | 24 | 4,852 | bond keys: every staking action but PublishHotKey. Never a hot or cold key |
 
-In tag 3 the ML-DSA-44 part comes first in both the key and the signature. Every BLINCS signature starts with the bytes `39 14 00 08`, which name its two trees. The chain refuses any others, though BLINCS itself allows more.
+In tag 3 the ML-DSA-44 part comes first in both the key and the signature. Every BLINCS signature of tag 4 starts with the bytes `39 14 00 08`, and every one of tag 5 with `39 0e 00 08`, which name its two trees. The chain refuses any others, though BLINCS itself allows more.
 
 ## Finalizer identity, address and keys
 
@@ -884,17 +885,19 @@ The bundle's effecting data is one tag byte, then the body. Fields in order:
 
 | Action | Body on `dev` | Change from `main`, beside the bond signature | Value entries |
 |---|---|---|---|
-| Create | bond key 32 ‖ salt 32 ‖ target address 48 ‖ amount u64 LE | the address was 96 bytes | type 7: −amount |
-| Unbond | bond key 32 ‖ spends 32 | none | none |
-| Withdraw | bond key 32 ‖ amount u64 LE ‖ spends 32 | none | type 8: +amount |
-| Redelegate | bond key 32 ‖ from address 48 ‖ to address 48 ‖ spends 32 | each address was 96 bytes | none |
-| ConvertFinalizerReward | bond key 32 ‖ salt 32 ‖ finalizer identity 32 ‖ amount u64 LE ‖ last conversion 32 ‖ finalizer signature with tag (4,949; 2,485 in a hybrid build) | the finalizer field was a key; there was no last conversion; the signature was 64 bytes with no tag | type 9: +amount, type 7: −amount |
+| Create | bond key 25 ‖ salt 32 ‖ detection tag 32 ‖ target address 48 ‖ amount u64 LE | the bond key was 32 bytes; there was no detection tag; the address was 96 bytes | type 7: −amount |
+| Unbond | bond key 25 ‖ spends 32 | the bond key was 32 bytes | none |
+| Withdraw | bond key 25 ‖ amount u64 LE ‖ spends 32 | the bond key was 32 bytes | type 8: +amount |
+| Redelegate | bond key 25 ‖ from address 48 ‖ to address 48 ‖ spends 32 | the bond key was 32 bytes; each address was 96 bytes | none |
+| ConvertFinalizerReward | bond key 25 ‖ salt 32 ‖ detection tag 32 ‖ finalizer identity 32 ‖ amount u64 LE ‖ last conversion 32 ‖ finalizer signature with tag (4,949; 2,485 in a hybrid build) | the bond key was 32 bytes; there was no detection tag; the finalizer field was a key; there was no last conversion; the finalizer signature was 64 bytes with no tag | type 9: +amount, type 7: −amount |
 | PublishHotKey | the hot-key certificate | new | none |
 
-The bundle's authorizing data is the two bytes `01 00`, then the 64-byte bond signature. PublishHotKey has no authorizing data. A staking transaction may also hold Ironwood, the fee and voluntary removal; any other bundle beside staking is refused.
+The bundle's authorizing data is the two bytes `01 00`, then the bond signature: its tag, 5, and a BLINCS signature of 4,852 bytes, 4,853 bytes in all. On `main` it was a 64-byte Ed25519 signature with no tag. PublishHotKey has no authorizing data. A staking transaction may also hold Ironwood, the fee and voluntary removal; any other bundle beside staking is refused.
 
 - `spends` = the ID of the transaction that created the bond or last acted on it, 32 bytes, always required.
 - `last conversion` = the ID of the transaction that last converted this finalizer's rewards, or 32 zero bytes for its first conversion.
+- `bond key` = the scheme tag 5, then the 24-byte BLINCS key. A bond key with any other tag is refused. In JSON and RPC it is 50 characters of hex in byte order; on `main` it was 64 characters, byte-reversed.
+- `detection tag` = see [Bond keys](#bond-keys). Consensus checks only its length.
 - A Create amount is a power of 10, in zats.
 - A PublishHotKey has no bond key, no bond signature and no amount. Do not index it as a bond event.
 - An address in an action is K ‖ r. Compute the identity from it to link the bond to a finalizer. In JSON it is 96 hex characters.
@@ -913,14 +916,18 @@ Known answers: `librustzcash/zcash_primitives/src/transaction/staking_tests.rs`.
 
 ### Bond keys
 
-Each bond has its own Ed25519 key, derived from the wallet's seed. Where: `librustzcash/zcash_keys/src/keys/bond.rs`.
+Each bond has its own key, derived from the wallet's seed. On `main` it was an Ed25519 key. On `dev` it is a BLINCS key with two trees of 14 levels, scheme tag 5 (see [Signature schemes](#signature-schemes)), made from a 32-byte seed. Making one takes tens of milliseconds. Where: `librustzcash/zcash_keys/src/keys/bond.rs`, `BondSigningKey` in `librustzcash/zcash_primitives/src/bft.rs`.
 
 | Step | Old context string | New context string | Input |
 |---|---|---|---|
 | root = `derive_key` | `Crosslink delegation bond root v1` | `Crosslink bond root v1` | wallet seed ‖ account u32 LE. The wallet seed is the BIP 39 seed: its first 32 bytes on `main`, all 64 on `dev`. |
-| signing seed = `derive_key` | `Crosslink delegation bond key v1` | `Crosslink bond key v1` | root ‖ target 32 ‖ amount u64 LE ‖ salt 32 |
+| signing seed = `derive_key` | `Crosslink delegation bond key v1` (an Ed25519 seed) | `Crosslink bond key v2 BLINCS seed` (a BLINCS seed) | root ‖ target 32 ‖ amount u64 LE ‖ salt 32 |
+| viewing key = `derive_key` | | `Crosslink bond viewing key v1` | root |
+| detection tag = `derive_key` | | `Crosslink bond tag v1` | viewing key ‖ bond key 25 ‖ target 32 ‖ amount u64 LE ‖ salt 32 |
 
 `target`: on `main` the finalizer's public key. On `dev`, K of the target address for Create, and the finalizer identity for ConvertFinalizerReward. Use the values of the action that created the bond, even after a Redelegate.
+
+Create and ConvertFinalizerReward carry the detection tag. To find a wallet's bonds, compute the tag of each Create and ConvertFinalizerReward on the chain with the wallet's viewing key, and keep those that match: one hash per action. Derive the BLINCS key only for a bond that matched, and check that it gives the bond key the action published. The viewing key finds bonds and cannot sign for them.
 
 ### Rewards and bond values
 
@@ -978,7 +985,7 @@ Bond states (`Unbonding`) and the field `unbonded_at` keep their names. So does 
 
 ## How to verify
 
-You need: BLAKE3, Ed25519 with ZIP 215 rules for bond keys, and BLINCS for hot and cold signatures. For a hybrid build's network, ML-DSA-44 (FIPS 204) with a context string and Ed25519 verify hot signatures. In Rust, call the functions in `librustzcash/zcash_primitives/src/bft/` directly: `PublicKey::verify_tagged`, `HotKeyCertificate::check`, `verify_finalizer_reward_conversion`.
+You need: BLAKE3, and BLINCS for hot, cold and bond signatures. For a hybrid build's network, ML-DSA-44 (FIPS 204) with a context string and Ed25519 verify hot signatures. In Rust, call the functions in `librustzcash/zcash_primitives/src/bft/` directly: `PublicKey::verify_tagged`, `HotKeyCertificate::check`, `verify_finalizer_reward_conversion`.
 
 ### A. A signature by a hot key
 
@@ -1076,10 +1083,12 @@ The rule also has a cut at twice the roster size, which matters only when slash 
 Applies to Create, Unbond, Withdraw, Redelegate and ConvertFinalizerReward. PublishHotKey has none; use list B for it.
 
 1. Take the bond key and the bond signature from the action.
-2. Compute ZIP 248's signature digest, sighash variant 0, for the staking bundle's type and variant 0, with an empty signature context and the consensus branch ID `0xc9c6a952`.
-3. Refuse a bond key under which an all-zero signature verifies.
-4. Verify the Ed25519 signature with ZIP 215 rules over the 32-byte signature hash. There is no context string.
+2. Check that the key's tag and the signature's tag are both 5, that the key is 25 bytes and the signature 4,853, both with their tags, and that the signature after its tag starts with `39 0e 00 08`.
+3. Compute ZIP 248's signature digest, sighash variant 0, for the staking bundle's type and variant 0, with an empty signature context and the consensus branch ID `0xc9c6a952`.
+4. Verify the BLINCS signature with the bond key, the BLINCS context `Crosslink bond v1` and the 32-byte signature hash as the message.
 5. For Unbond, Withdraw and Redelegate, check that `spends` is the bond's last transaction.
+
+On `main` the bond signature was Ed25519 with ZIP 215 rules, over the signature hash with no context string, and a bond key under which an all-zero signature verifies was refused.
 
 Where: `staking_action_signature` in `zebra-crosslink/zebra-consensus/src/transaction/check.rs`; `librustzcash/zcash_primitives/src/transaction/sighash_v7.rs`.
 
@@ -1087,7 +1096,7 @@ Where: `staking_action_signature` in `zebra-crosslink/zebra-consensus/src/transa
 
 | Item | Old | New |
 |---|---|---|
-| Message | `Zcash Crosslink Finalizer Reward Conversion v1` ‖ bond key 32 ‖ amount u64 LE | chain ID 32 ‖ finalizer identity 32 ‖ bond key 32 ‖ amount u64 LE ‖ last conversion 32 (136 bytes) |
+| Message | `Zcash Crosslink Finalizer Reward Conversion v1` ‖ bond key 32 ‖ amount u64 LE | chain ID 32 ‖ finalizer identity 32 ‖ bond key with its tag 25 ‖ amount u64 LE ‖ last conversion 32 (129 bytes) |
 | Key | the finalizer's Ed25519 key | the hot key the finalizer last published |
 | Verification | plain Ed25519 | list A, context `Crosslink/reward-conversion/v1` |
 
@@ -1096,10 +1105,6 @@ Verify the bond signature with list G as well.
 ## Where the ZIP drafts and the code disagree
 
 The drafts are in `crosslink_book/src/zips/`. Follow the code.
-
-| Subject | Draft says | Code does |
-|---|---|---|
-| Bond signature | `…-staking.md`, "Bond keys": every staking action carries one | PublishHotKey carries none. The draft's own "Publish hot key" section agrees with the code. |
 
 Left open as `TODO` in the drafts, and stated in this file from the code: the scheme tags and signature lengths; the size and encoding of the cold key and cold signature; the derivation of the identity; the derivation of the bond secret and its context strings; the hybrid scheme's signed bytes; how a block marks that it carries a fat pointer.
 
