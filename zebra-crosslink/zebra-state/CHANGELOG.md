@@ -211,6 +211,9 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - `new_network::POW_PEERS`, a watch channel of connected STP socket addresses, replaces
   `POW_PEER_COUNT`. Its snapshot length supplies the GUI, RPC and health peer counts
   ([#414](https://github.com/ShieldedLabs/crosslink_monolith/issues/414)).
+- `new_network::POW_PEERS` holds `new_network::PowPeer`s instead of socket addresses. Each adds
+  the tip and finalized heights in the peer's last STATUS
+  ([#551](https://github.com/ShieldedLabs/crosslink_monolith/issues/551)).
 
 ### Added
 

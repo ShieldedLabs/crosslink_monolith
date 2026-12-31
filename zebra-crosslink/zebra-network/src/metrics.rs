@@ -78,7 +78,6 @@ pub const LABELS: &[(&str, &[&str])] = &[
         &["remote_version", "negotiated_version", "min_version"],
     ),
     ("zcash.net.peers.initial", &["seed"]),
-    ("zcash.net.peers", &["network"]),
     ("zcash.net.peer_set.find_fallback", &["reason", "network"]),
     ("zcash.net.peer_set.find_queued", &["network"]),
     ("zcash.net.peer_set.inventory_queued", &["network"]),
@@ -261,11 +260,6 @@ pub fn describe() {
     );
 
     // Peer set
-    describe_gauge!(
-        "zcash.net.peers",
-        Unit::Count,
-        "Peers connected to the peer set, ready or busy."
-    );
     describe_gauge!(
         "pool.num_ready",
         Unit::Count,

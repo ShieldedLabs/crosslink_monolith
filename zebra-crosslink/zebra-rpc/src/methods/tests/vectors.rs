@@ -40,6 +40,7 @@ use zebra_network::{
 };
 use zebra_node_services::BoxError;
 use zebra_state::{
+    new_network::{PowPeer, PowPeerHeights},
     GetBlockTemplateChainInfo, LatestChainTip, ReadRequest, ReadResponse,
     ReadStateService,
 };
@@ -91,15 +92,24 @@ async fn rpc_getinfo() {
     );
     let rpc = rpc.with_pow_peers(peers_rx);
 
-    let ipv4 = "192.0.2.1:8233".parse().unwrap();
-    let ipv6 = "[2001:db8::1]:18233".parse().unwrap();
-    for (sockets, expected_count) in [
+    let ipv4 = PowPeer {
+        addr: "192.0.2.1:8233".parse().unwrap(),
+        heights: Some(PowPeerHeights {
+            tip: 120,
+            finalized: 90,
+        }),
+    };
+    let ipv6 = PowPeer {
+        addr: "[2001:db8::1]:18233".parse().unwrap(),
+        heights: None,
+    };
+    for (stp_peers, expected_count) in [
         (vec![], 0),
-        (vec![ipv4, ipv6, ipv4], 3),
+        (vec![ipv4.clone(), ipv6.clone(), ipv4], 3),
         (vec![ipv6], 1),
         (vec![], 0),
     ] {
-        peers_tx.send_replace(sockets.clone());
+        peers_tx.send_replace(stp_peers.clone());
         let rpc_for_info = rpc.clone();
         let getinfo_future = tokio::spawn(async move { rpc_for_info.get_info().await });
 
@@ -140,8 +150,8 @@ async fn rpc_getinfo() {
         );
         let peers = rpc.get_peer_info().await.unwrap();
         assert_eq!(peers.len(), expected_count);
-        for (peer, socket) in peers.iter().zip(sockets) {
-            assert_eq!(peer.addr(), PeerSocketAddr::from(socket));
+        for (peer, stp_peer) in peers.iter().zip(stp_peers) {
+            assert_eq!(peer.addr(), PeerSocketAddr::from(stp_peer.addr));
             assert_eq!(peer.connection_state(), "connected");
             let json = serde_json::to_value(peer).unwrap();
             assert_eq!(json["services"], "0000000000000000");
@@ -149,6 +159,13 @@ async fn rpc_getinfo() {
             assert_eq!(json["subver"], "");
             assert!(json.get("pingtime").is_none());
             assert!(json.get("pingwait").is_none());
+            // A peer that has not reported its heights must not look like one at height 0.
+            let height = |field| json.get(field).map(|height| height.as_u64().unwrap());
+            assert_eq!(height("tip_height"), stp_peer.heights.map(|h| h.tip.into()));
+            assert_eq!(
+                height("finalized_height"),
+                stp_peer.heights.map(|h| h.finalized.into())
+            );
         }
     }
 

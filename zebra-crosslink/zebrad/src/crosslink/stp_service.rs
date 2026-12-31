@@ -557,7 +557,7 @@ struct VizChanges {
     tip: zebra_state::LatestChainTip,
     decided: tokio::sync::watch::Receiver<Option<Arc<zebra_state::new_network::bft::DecidedTip>>>,
     fin: tokio::sync::watch::Receiver<Option<(ZebBlockHeight, ZebBlockHash)>>,
-    peers: tokio::sync::watch::Receiver<Vec<SocketAddr>>,
+    peers: tokio::sync::watch::Receiver<Vec<zebra_state::new_network::PowPeer>>,
 }
 
 impl VizChanges {

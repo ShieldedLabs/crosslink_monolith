@@ -2340,7 +2340,8 @@ where
         let network = network_kind_label(&self.network);
         metrics::gauge!("pool.num_ready", "network" => network).set(num_ready as f64);
         metrics::gauge!("pool.num_unready", "network" => network).set(num_unready as f64);
-        metrics::gauge!("zcash.net.peers", "network" => network).set(num_peers as f64);
+        // Crosslink's `zebra-state` records `zcash.net.peers` from its STP connections. This peer set
+        // is empty unless `legacy_network` is on, and would overwrite that count with 0.
 
         // Security: make sure we haven't exceeded the connection limit
         if num_peers > self.peerset_total_connection_limit {

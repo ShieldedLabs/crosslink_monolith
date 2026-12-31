@@ -29,8 +29,16 @@ fn config_for(addr: SocketAddr) -> Config {
 }
 
 // Supply a connection snapshot without spinning up real network state.
-fn peers_with_count(count: usize) -> watch::Receiver<Vec<SocketAddr>> {
-    watch::channel(vec![SocketAddr::from(([127, 0, 0, 1], 8233)); count]).1
+fn stp_peers(count: usize) -> Vec<PowPeer> {
+    let peer = PowPeer {
+        addr: SocketAddr::from(([127, 0, 0, 1], 8233)),
+        heights: None,
+    };
+    vec![peer; count]
+}
+
+fn peers_with_count(count: usize) -> watch::Receiver<Vec<PowPeer>> {
+    watch::channel(stp_peers(count)).1
 }
 
 // Minimal HTTP client used by the tests; we intentionally avoid abstractions to
@@ -135,7 +143,7 @@ async fn peer_checks_follow_stp_connections() {
     let addr = addr.unwrap();
 
     for (count, expected_status) in [(0, 503), (2, 200), (1, 503), (3, 200), (0, 503)] {
-        peers_tx.send_replace(vec![SocketAddr::from(([127, 0, 0, 1], 8233)); count]);
+        peers_tx.send_replace(stp_peers(count));
         for path in ["/healthy", "/ready"] {
             let (status, body) = http_get(addr, path).await.unwrap();
             assert_eq!(status, expected_status, "{path} with {count} peers: {body}");
