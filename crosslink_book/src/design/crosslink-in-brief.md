@@ -16,7 +16,7 @@ Most specific choices in the Design part follow from one of these five aims.
 
 Crosslink has two chains, and each refers to the other.
 
-- The proof-of-work chain is Zcash's, with one new part in each block, the fat pointer, outside the header. It names a trailing finality certificate (TFC) by hash and carries the finalizer signatures that decided it.
+- The proof-of-work chain is Zcash's, with one new part in each block, the fat pointer. It names a trailing finality certificate (TFC) by hash, and the finalizers whose signatures decided it. The signatures travel beside the block.
 - The BFT chain is a sequence of TFCs, one for each BFT height. A TFC names its parent TFC, carries a fixed number of proof-of-work headers, and finalizes the block just below them, its snapshot. Those headers are evidence that the snapshot already lies under that many blocks of work.
 
 All ledger state, bonds and rosters included, lives on the proof-of-work chain, and every economic effect is computed from what that chain can see through the fat pointer. See [Trailing Finality](../design/trailing-finality.md).
@@ -27,7 +27,7 @@ Nodes follow the sticky fork choice: most work still picks the best chain, but o
 
 ## Finalizers and stake
 
-The BFT participants are finalizers, who run [bounded Tendermint](../design/bounded-tendermint.md) to decide each TFC. Anyone can delegate stake to a finalizer by creating a bond from shielded funds. A bond has a fixed denomination and is controlled by a key of its own, so it does not link to the holder's other funds. At each BFT height the voting roster, the largest finalizers by stake, votes, and a quorum is more than two thirds of the voting power. See [Staking](../design/staking.md).
+The BFT participants are finalizers, who run [Tenderlink](../design/bft-protocol.md) to decide each TFC. Anyone can delegate stake to a finalizer by creating a bond from shielded funds. A bond has a fixed denomination and is controlled by a key of its own, so it does not link to the holder's other funds. At each BFT height the voting roster, the largest finalizers by stake, votes, and a quorum is more than two thirds of the voting power. See [Staking](../design/staking.md).
 
 Every block pays a staking subsidy of half the subsidy that remains after the funding streams, whatever the state of finality: a tenth goes to finalizers as commission, and the rest to bonds in proportion to their value. See [Rewards](../design/staking/rewards.md).
 

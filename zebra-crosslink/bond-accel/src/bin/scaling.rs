@@ -2,7 +2,7 @@
 //!
 //! For each (bonds B, finalizers F), B bonds of 10^6..10^11 zats are spread uniformly over F
 //! finalizers; 20 warm-up blocks let banks form; then 200 timed blocks each pay the PoS total
-//! and apply 5 creates, 5 unbonds and 10 retargets.
+//! and apply 5 creates, 5 unbonds and 10 redelegates.
 //!
 //! `cargo run -p bond-accel --profile release-iter --bin scaling -- [--max-bonds N]`
 //!
@@ -17,19 +17,19 @@ use bond_accel::index::Index;
 use bond_accel::share_pool::{BankRep, Options, SharePool};
 use bond_accel::workload::ILLUSTRATIVE_POS_TOTAL;
 use bond_accel::{BankEarns, Dust, Model, Policy};
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 
 fn models() -> Vec<(&'static str, Box<dyn Fn() -> Box<dyn Model>>)> {
-    let always = Policy { bank_earns: BankEarns::Always, ..Policy::FU1 };
+    let always = Policy { bank_earns: BankEarns::Always, ..Policy::NODE };
     vec![
-        ("eager (today, FU1)", Box::new(|| Box::new(Eager::new(Policy::FU1, Dust::ToBiggest)) as Box<dyn Model>)),
-        ("eager (legacy)", Box::new(|| Box::new(Eager::new(Policy::LEGACY, Dust::ToBiggest)) as Box<dyn Model>)),
-        ("share pool, banks as zats, scan", Box::new(|| Box::new(SharePool::new(Policy::FU1, Options::new(40, Dust::Burn, BankRep::Zats))) as Box<dyn Model>)),
+        ("eager (today, FU1)", Box::new(|| Box::new(Eager::new(Policy::NODE, Dust::ToBiggest)) as Box<dyn Model>)),
+        ("eager (per-bond rule)", Box::new(|| Box::new(Eager::new(Policy::PER_BOND, Dust::ToBiggest)) as Box<dyn Model>)),
+        ("share pool, banks as zats, scan", Box::new(|| Box::new(SharePool::new(Policy::NODE, Options::new(40, Dust::Burn, BankRep::Zats))) as Box<dyn Model>)),
         (
             "share pool, current rule (roster banks as shares)",
             Box::new(|| {
-                Box::new(SharePool::new(Policy::FU1, Options { commission_in_shares: true, ..Options::new(40, Dust::Burn, BankRep::RosterShares) }))
+                Box::new(SharePool::new(Policy::NODE, Options { commission_in_shares: true, ..Options::new(40, Dust::Burn, BankRep::RosterShares) }))
                     as Box<dyn Model>
             }),
         ),
@@ -43,12 +43,12 @@ fn models() -> Vec<(&'static str, Box<dyn Fn() -> Box<dyn Model>>)> {
         (
             "share pool, idle banks uncounted",
             Box::new(|| {
-                let p = Policy { idle_bank_counts: false, ..Policy::FU1 };
+                let p = Policy { idle_bank_counts: false, ..Policy::NODE };
                 Box::new(SharePool::new(p, Options { commission_in_shares: true, ..Options::new(40, Dust::Burn, BankRep::RosterShares) })) as Box<dyn Model>
             }),
         ),
-        ("index q64", Box::new(|| Box::new(Index::new(Policy::FU1, Dust::Burn, 64)) as Box<dyn Model>)),
-        ("hybrid (legacy rule)", Box::new(|| Box::new(Hybrid::new(Policy::LEGACY, Dust::Burn, 40)) as Box<dyn Model>)),
+        ("index q64", Box::new(|| Box::new(Index::new(Policy::NODE, Dust::Burn, 64)) as Box<dyn Model>)),
+        ("hybrid (per-bond rule)", Box::new(|| Box::new(Hybrid::new(Policy::PER_BOND, Dust::Burn, 40)) as Box<dyn Model>)),
     ]
 }
 
@@ -65,7 +65,7 @@ fn run(model: &mut dyn Model, bonds: u32, finalizers: u32, seed: u64) -> Timing 
     let mut active: Vec<u32> = Vec::with_capacity(bonds as usize);
     let t = Instant::now();
     for b in 0..bonds {
-        model.create(b, 10u64.pow(rng.gen_range(6..=11)), rng.gen_range(0..finalizers));
+        model.create(b, 10u64.pow(rng.random_range(6..=11)), rng.random_range(0..finalizers));
         active.push(b);
     }
     let setup_ms = t.elapsed().as_secs_f64() * 1e3;
@@ -80,17 +80,17 @@ fn run(model: &mut dyn Model, bonds: u32, finalizers: u32, seed: u64) -> Timing 
     for _ in 0..BLOCKS {
         let t = Instant::now();
         for _ in 0..5 {
-            model.create(next, 10u64.pow(rng.gen_range(6..=11)), rng.gen_range(0..finalizers));
+            model.create(next, 10u64.pow(rng.random_range(6..=11)), rng.random_range(0..finalizers));
             active.push(next);
             next += 1;
         }
         for _ in 0..5 {
-            let i = rng.gen_range(0..active.len());
+            let i = rng.random_range(0..active.len());
             model.unbond(active.swap_remove(i));
         }
         for _ in 0..10 {
-            let i = rng.gen_range(0..active.len());
-            model.retarget(active[i], rng.gen_range(0..finalizers));
+            let i = rng.random_range(0..active.len());
+            model.redelegate(active[i], rng.random_range(0..finalizers));
         }
         act += t.elapsed().as_secs_f64();
         actions += 20;
@@ -109,14 +109,14 @@ fn run(model: &mut dyn Model, bonds: u32, finalizers: u32, seed: u64) -> Timing 
 
 /// The pencilled pool, or its roster-index variant, at roster size `n`.
 fn pencilled(n: usize, roster_index: bool) -> SharePool {
-    SharePool::new(Policy { roster_n: n, ..Policy::FU1 }, Options { roster_index, ..Options::pencilled() })
+    SharePool::new(Policy { roster_n: n, ..Policy::NODE }, Options { roster_index, ..Options::pencilled() })
 }
 
 /// Quiet blocks: the payout alone, `(µs per block, state writes per block, work per block)`.
 fn quiet(model: &mut dyn Model, bonds: u32, finalizers: u32, seed: u64) -> (f64, f64, f64) {
     let mut rng = ChaCha20Rng::seed_from_u64(seed);
     for b in 0..bonds {
-        model.create(b, 10u64.pow(rng.gen_range(6..=11)), rng.gen_range(0..finalizers));
+        model.create(b, 10u64.pow(rng.random_range(6..=11)), rng.random_range(0..finalizers));
     }
     for _ in 0..20 {
         model.pay(ILLUSTRATIVE_POS_TOTAL);

@@ -1,0 +1,17 @@
+# device Apple M4 Max seed 20261224 cases 10000 kernel all
+kernel	executed	refused	fallback	failed	skipped
+chain	9506	270	0	0	224
+dense_rows	9618	202	180	0	0
+histograms	9604	198	198	0	0
+ntt_pass1	3078	172	90	0	1904
+ntt_pass2	2366	144	79	0	1904
+ntt_pass3	4078	236	124	0	1904
+ntt_transpose	8671	977	352	0	0
+reduce_sums	9604	198	198	0	0
+transpose	19222	400	378	0	0
+note	chain: copied leaf batches	11810
+note	chain: leaves also checked against the blake3 crate	20223
+note	chain: parent levels	2412
+note	chain: registered leaf batches	12035
+note	ntt: cases also checked by direct polynomial evaluation	1961
+note	transpose: bit planes observed exactly through identity tables	3249

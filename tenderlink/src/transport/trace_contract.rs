@@ -2,7 +2,7 @@
 //! No dispatcher or background pump can add a row during a call.
 
 use super::*;
-use crate::stp::{CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b, MAGIC2_APP_CROSSLINK};
+use crate::stp::{CONNECT_MAGIC1_PQ3, MAGIC2_APP_CROSSLINK};
 use network_trace::testing::TraceProbe;
 use shielded_transport_pigeon::pump::{ConnectFailure, DisconnectReason};
 use std::net::Ipv6Addr;
@@ -10,7 +10,7 @@ use std::net::Ipv6Addr;
 fn fixture() -> (NetworkThreadHandle, Pump, STPAddress, TraceProbe) {
     let key = |id| {
         crate::new_keypair_from_connect_magic1_with_seed(
-            CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+            CONNECT_MAGIC1_PQ3,
             [id; 32],
         )
         .unwrap()
@@ -25,7 +25,7 @@ fn fixture() -> (NetworkThreadHandle, Pump, STPAddress, TraceProbe) {
         },
         ..Default::default()
     };
-    let (mut handle, pump) = NetworkThreadHandle::new_unstarted_on(
+    let (mut handle, mut pump) = NetworkThreadHandle::new_unstarted_on(
         vec![key(1)],
         0,
         None,
@@ -33,6 +33,7 @@ fn fixture() -> (NetworkThreadHandle, Pump, STPAddress, TraceProbe) {
         limits,
         Some(Ipv6Addr::LOCALHOST.into()),
     );
+    pump.run_for(Duration::from_millis(1)); // Consume the startup Listen command.
     handle.seed_trace = Some(probe.observer());
     (handle, pump, seed, probe)
 }
@@ -61,6 +62,47 @@ fn initiate_and_flush_controls_distinguish_queued_blocked_and_accepted() {
     probe.expect(&["HandedOff"], || handle.flush_controls());
     assert!(handle.pending_connects.is_empty());
     probe.expect(&[], || handle.flush_controls());
+}
+
+#[test]
+fn seed_recorder_loss_preserves_handoff_and_session_visibility() {
+    for mode in ["enabled", "disabled", "receiver lost after queueing"] {
+        let (mut handle, mut pump, seed, probe) = fixture();
+        let mut probe = Some(probe);
+        if mode == "disabled" {
+            handle.seed_trace = None;
+            probe = None;
+        }
+        let now = Instant::now();
+        let peer = seed.connection_key();
+        assert!(handle.endpoint.try_disconnect(peer));
+        handle.initiate(seed.clone(), now);
+        assert_eq!(handle.pending_connects.front(), Some(&seed), "{mode}");
+        if let Some(probe) = &probe {
+            assert_eq!(probe.take_events(), ["Queued"], "{mode}");
+        }
+        if mode == "receiver lost after queueing" {
+            // Drop the recorder's receiver while the transport still holds its
+            // observer, just as when the writer exits after an I/O error.
+            drop(probe.take());
+        }
+
+        handle.flush_controls();
+        assert_eq!(handle.pending_connects.front(), Some(&seed), "{mode}");
+        if let Some(probe) = &probe {
+            assert!(probe.take_events().is_empty(), "{mode}");
+        }
+        pump.run_for(Duration::from_millis(1));
+        handle.flush_controls();
+        assert!(handle.pending_connects.is_empty(), "{mode}");
+        assert!(handle.connecting.contains_key(&peer), "{mode}");
+        assert!(!handle.is_connected(peer), "{mode}");
+        handle.handle_event(connected(&seed), &mut SessionMessages::new(), now);
+        assert!(handle.is_connected(peer), "{mode}");
+        if let Some(probe) = &probe {
+            assert_eq!(probe.take_events(), ["HandedOff", "Authenticated"], "{mode}");
+        }
+    }
 }
 
 #[test]
@@ -159,4 +201,46 @@ fn close_now_and_close_unwanted_report_loss_at_the_first_visibility_change() {
         probe.expect(&[], || handle.close_now(peer));
         probe.expect(&[], || handle.flush_controls());
     }
+}
+
+#[test]
+fn recovery_waits_for_disconnect_control_before_handing_off_seed() {
+    let (mut handle, mut pump, mut seed, _) = fixture();
+    seed.ip = "2600:1::1".parse().unwrap();
+    let probe = TraceProbe::new(&seed);
+    handle.seed_trace = Some(probe.observer());
+    handle.limits.max_outbound_connections = 2;
+    handle.configured = [seed.connection_key()].into_iter().collect();
+    handle.recovery.configure(std::num::NonZeroUsize::new(1));
+    let start = Instant::now();
+    for ip in ["2600:2::1", "2600:3::1"] {
+        let mut ordinary = seed.clone();
+        ordinary.ip = ip.parse().unwrap();
+        handle.initiate(ordinary.clone(), start);
+        handle.handle_event(connected(&ordinary), &mut SessionMessages::new(), start);
+        assert!(handle.is_connected(ordinary.connection_key()));
+    }
+    assert_eq!(handle.peers.len(), 2);
+    assert!(handle.pending_connects.is_empty());
+    assert!(handle.endpoint.try_disconnect(seed.connection_key()));
+    let now = start + EVICTION_GRACE;
+    probe.expect(&["Queued"], || handle.initiate(seed.clone(), now));
+    for _ in 0..3 {
+        probe.expect(&[], || {
+            handle.flush_controls();
+            handle.initiate(seed.clone(), now);
+        });
+        assert_eq!(handle.peers.values().filter(|s| s.closing).count(), 1);
+        assert_eq!(handle.stats.seed_live_recalls, 1);
+    }
+    // Drain only disconnects. The pump never processes the public dial.
+    pump.run_for(Duration::from_millis(1));
+    probe.expect(&[], || handle.flush_controls());
+    assert_eq!(handle.peers.len(), 1);
+    assert_eq!(handle.pending_connects.front(), Some(&seed));
+    pump.run_for(Duration::from_millis(1));
+    probe.expect(&["HandedOff"], || handle.flush_controls());
+    assert!(handle.pending_connects.is_empty());
+    assert!(handle.connecting.contains_key(&seed.connection_key()));
+    probe.expect(&[], || handle.flush_controls());
 }

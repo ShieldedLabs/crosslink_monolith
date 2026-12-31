@@ -2,7 +2,7 @@
 
 **Flat proofs only. Recursion excluded.** Investigation on 2026-12-20, using [f2001568](https://github.com/ShieldedLabs/crosslink_monolith/tree/f2001568508aee1a6b435253e26f32f5609264a1/pq-fat-pointer). The M2 review remains open. No suite, proof parameters, error budget or human verdict was approved here.
 
-**Accepted direction.** Plan for a system-wide 160-bit target. Keep BLINCS-128 as the executable reference and require a complete SLINCS-160 specification before committing to migration. The [suite-parameterised Lean application and review guide](SUITES.md) records the scope of the decision and the equivalence proofs. The larger workload is worth prototyping, though even its shared components took more than the preferred two seconds here.
+**Accepted direction.** Plan for a system-wide 160-bit target. Keep BLINCS-128 as the executable reference and require a complete SLINCS-160 specification before committing to migration. The [suite-parameterised Lean application and review guide](SUITES.md) records the scope of the decision and the equivalence proofs.
 
 ## Three different decisions
 
@@ -24,31 +24,8 @@ For **either** suite, use the [current flat obligations](../protocol/issued-only
 | With one Crosslink binding call | 561 | 712 assumed |
 | BLAKE3 calls for 1,024 signers | 574,464 | 729,088 assumed |
 
-The [current binding](../../lean/src/blincs.rs#L57-L67) hashes the complete key with the vote identity as the BLAKE3 key. A 52-byte key also fits in a single block. The 712-call case assumes this convention survives. The proof can omit the raw signatures. No zero-knowledge property is claimed.
-
-## Full proof measurements
-
-**BLINCS-128 only.** Each fresh process proved a complete 1,024-signature vote. Two series each alternated heights 10 and 11 six times per allocator. All 48 outputs matched the [fixture hashes](../../engine/measurements/blake3/full.sha256) and passed a separate invocation of the current Rust verifier. The two sizes were 445,680 and 445,264 bytes respectively. The verifier uses the same Rust codebase. This provides repeatability evidence on two distinct votes, with no independent Lean verifier for the compact proof yet.
-
-| Allocator | Runs | Median proving | Range | Median wall | Median separate verification | Max RSS | ≤2 s proving | ≤5 s proving |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Default | 24 | 1.652 s | 1.555–1.861 s | 1.675 s | 7.27 ms | 4.35 GiB | 24/24 | 24/24 |
-| Bounded retention | 24 | 1.995 s | 1.873–2.283 s | 2.015 s | 8.02 ms | 4.17 GiB | 12/24 | 24/24 |
-
-The default proving medians were 1.595 s in the [first series](flat.csv) and 1.743 s in the [repeat](repeat.csv). None reached 1.5 s. Both series ran the default settings first. Host variation and run order limit attribution to the allocator. Wall time includes the CLI's internal verification and file handling. The separate verification column measures the verifier itself in a second process.
-
-## What the wider workload costs in isolation
-
-[Six pairs](geometry.csv) used the existing [synthetic benchmark](../../engine/examples/whir_geometry.rs) with deterministic compression calls. Each process checks the BLAKE3 reduction equation and verifies the WHIR transcript using externally supplied call coordinates. The script compares both transcripts across runs of the same size. Measurements exclude generating synthetic rows, actual signature parsing, vote and quorum checks, and the complete wiring proof. The synthetic transcript sizes and verification times in the CSV apply only to WHIR.
-
-| Calls | Groups | WHIR mu / lanes | Median commit | Median trace | Median opening | Median combined | Max RSS |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| 574,464 | 9 | 27 / 54 | 0.442 s | 0.864 s | 0.438 s | 1.737 s | 4.15 GiB |
-| 729,088 | 12 | 28 / 36 | 0.649 s | 1.080 s | 0.814 s | 2.548 s | 5.55 GiB |
-
-The call count grew 26.9% and the combined median grew **46.7%**. Each column uses its own median. The [stack calculation](../../engine/src/flat/mod.rs#L55-L63) packs three strips per group of 65,536 calls. Moving from 27 to 36 strips crosses a power-of-two boundary. Opening time rose by about 0.38 s, the largest measured increase among the three stages. The experiment changes both workload and geometry, so it cannot isolate the cost of that boundary.
-
-The initial default allocator probe completed the smaller case in 1.573 s. The larger one aborted on a 1,959,788,544-byte allocation under the 8 GiB virtual address limit. An address-space failure does not establish that the resident set exceeded 8 GiB. The paired results above use the same bounded retention settings for both workloads, alternate which runs first, and include all twelve successful runs. No production setting changed. **2.548 s is a component measurement. Full SLINCS-160 proving time, proof size, verification time and compliance with the 5 s and 8 GiB limits remain unknown.**
+The current [named-roster format](../../engine/src/flat/v5/paths.rs)
+uses the finalizer name in the vote binding.
 
 ## Formal verification work
 
@@ -70,19 +47,8 @@ These overlapping counts guide the review. They cannot predict engineering hours
 
 Before a suite decision, require a pinned encoding, test vectors, explicit classical and quantum claims with evidence, and verified full runs on identical hardware. Apply the same performance gates to the complete system. No benchmark alone can discharge an assurance obligation.
 
-## Reproduction
+## Archived study
 
-The host reported Intel Core i7-13700HX, 16 available logical CPUs, x86-64 Linux and Rust 1.99.1. The engine used native release settings and the default inverse-rate logarithm of 1. The executable SHA-256 was `ce57b6cc301eaffdd530fd66ff6d76922a90bd00cb8ecef3ec9f988b6cb830d1`. Both scripts limit each benchmark process to 8 GiB of virtual address space, a Rust stack setting of 8 MiB and 16 Rayon threads. Bounded retention uses `_RJEM_MALLOC_CONF=retain:false,dirty_decay_ms:0,muzzy_decay_ms:0,narenas:4`.
-
-Use the [fixture instructions](../observations/README.md) for the two signed batches and public files. Start in `pq-fat-pointer` with the pinned engine dependencies prepared and GNU time installed. Set `files` to the fixture directory and `replay` to an existing [full M2 replay](../register/README.md) directory. The geometry script builds two examples in a fresh scratch directory and prints its path. Only the four shape and call-count constants change in the larger example.
-
-```bash
-set -euo pipefail
-(cd engine && cargo build --release --locked --offline)
-cargo build --release --locked --offline --manifest-path statement/Cargo.toml --example witness_check
-python3 -B verification/profiles/flat.py "$files" > "$files/flat-rerun.csv"
-bash verification/profiles/geometry.sh
-(cd verification && python3 -B -m profiles.scope "$replay" | cmp - profiles/scope.csv)
-```
-
-This study reads the existing replay and changes no Lean declarations, proof inputs, audit records or production sources.
+The [study revision](https://github.com/ShieldedLabs/crosslink_monolith/tree/f2001568508aee1a6b435253e26f32f5609264a1/pq-fat-pointer)
+contains the original proving reproduction. Use [scope.py](scope.py) to
+regenerate the dependency table from a completed M2 replay.

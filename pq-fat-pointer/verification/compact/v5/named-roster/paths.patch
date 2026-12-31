@@ -1,0 +1,463 @@
+--- a/PathCount.lean
++++ b/PathCount.lean
+@@ -1,12 +1,11 @@
+ module
+ public import RustPaths
+-public import ReaderDecode
++public import Pilot.Read
+
+ /-! Enumerate the exact seats read by the v5 bitmap scanner. -/
+ @[expose] public section
+ namespace Compact.Portable.PathCount
+ open Aeneas Aeneas.Std Aeneas.Std.Result Aeneas.Std.WP
+-open FlatSpec
+
+ set_option maxHeartbeats 900000
+
+@@ -77,31 +76,4 @@
+     RustPaths.count b n ⦃ x => x.val = (marked b 0 n.val).length ⦄ := by
+   simpa [RustPaths.count] using loop b n 0#usize 0#usize hn (by scalar_tac) (by scalar_tac)
+
+-/-- The exact seat enumeration used by FlatProtocol.linkMap. -/
+-def seats (s : Statement) : List (Fin s.seats.val) :=
+-  (List.finRange s.seats.val).filter fun i => s.selected i.val
+-
+-theorem enumerate (f : RustDecode.Fields) (s : Statement) (h : ReaderDecode.Matches f s)
+-    (hs : s.seats.val ≤ 1024) :
+-    marked f.bitmap 0 s.seats.val = (seats s).map Fin.val := by
+-  have range : (List.finRange s.seats.val).map Fin.val = List.range s.seats.val := by
+-    apply List.ext_getElem
+-    · simp
+-    · intro i hi hj
+-      simp
+-  unfold marked seats
+-  rw [Nat.sub_zero, ← List.range_eq_range', ← range, List.filter_map]
+-  have eq : bit f.bitmap ∘ Fin.val = fun i : Fin s.seats.val => s.selected i.val := by
+-    funext i
+-    have hi : i.val < 1024 := Nat.lt_of_lt_of_le i.isLt hs
+-    simpa [bit, hi] using ReaderDecode.bitmap_selected f s h i.val hi
+-  rw [eq]
+-
+-theorem cardinality (s : Statement) : (seats s).length = s.signers.card := by
+-  have nd : (seats s).Nodup := (List.nodup_finRange _).filter _
+-  have eq : (seats s).toFinset = s.signers := by
+-    ext
+-    simp [seats, Statement.signers]
+-  rw [← eq, List.toFinset_card_of_nodup nd]
+-
+ end Compact.Portable.PathCount
+--- a/PathWords.lean
++++ b/PathWords.lean
+@@ -1,16 +1,26 @@
+ module
+ public import RustPaths
+-public import ReaderDecode
+-public import TapeDigest
++public import NamedFrame
+
+-/-! The signer mapper decodes 48 key bytes and 80 hint bytes. The word
++/-! The signer mapper decodes the key, finalizer name and hints. The word
+ conversion below follows the actual Rust copy and from_le_bytes call. -/
+ @[expose] public section
+ namespace Compact.Portable.PathWords
+ open Aeneas Aeneas.Std Aeneas.Std.Result Aeneas.Std.WP RustPilot
+-open FlatSpec FlatProtocol
++open NamedRoster.Frame
+
+ set_option maxHeartbeats 1200000
++
++def low (width : Nat) (raw : Bytes) : Nat :=
++  (BitVec.fromLEBytes ((raw.take width).map UInt8.toBitVec)).toNat
++
++private theorem le64 (a : Aeneas.Std.Array U8 8#usize) :
++    (core.num.U64.from_le_bytes a).val =
++      (BitVec.fromLEBytes ((bytes a.to_slice).map UInt8.toBitVec)).toNat := by
++  have rebuilt : (bytes a.to_slice).map UInt8.toBitVec = a.val.map U8.bv := by
++    simp [bytes, Function.comp_def, List.map_map]
++  simp only [core.num.U64.from_le_bytes, UScalar.val, BitVec.toNat_cast]
++  exact congrArg (fun xs => (BitVec.fromLEBytes xs).toNat) rebuilt.symm
+
+ theorem word (p : Slice U8) (o : Usize) (h : o.val + 8 ≤ p.val.length) :
+     RustPaths.word p o ⦃ w => w.val = low 8 ((bytes p).drop o.val) ⦄ := by
+@@ -19,9 +29,14 @@
+   step as ⟨front,_,_,_,hf,_⟩
+   step as ⟨s,back,hs,hb⟩
+   step as ⟨r,hcopy⟩
+-  rw [ReaderDecode.le64]
+-  simp [low, bytes, hb, hcopy, hf, hr, List.map_take, List.map_drop,
+-    Nat.min_eq_left (show 8 ≤ p.val.length - o.val by omega)]
++  rw [le64]
++  have size : front.val.length = (8#usize).val := by scalar_tac
++  have exactWord : bytes (back r).to_slice = ((bytes p).drop o.val).take 8 := by
++    rw [hb, hcopy]
++    simp only [bytes, Array.val_to_slice, Array.from_slice_val _ front size, hf, hr,
++      List.map_take, List.map_drop]
++  rw [exactWord]
++  rfl
+
+ def limbs {n : Usize} (a : Aeneas.Std.Array U64 n) : List Nat :=
+   a.val.map fun x => x.val
+@@ -32,6 +47,9 @@
+
+ def digestWords (bs : Bytes) : List Nat :=
+   [low 8 bs, low 8 (bs.drop 8), low 8 (bs.drop 16), low 8 (bs.drop 24)]
++
++def finalizerWords (bs : Bytes) : List Nat :=
++  digestWords (bs.drop 56)
+
+ def messageWords (bs : Bytes) : List (List Nat) :=
+   [[low 8 (bs.drop 32), low 8 (bs.drop 40)],
+@@ -68,6 +86,19 @@
+   intro d hd
+   simp [spec_ok, digestWords, limbs, ha, hb, hc, hd]
+
++theorem finalizer (p : Slice U8) (h : 88 ≤ p.val.length) :
++    RustPaths.finalizer p ⦃ a => limbs a = finalizerWords (bytes p) ⦄ := by
++  unfold RustPaths.finalizer
++  apply spec_bind (word _ _ (by scalar_tac))
++  intro a ha
++  apply spec_bind (word _ _ (by scalar_tac))
++  intro b hb
++  apply spec_bind (word _ _ (by scalar_tac))
++  intro c hc
++  apply spec_bind (word _ _ (by scalar_tac))
++  intro d hd
++  simp [spec_ok, finalizerWords, digestWords, List.drop_drop, limbs, ha, hb, hc, hd]
++
+ theorem messages (p : Slice U8) (h : 80 ≤ p.val.length) :
+     RustPaths.messages p ⦃ a => a.val.map limbs = messageWords (bytes p) ⦄ := by
+   unfold RustPaths.messages
+@@ -85,16 +116,30 @@
+   intro f hf
+   simp [spec_ok, messageWords, limbs, ha, hb, hc, hd, he, hf]
+
++private theorem low_take_drop (xs : Bytes) (off cut : Nat) (h : off + 8 ≤ cut) :
++    low 8 ((xs.take cut).drop off) = low 8 (xs.drop off) := by
++  have eq : (((xs.take cut).drop off).take 8) = (xs.drop off).take 8 := by
++    rw [List.drop_take, List.take_take, Nat.min_eq_left (by omega)]
++  exact congrArg (fun ys => (BitVec.fromLEBytes (ys.map UInt8.toBitVec)).toNat) eq
++
++private theorem low_take (xs : Bytes) (cut : Nat) (h : 8 ≤ cut) :
++    low 8 (xs.take cut) = low 8 xs := by
++  simpa using low_take_drop xs 0 cut h
++
+ theorem key_prefix (xs : Bytes) :
+     keyWords (xs.take 48) = keyWords xs := by
+-  simp [keyWords, low, List.drop_take, List.take_take]
++  simp [keyWords, low_take_drop, low_take]
++
++theorem finalizer_prefix (xs : Bytes) :
++    finalizerWords (xs.take 88) = finalizerWords xs := by
++  simp [finalizerWords, digestWords, List.drop_drop, low_take_drop]
+
+ theorem digest_prefix (xs : Bytes) :
+     digestWords (xs.take 80) = digestWords xs := by
+-  simp [digestWords, low, List.drop_take, List.take_take]
++  simp [digestWords, low_take_drop, low_take]
+
+ theorem messages_prefix (xs : Bytes) :
+     messageWords (xs.take 80) = messageWords xs := by
+-  simp [messageWords, low, List.drop_take, List.take_take]
++  simp [messageWords, low_take_drop]
+
+ end Compact.Portable.PathWords
+--- a/PathReader.lean
++++ b/PathReader.lean
+@@ -8,41 +8,42 @@
+ @[expose] public section
+ namespace Compact.Portable.PathReader
+ open Aeneas Aeneas.Std Aeneas.Std.Result Aeneas.Std.WP RustPilot
+-open FlatSpec FlatProtocol PathWords PathCount
++open NamedRoster.Frame PathWords PathCount
+
+ set_option maxHeartbeats 1200000
+ set_option maxRecDepth 2048
+
+ structure Path where
+   key : List Nat
++  finalizer : Option (List Nat)
+   digest : List Nat
+   messages : List (List Nat)
+
+-def decode (key : Bytes) (hint : Bytes) : Path :=
+-  ⟨keyWords key, digestWords hint, messageWords hint⟩
++def decode (row : Bytes) (hint : Bytes) : Path :=
++  ⟨keyWords row, some (finalizerWords row), digestWords hint, messageWords hint⟩
+
+ def model (rows hints : Bytes) (indices : List Nat) (start : Nat) : List Path :=
+   (indices.zipIdx start).map fun (i,j) =>
+-    decode (rows.drop (56*i)) (hints.drop (80*j))
++    decode (rows.drop (88*i)) (hints.drop (80*j))
+
+ def Appends {S : Type} (sink : RustPaths.Sink S) (view : S → List Path) : Prop :=
+-  ∀ out key digest messages, sink.push_path out key digest messages ⦃ out' =>
+-    view out' = view out ++ [⟨limbs key, limbs digest, messages.val.map limbs⟩] ⦄
++  ∀ out key finalizer digest messages, sink.push_path out key finalizer digest messages ⦃ out' =>
++    view out' = view out ++ [⟨limbs key, some (limbs finalizer), limbs digest, messages.val.map limbs⟩] ⦄
+
+ /-- Native vectors have a finite capacity. Only the states before an
+     actual append need room for one more output. -/
+ def AppendsBelow {S : Type} (sink : RustPaths.Sink S) (view : S → List Path)
+     (bound : Nat) : Prop :=
+-  ∀ out key digest messages, (view out).length < bound →
+-    sink.push_path out key digest messages ⦃ out' =>
+-      view out' = view out ++ [⟨limbs key, limbs digest, messages.val.map limbs⟩] ⦄
++  ∀ out key finalizer digest messages, (view out).length < bound →
++    sink.push_path out key finalizer digest messages ⦃ out' =>
++      view out' = view out ++ [⟨limbs key, some (limbs finalizer), limbs digest, messages.val.map limbs⟩] ⦄
+
+ def adapter : RustPaths.Sink (List Path) where
+-  push_path out key digest messages :=
+-    ok (out ++ [⟨limbs key, limbs digest, messages.val.map limbs⟩])
++  push_path out key finalizer digest messages :=
++    ok (out ++ [⟨limbs key, some (limbs finalizer), limbs digest, messages.val.map limbs⟩])
+
+ theorem appends : Appends adapter id := by
+-  intro out key digest messages
++  intro out key finalizer digest messages
+   simp [adapter, spec_ok]
+
+ /-- Invariant: k is the next hint ordinal and the suffix of the bitmap
+@@ -52,7 +53,7 @@
+     (bound : Nat) (push : AppendsBelow sink view bound) (out : S) (n : Usize) (b : Bitmap)
+     (rows hints : Slice U8) (i k : Usize) (hn : n.val ≤ 1024)
+     (hi : i.val ≤ n.val) (hk : k.val ≤ i.val)
+-    (rsize : rows.val.length = 56 * n.val)
++    (rsize : rows.val.length = 88 * n.val)
+     (room : (view out).length + (marked b i.val n.val).length ≤ bound)
+     (hsize : hints.val.length = 80 * (k.val + (marked b i.val n.val).length)) :
+     RustPaths.read_loop sink out n b rows hints i k ⦃ result =>
+@@ -76,15 +77,17 @@
+       step as ⟨pair,_,_,_,hslot⟩
+       obtain ⟨_, slot⟩ := pair
+       dsimp only at hrow hslot
+-      have rk : 48 ≤ row.val.length := by rw [hrow, List.length_drop]; scalar_tac
++      have rk : 88 ≤ row.val.length := by rw [hrow, List.length_drop]; scalar_tac
+       have sh : 80 ≤ slot.val.length := by rw [hslot, List.length_drop]; scalar_tac
+-      have haspec := key row rk
++      have haspec := key row (by omega : 48 ≤ row.val.length)
+       step as ⟨a,ha⟩
++      have nameSpec := finalizer row rk
++      step as ⟨id, hid⟩
+       have hdspec := digest slot (by omega)
+       step as ⟨d,hd⟩
+       have hmspec := messages slot sh
+       step as ⟨m,hm⟩
+-      have hpspec := push out a d m (by omega)
++      have hpspec := push out a id d m (by omega)
+       step as ⟨out',hp⟩
+       step as ⟨k',hk'⟩
+       step as ⟨i',hi'⟩
+@@ -92,7 +95,7 @@
+         (by scalar_tac) (by scalar_tac) rsize
+         (by simp [hi', hp]; omega) (by simp [hi', hk']; omega))
+       intro result hr
+-      simp [hr, hp, ha, hd, hm, model, decode, hrow, hslot,
++      simp [hr, hp, ha, hid, hd, hm, model, decode, hrow, hslot,
+         hi', hk', hri, hsi, bytes, List.map_drop]
+     · rename_i skipped
+       simp only [skipped, Bool.false_eq_true, ite_false] at room hsize
+@@ -112,13 +115,13 @@
+     (push : Appends sink view) (out : S) (n : Usize) (b : Bitmap)
+     (rows hints : Slice U8) (i k : Usize) (hn : n.val ≤ 1024)
+     (hi : i.val ≤ n.val) (hk : k.val ≤ i.val)
+-    (rsize : rows.val.length = 56 * n.val)
++    (rsize : rows.val.length = 88 * n.val)
+     (hsize : hints.val.length = 80 * (k.val + (marked b i.val n.val).length)) :
+     RustPaths.read_loop sink out n b rows hints i k ⦃ result =>
+       view result = view out ++ model (bytes rows) (bytes hints)
+         (marked b i.val n.val) k.val ⦄ := by
+   exact loop_bounded sink view ((view out).length + (marked b i.val n.val).length)
+-    (fun state a d m _ => push state a d m) out n b rows hints i k hn hi hk rsize
++    (fun state a id d m _ => push state a id d m) out n b rows hints i k hn hi hk rsize
+     (Nat.le_refl _) hsize
+
+ end Compact.Portable.PathReader
+--- a/PathCheck.lean
++++ b/PathCheck.lean
+@@ -6,21 +6,21 @@
+ @[expose] public section
+ namespace Compact.Portable.PathReader
+ open Aeneas Aeneas.Std Aeneas.Std.Result Aeneas.Std.WP RustPilot
+-open FlatSpec FlatProtocol PathCount
++open PathCount
+
+ set_option maxHeartbeats 1200000
+ set_option maxRecDepth 2048
+
+ /-- The first failure, in the same order as the original native loop. -/
+ def reject (n r h c : Nat) : Option RustPaths.Error :=
+-  if n = 0 ∨ 1024 < n ∨ r ≠ 56*n then some .Roster
++  if n = 0 ∨ 1024 < n ∨ r ≠ 88*n then some .Roster
+   else if h%80 ≠ 0 then some .PartialHint
+   else if h < 80*c then some .MissingHint
+   else if 80*c = 0 ∨ h ≠ 80*c then some .HintCount
+   else none
+
+ theorem accepts (n r h c : Nat) :
+-    reject n r h c = none ↔ 1 ≤ n ∧ n ≤ 1024 ∧ r = 56*n ∧ 0 < c ∧ h = 80*c := by
++    reject n r h c = none ↔ 1 ≤ n ∧ n ≤ 1024 ∧ r = 88*n ∧ 0 < c ∧ h = 80*c := by
+   unfold reject
+   split_ifs <;> simp <;> omega
+
+@@ -47,9 +47,9 @@
+   rw [RustPaths.ROW, RustPaths.HINT]
+   step as ⟨amount,ha⟩
+   split
+-  · have wrong : rows.val.length ≠ 56*n.val := by scalar_tac
++  · have wrong : rows.val.length ≠ 88*n.val := by scalar_tac
+     simpa only [spec_ok] using (bad .Roster (by simp [reject, wrong]))
+-  have fit : rows.val.length = 56*n.val := by scalar_tac
++  have fit : rows.val.length = 88*n.val := by scalar_tac
+   step as ⟨rest,hr⟩
+   split
+   · have spare : hints.val.length%80 ≠ 0 := by scalar_tac
+--- a/PathVector.lean
++++ b/PathVector.lean
+@@ -1,12 +1,12 @@
+ module
+-public import PathContext
++public import PathCheck
+
+ /-! Direct Aeneas translation of the production Vec<Path> sink.
+     At most 1,024 appends can be made to the initially empty vector. -/
+ @[expose] public section
+ namespace Compact.Portable.PathVector
+ open Aeneas Aeneas.Std Aeneas.Std.Result Aeneas.Std.WP RustPilot
+-open FlatSpec FlatProtocol PathWords PathCount PathReader
++open PathWords PathCount PathReader
+
+ set_option maxHeartbeats 1200000
+
+@@ -14,7 +14,7 @@
+ abbrev sink := RustPaths.alloc.vec.VecPath.Insts.Rust_pathsSink
+
+ def project (p : RustPaths.Path) : PathReader.Path :=
+-  ⟨limbs p.pk, limbs p.digest, p.messages.val.map limbs⟩
++  ⟨limbs p.pk, p.finalizer.map limbs, limbs p.digest, p.messages.val.map limbs⟩
+
+ def view (v : Paths) : List PathReader.Path := v.val.map project
+
+@@ -24,27 +24,34 @@
+   exact List.map_injective_iff.mpr (fun _ _ h => UScalar.eq_of_val_eq h) h
+
+ /-- None of the six key words, four digest words or three ordered pairs
+-    of message words is lost in the comparison with the list model. -/
++    of message words or the optional finalizer name is lost in the comparison with the list model. -/
+ theorem project_injective : Function.Injective project := by
+-  rintro ⟨pk,digest,messages⟩ ⟨pk',digest',messages'⟩ h
++  rintro ⟨pk,id,digest,messages⟩ ⟨pk',id',digest',messages'⟩ h
+   simp only [project, PathReader.Path.mk.injEq] at h
+-  rw [limbs_injective h.1, limbs_injective h.2.1,
+-    (Array.eq_iff _ _).mpr (List.map_injective_iff.mpr limbs_injective h.2.2)]
++  have identity : id = id' := by
++    cases id <;> cases id'
++    · rfl
++    · simp at h
++    · simp at h
++    · exact congrArg some (limbs_injective (Option.some.inj h.2.1))
++  rw [limbs_injective h.1, identity, limbs_injective h.2.2.1,
++    (Array.eq_iff _ _).mpr (List.map_injective_iff.mpr limbs_injective h.2.2.2)]
+
+ theorem view_injective : Function.Injective view := by
+   intro a b h
+   exact (alloc.vec.Vec.eq_iff _ _).mpr (List.map_injective_iff.mpr project_injective h)
+
+-theorem push (v : Paths) (key : Std.Array U64 6#usize) (digest : Std.Array U64 4#usize)
++theorem push (v : Paths) (key : Std.Array U64 6#usize)
++    (finalizer digest : Std.Array U64 4#usize)
+     (messages : Std.Array (Std.Array U64 2#usize) 3#usize)
+     (room : v.val.length < 1024) :
+-    sink.push_path v key digest messages ⦃ w =>
+-      w.val = v.val ++ [⟨key, digest, messages⟩] ⦄ := by
+-  exact alloc.vec.Vec.push_spec v ⟨key, digest, messages⟩ (by scalar_tac)
++    sink.push_path v key finalizer digest messages ⦃ w =>
++      w.val = v.val ++ [⟨key, some finalizer, digest, messages⟩] ⦄ := by
++  exact alloc.vec.Vec.push_spec v ⟨key, some finalizer, digest, messages⟩ (by scalar_tac)
+
+ theorem appends : AppendsBelow sink view 1024 := by
+-  intro v key digest messages room
+-  apply spec_mono (push v key digest messages (by simpa [view] using room))
++  intro v key finalizer digest messages room
++  apply spec_mono (push v key finalizer digest messages (by simpa [view] using room))
+   intro w hw
+   simp [view, hw, project]
+
+@@ -112,77 +119,4 @@
+     obtain ⟨v,rfl,_,hv⟩ := hr
+     simp [ha, he, hv]
+
+-private theorem found {α : Type} {x : Result α} {P : α → Prop}
+-    (h : spec x P) : ∃ a, x = ok a ∧ P a := by
+-  cases x using Result.cases with
+-  | ret a => exact ⟨a, rfl, (spec_ok _).mp h⟩
+-  | vis => simp at h
+-  | div => simp at h
+-
+-/-- The actual vector returned for a decoded admitted input, before any
+-    projection at the outer call site. The vector view is injective. -/
+-theorem admitted (i : Input) (f : RustDecode.Fields)
+-    (matchFields : ReaderDecode.Matches f i.s) (n : Usize) (hn : n.val = f.seats.val) :
+-    RustPaths.read_vec n f.bitmap i.rows i.hints ⦃ result =>
+-      ∃ v, result = .Ok v ∧ v.val.length = i.s.signers.card ∧
+-        view v = expected i ∧ (view v).map recover = inputs i ⦄ := by
+-  apply spec_mono (agreement ..)
+-  intro r hr
+-  obtain ⟨a,ha,eq⟩ := found hr
+-  have h := PathReader.admitted adapter id PathReader.appends [] i f matchFields n hn
+-  rw [ha, spec_ok] at h
+-  cases r with
+-  | Err e => simp [eq] at h
+-  | Ok v =>
+-    simp [eq] at h
+-    refine ⟨v, rfl, ?_, h, ?_⟩
+-    · simpa [view] using (congrArg List.length h).trans (expected_count i)
+-    · rw [h, recover_expected]
+-
+-/-- Follow the same translated public-statement decoder but select the
+-    actual Vec<Path> reader. Project only at the final return. -/
+-def readContext (st rows hints : Slice U8) : Result (Option (List PathReader.Path)) := do
+-  let parsed ← RustDecode.statement st
+-  match parsed with
+-  | none => ok none
+-  | some f => do
+-    let n ← lift (UScalar.cast .Usize f.seats)
+-    let result ← RustPaths.read_vec n f.bitmap rows hints
+-    match result with
+-    | .Err _ => ok none
+-    | .Ok v => ok (some (view v))
+-
+-/-- Extensional agreement for all inputs including malformed statements. -/
+-theorem same (st rows hints : Slice U8) :
+-    readContext st rows hints = PathReader.readContext st rows hints := by
+-  unfold readContext PathReader.readContext
+-  congr 1
+-  funext parsed
+-  cases parsed with
+-  | none => rfl
+-  | some f =>
+-    dsimp only
+-    congr 1
+-    funext n
+-    obtain ⟨r,hr,p⟩ := found (agreement n f.bitmap rows hints)
+-    obtain ⟨a,ha,eq⟩ := found p
+-    rw [hr, ha]
+-    cases r <;> simp [eq]
+-
+-theorem readContext_eq (i : Input) :
+-    readContext i.st i.rows i.hints ⦃ result => result = some (expected i) ⦄ := by
+-  rw [same]
+-  exact PathReader.readContext_eq i
+-
+-theorem plans (i : Input) :
+-    readContext i.st i.rows i.hints ⦃ result =>
+-      ∃ paths, result = some paths ∧ paths.length = i.s.signers.card ∧
+-        paths.map recover = inputs i ∧
+-        paths.map (plan i.s.vote.identity.val ∘ recover) =
+-          (seats i.s).zipIdx.map fun (j,k) =>
+-            ((Algebra.signature i.s.vote.identity.val (i.r j).key.val
+-              (((bytes i.hints).drop (80*k)).take 80)).run {}).2 ⦄ := by
+-  rw [same]
+-  exact PathReader.plans i
+-
+ end Compact.Portable.PathVector

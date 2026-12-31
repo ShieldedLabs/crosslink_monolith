@@ -28,9 +28,10 @@ def weights(text):
 
 def project(text, *, history=None):
     """Optionally retain the ordered changes and their matched outputs across engines."""
-    if not text.startswith("Choice 1\n") or not text.endswith("\n"):
-        raise ValueError("missing Choice 1 header or truncated record")
-    ids, proofs = {}, {}
+    if not text.startswith(("Choice 1\n", "Choice 2\n")) or not text.endswith("\n"):
+        raise ValueError("missing Choice header or truncated record")
+    records_unrefused = text.startswith("Choice 2\n")
+    ids, proofs, rosters = {}, {}, {}
     result = defaultdict(list)
 
     def value(raw):
@@ -63,6 +64,31 @@ def project(text, *, history=None):
         phase, r, v = descriptor.split(":")
         return dict(phase=phase, round=number(r), value=value(v), votes=votes(rows))
 
+    def observed_roster(powers):
+        parsed = tuple(map(number, powers.split(",")))
+        require(all(parsed) and me <= len(parsed), "invalid weight or signer outside roster")
+        return parsed
+
+    def local_proof(cert, powers, subset, claimed):
+        """Verify the observed local quorum without consulting Rust's key policy."""
+        accepted = votes(subset)
+        raw = cert["votes"]
+        w = observed_roster(powers)
+        require(rosters.setdefault((height, me), w) == w, "proof roster differs from its context")
+        require(cert["phase"] == "V" and cert["value"], "proof lacks a prevote subject")
+        require(raw and len({v["signer"] for v in raw}) == len(raw)
+                and all(1 <= v["signer"] <= len(w) and v["phase"] == "V"
+                        and v["round"] == cert["round"] and v["value"] == cert["value"] for v in raw)
+                and accepted == [v for v in raw if v in accepted],
+                "locally counted votes are not an ordered subset of the verified polka")
+
+        def quorum(ballots):
+            return 3 * sum(w[v["signer"] - 1] for v in ballots) > 2 * sum(w)
+
+        holds = quorum(accepted)
+        require(quorum(raw) and holds == flag(claimed), "misreported raw or local proof quorum")
+        return dict(cert, votes=accepted) if holds else None
+
     def package(raw):
         p, group = raw.split("/", 1)
         return proposal(p), certificate(group)
@@ -78,12 +104,18 @@ def project(text, *, history=None):
                     pc=dict(present=pc != "-", value=0 if pc == "-" else vote(pc)["value"]))
 
     def change(fields):
-        nonlocal expected
+        nonlocal expected, offer
         powers, slot, justified, checking, timers, counted, *rest = fields
         old, new = rest[:7], rest[9:]
         r, next_step = number(rest[7]), rest[8]
         before, after = roles(old), roles(new)
         w = weights(powers)
+        if records_unrefused:
+            known = rosters.get((height, me))
+            raw_weights = observed_roster(powers)
+            require(step == "PreRound" or known is None or known == raw_weights,
+                    "change roster differs from its context")
+            rosters[height, me] = raw_weights
         require(me <= len(w), "signer outside roster")
         require(step != "Decided" and r >= current, "change after decision or regression")
         if history is not None:
@@ -107,7 +139,12 @@ def project(text, *, history=None):
         row = dict(height=height, round=r, weights=w, me=me, step=step, before=before)
         if old[6] != new[6]:
             require(old[6] == "-" and step == "Propose", "replaced proposal intent")
-            result[2].append(dict(row, p=header(new[6])))
+            last = before["valid"]["value"]
+            require(not last or offer and offer[:2] == (context, last),
+                    "proposed over a valid value without asking the host")
+            yes = bool(last) and offer[2]
+            offer = None
+            result[2].append(dict(row, yes=yes, p=header(new[6])))
             expected = ["Proposed", h, rnd, who, next_step, new[6], new[6].split(":")[-1]]
 
         times = [None if t == "-" else number(t) for t in timers.split(",")]
@@ -162,7 +199,9 @@ def project(text, *, history=None):
     # The engine tests run serially. A positive callback belongs only to the
     # immediately following choice for that exact proposal. Witness each new
     # intent at the signing boundary, and each decision at the host handoff.
-    expected = approval = None
+    # An offer is the host's answer about proposing the valid value again.
+    # Each proposal and decision is followed by the order of proposers the engine drew.
+    expected = approval = offer = unordered = None
     for line, raw in enumerate(text.splitlines()[1:], 2):
         try:
             tokens = raw.split()
@@ -171,24 +210,40 @@ def project(text, *, history=None):
             me = 0 if who == "-" else number(who)+1
             context = (height, current, me, step)
             require(step in ("PreRound", "Propose", "Prevote", "Precommit", "Decided"), "bad step")
+            if unordered:
+                require(action == "Order" and context == unordered[0], "missing proposer order")
+                seats, = fields
+                unordered[1]["order"] = [number(seat)+1 for seat in seats.split(",")]
+                unordered = None
+                continue
             if expected:
                 require(tokens == expected, "missing or mismatched signature or decision")
                 expected = None
             else:
-                require(action in ("Change", "Host", "Proof"), "unmatched output")
+                require(action in ("Change", "Host", "Offer", "Proof"), "unmatched output")
             if approval:
                 require(action == "Change" and (context, fields[1]) == approval, "stale host approval")
             if action == "Host":
                 slot, allowed = fields
                 approval = (context, slot) if flag(allowed) else None
+            elif action == "Offer":
+                held, allowed = fields
+                offer = (context, proposal(held)["value"], flag(allowed))
             elif action == "Proof":
-                key, group = fields
+                key, group, *local = fields
                 p, cert = header(key), certificate(group)
-                if cert["round"] == p["prior"] and cert["value"] == p["value"]:
+                require(len(local) == (3 if records_unrefused else 0), "wrong proof observation fields")
+                if records_unrefused:
+                    require(not p["fresh"], "prior-round proof for a fresh proposal")
+                    cert = local_proof(cert, *local)
+                if cert is not None and cert["round"] == p["prior"] and cert["value"] == p["value"]:
                     proofs.setdefault((height, me), {})[key] = cert
             elif action == "Change":
                 change(fields)
-                approval = None
+                require(not (offer and offer[2]), "approved offer not followed by its proposal")
+                approval = offer = None
+            elif action == "Proposed":
+                unordered = (context, result[2][-1])
             elif action == "Signed" and history is not None:
                 history[-1]["signed"] = vote(fields[0])
             elif action == "Decide":
@@ -198,9 +253,10 @@ def project(text, *, history=None):
                     history[-1].update(output=dict(round=p["round"], value=p["value"]),
                                        proof=cert["votes"])
                 result[12].append(dict(height=height, weights=weights(powers), p=p, cert=cert))
+                unordered = (context, result[12][-1])
         except (IndexError, ValueError) as e:
             raise ValueError(f"Choice line {line}: {e}") from e
-    require(not (expected or approval), "capture ends before a choice or output")
+    require(not (expected or approval or unordered or offer and offer[2]), "capture ends before a choice or output")
     require(result, "no vote, proposal or decision")
     return dict(result)
 

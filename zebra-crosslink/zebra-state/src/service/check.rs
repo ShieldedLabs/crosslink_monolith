@@ -1,6 +1,6 @@
 //! Consensus critical contextual checks
 
-use std::{borrow::Borrow, sync::Arc};
+use std::sync::Arc;
 
 use chrono::Duration;
 
@@ -13,11 +13,21 @@ use zebra_chain::{
 
 use crate::{
     service::{
-        block_iter::any_ancestor_blocks, check::difficulty::POW_ADJUSTMENT_BLOCK_SPAN,
-        finalized_state::ZebraDb, non_finalized_state::NonFinalizedState,
+        block_iter::{any_chain_ancestor_iter, Iter},
+        check::difficulty::pow_adjustment_block_span,
+        finalized_state::ZebraDb,
+        non_finalized_state::NonFinalizedState,
     },
     BoxError, SemanticallyVerifiedBlock, ValidateContextError,
 };
+
+use zebra_chain::{
+    amount::{Amount, NonNegative},
+    parameters::subsidy::{self, CoinbaseTransactionError, SubsidyError},
+    value_balance::ValueBalance,
+};
+
+use crate::ContextuallyVerifiedBlock;
 
 // use self as check
 use super::check;
@@ -27,11 +37,12 @@ use super::check;
 use crate::service::non_finalized_state::Chain;
 
 pub(crate) mod anchors;
-pub(crate) mod delegation;
+pub(crate) mod bond;
 pub(crate) mod difficulty;
 pub(crate) mod nullifier;
 pub(crate) mod utxo;
 
+pub use bond::{check_hot_key_staked, check_hot_key_version, check_reward_conversion_authorized, last_reward_conversion, published_hot_key};
 pub use utxo::transparent_coinbase_spend;
 
 #[cfg(test)]
@@ -42,33 +53,32 @@ pub(crate) use difficulty::AdjustedDifficulty;
 /// Check that the semantically verified block is contextually valid for `network`,
 /// based on the `finalized_tip_height` and `relevant_chain`.
 ///
-/// This function performs checks that require a small number of recent blocks,
-/// including previous hash, previous height, and block difficulty.
+/// This function performs checks that require a small number of recent headers,
+/// including previous height and block difficulty.
 ///
-/// The relevant chain is an iterator over the ancestors of `block`, starting
-/// with its parent block.
+/// The relevant chain is an iterator over the ancestor headers of `block`, starting
+/// with its parent. Its initial height comes from the parent hash's state index.
 #[tracing::instrument(skip(semantically_verified, finalized_tip_height, relevant_chain))]
-pub(crate) fn block_is_valid_for_recent_chain<C>(
+pub(crate) fn block_is_valid_for_recent_chain(
     semantically_verified: &SemanticallyVerifiedBlock,
     network: &Network,
     finalized_tip_height: Option<block::Height>,
-    relevant_chain: C,
-) -> Result<(), ValidateContextError>
-where
-    C: IntoIterator,
-    C::Item: Borrow<Block>,
-    C::IntoIter: ExactSizeIterator,
-{
+    relevant_chain: Iter<block::Header>,
+) -> Result<(), ValidateContextError> {
     let finalized_tip_height = finalized_tip_height
         .expect("finalized state must contain at least one block to do contextual validation");
     check::block_is_not_orphaned(finalized_tip_height, semantically_verified.height)?;
 
-    let relevant_chain: Vec<_> = relevant_chain
-        .into_iter()
-        .take(POW_ADJUSTMENT_BLOCK_SPAN)
+    // ZIP 218 makes the averaging window, and so the block span, depend on the block's height.
+    let block_span = pow_adjustment_block_span(network, semantically_verified.height);
+
+    let parent_height = relevant_chain.height;
+    let relevant_data: Vec<_> = relevant_chain
+        .take(block_span)
+        .map(|header| (header.difficulty_threshold, header.time))
         .collect();
 
-    let Some(parent_block) = relevant_chain.first() else {
+    if relevant_data.is_empty() {
         warn!(
             ?semantically_verified,
             ?finalized_tip_height,
@@ -76,12 +86,9 @@ where
         );
 
         return Err(ValidateContextError::NotReadyToBeCommitted);
-    };
+    }
 
-    let parent_block = parent_block.borrow();
-    let parent_height = parent_block
-        .coinbase_height()
-        .expect("valid blocks have a coinbase height");
+    let parent_height = parent_height.expect("a parent header has an indexed height");
     check::height_one_more_than_parent_height(parent_height, semantically_verified.height)?;
 
     // skip this check during tests if we don't have enough blocks in the chain
@@ -90,7 +97,7 @@ where
     //
     // TODO: accept a NotReadyToBeCommitted error in those tests instead
     #[cfg(test)]
-    if relevant_chain.len() < POW_ADJUSTMENT_BLOCK_SPAN {
+    if relevant_data.len() < block_span {
         return Ok(());
     }
 
@@ -102,7 +109,7 @@ where
     // verified blocks, so there will be at least 1 million blocks in the state when it is
     // called. So this error should never happen on Mainnet or the default Testnet.
     //
-    // It's okay to use a relevant chain of fewer than `POW_ADJUSTMENT_BLOCK_SPAN` blocks, because
+    // It's okay to use a relevant chain of fewer than `block_span` blocks, because
     // the MedianTime function uses height 0 if passed a negative height by the ActualTimespan function:
     // > ActualTimespan(height : N) := MedianTime(height) − MedianTime(height − PoWAveragingWindow)
     // > MedianTime(height : N) := median([[ nTime(𝑖) for 𝑖 from max(0, height − PoWMedianBlockSpan) up to height − 1 ]])
@@ -112,16 +119,10 @@ where
     //
     // See the 'Difficulty Adjustment' section (page 132) in the Zcash specification.
     #[cfg(not(test))]
-    if relevant_chain.is_empty() {
+    if relevant_data.is_empty() {
         return Err(ValidateContextError::NotReadyToBeCommitted);
     }
 
-    let relevant_data = relevant_chain.iter().map(|block| {
-        (
-            block.borrow().header.difficulty_threshold,
-            block.borrow().header.time,
-        )
-    });
     let difficulty_adjustment =
         AdjustedDifficulty::new_from_block(&semantically_verified.block, network, relevant_data);
     check::difficulty_threshold_and_time_are_valid(
@@ -132,38 +133,35 @@ where
     Ok(())
 }
 
-/// Backups are replayed before the roster index exists. The cached bitmap
-/// is local to one previously admitted block and never enters live validation.
+/// Backups are replayed before the roster index exists. The leaf is that of one
+/// previously admitted block and never enters live validation.
 pub(super) enum PointerSource<'a> {
     Live(&'a crate::new_network::bft::BftChain),
     Backup(block::fat_pointer_history::Leaf),
+    /// The pointer's own bytes, without the TFC it cites. A history built this way only refuses
+    /// a block early, by a mismatch that `Live` would find too, whichever TFC arrives; it never
+    /// admits one.
+    Unchecked,
 }
 
 /// Advance only the candidate's own prefix. Missing local evidence must be
 /// retried. A known bad order, vote template or signer subset is permanent.
 pub(super) fn pow_history(
-    network: &Network,
     db: &crate::service::finalized_state::ZebraDb,
     parent: Option<&crate::request::ContextuallyVerifiedBlock>,
     parent_hash: block::Hash,
-    height: block::Height,
     pointer: &block::FatPointerToTFC,
     source: PointerSource<'_>,
-) -> Result<Option<Arc<block::fat_pointer_history::History>>, CommitmentError> {
-    use block::fat_pointer_history::{active, History, Layer};
+) -> Result<Arc<block::fat_pointer_history::History>, CommitmentError> {
+    use block::fat_pointer_history::{History, Layer};
     use CommitmentError::{InvalidPointerHistory, UnavailablePointerHistory};
-    if !active(network, height) {
-        return Ok(None);
-    }
-    let mut history = if height.previous().is_ok_and(|prev| active(network, prev)) {
-        match parent {
-            Some(block) if block.hash == parent_hash => block.pointer_history.clone(),
-            Some(_) => None,
-            None => db.pow_history_for_tip(parent_hash),
-        }.ok_or(UnavailablePointerHistory)?
-    } else {
-        Arc::new(History::new(Layer::Pow))
-    };
+    let mut history = match parent {
+        Some(block) if block.hash == parent_hash => block.pointer_history.clone(),
+        Some(_) => None,
+        // Nothing is stored below the first block of a chain.
+        None if db.tip().is_none() => Some(Arc::new(History::new(Layer::Pow))),
+        None => db.pow_history_for_tip(parent_hash),
+    }.ok_or(UnavailablePointerHistory)?;
     let leaf = if *pointer == block::FatPointerToTFC::null() {
         None
     } else {
@@ -184,12 +182,45 @@ pub(super) fn pow_history(
                 }
                 leaf
             }
+            // `BftChain::history_leaf` checks the pointer against its TFC and roster, then
+            // returns this same leaf or nothing.
+            PointerSource::Unchecked => block::fat_pointer_history::Leaf::from_pointer(pointer)
+                .ok_or(InvalidPointerHistory)?,
         })
     };
     if history.last() != leaf.as_ref() {
         Arc::make_mut(&mut history).extend(leaf).map_err(|_| InvalidPointerHistory)?;
     }
-    Ok(Some(history))
+    Ok(history)
+}
+
+/// Only the `hashBlockCommitments` of the Crosslink upgrade can bind a fat pointer, so a block
+/// with any other commitment must carry the null one: genesis, the blocks before the upgrade,
+/// and the Heartwood activation block, whose commitment is the reserved zero value.
+///
+/// Callers check this before they look up the pointer's history with [`pow_history`]. That
+/// lookup defers a pointer to a TFC the node does not hold, waiting for the TFC; a pointer
+/// that can never be bound must be refused instead. Before the upgrade no TFC exists, so it
+/// would wait forever, holding the place of the honest block, whose hash it shares.
+pub(crate) fn fat_pointer_is_null_where_unbindable(
+    block: &Block,
+    network: &Network,
+) -> Result<(), ValidateContextError> {
+    let commitment = block.commitment(network)?;
+    let height = block
+        .coinbase_height()
+        .expect("Block::commitment above refuses a block without a height");
+    let pointer_can_be_bound = network.crosslink_is_active(height)
+        && matches!(
+            commitment,
+            block::Commitment::ChainHistoryBlockTxAuthCommitment(_)
+        );
+    if !pointer_can_be_bound && block.fat_pointer_to_tfc != block::FatPointerToTFC::null() {
+        return Err(ValidateContextError::InvalidBlockCommitment(
+            CommitmentError::FatPointerWithoutCommitment,
+        ));
+    }
+    Ok(())
 }
 
 /// Check that `block` is contextually valid for `network`, using
@@ -199,24 +230,35 @@ pub(crate) fn block_commitment_is_valid_for_chain_history(
     block: Arc<Block>,
     network: &Network,
     history_tree: &HistoryTree,
-    pointer_history: Option<&block::fat_pointer_history::History>,
+    pointer_history: &block::fat_pointer_history::History,
 ) -> Result<(), ValidateContextError> {
-    let commitment = block.commitment(network)?;
+    block_commitment_check(block, network, history_tree, pointer_history, true)
+}
 
-    // Only `hashBlockCommitments` can bind a fat pointer, so a block with any other commitment
-    // must carry none. On Crosslink networks that is genesis and the Heartwood activation block,
-    // where BFT bootstrapped from the chain already forces null but supplied BFT does not.
-    let pointer_cannot_be_bound = !matches!(
-        commitment,
-        block::Commitment::ChainHistoryBlockTxAuthCommitment(_)
-    );
-    if pointer_cannot_be_bound
-        && block.fat_pointer_to_tfc != block::FatPointerToTFC::null()
-    {
-        return Err(ValidateContextError::InvalidBlockCommitment(
-            CommitmentError::FatPointerWithoutCommitment,
-        ));
-    }
+/// [`block_commitment_is_valid_for_chain_history`] without the citation trace, for a pointer
+/// history that is not yet the block's: one built from [`PointerSource::Unchecked`].
+pub(crate) fn block_commitment_matches_unrecorded(
+    block: Arc<Block>,
+    network: &Network,
+    history_tree: &HistoryTree,
+    pointer_history: &block::fat_pointer_history::History,
+) -> Result<(), ValidateContextError> {
+    block_commitment_check(block, network, history_tree, pointer_history, false)
+}
+
+fn block_commitment_check(
+    block: Arc<Block>,
+    network: &Network,
+    history_tree: &HistoryTree,
+    pointer_history: &block::fat_pointer_history::History,
+    record: bool,
+) -> Result<(), ValidateContextError> {
+    fat_pointer_is_null_where_unbindable(&block, network)?;
+    let commitment = block.commitment(network)?;
+    let height = block
+        .coinbase_height()
+        .expect("Block::commitment above refuses a block without a height");
+    let crosslink_is_active = network.crosslink_is_active(height);
 
     match commitment {
         block::Commitment::PreSaplingReserved(_)
@@ -280,37 +322,36 @@ pub(crate) fn block_commitment_is_valid_for_chain_history(
                  since the current block has a ChainHistoryBlockTxAuthCommitment",
                 );
             let auth_data_root = block.auth_data_root();
-            let height = block
-                .coinbase_height()
-                .expect("Block::commitment above refuses a block without a height");
+            let terminator = if crosslink_is_active {
+                block::fat_pointer_history::crosslink(&pointer_history.root())
+            } else {
+                [0; 32]
+            };
 
-            let hash_block_commitments = block::block_commitments_at(
-                network,
-                height,
+            let hash_block_commitments = block::ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
                 &history_tree_root,
                 &auth_data_root,
-                &block.fat_pointer_to_tfc,
-                pointer_history.map(|tree| tree.root()),
-            )?;
+                &terminator,
+            );
 
             if actual_hash_block_commitments == hash_block_commitments {
-                if let Some(tree) = pointer_history {
+                if record {
                     network_trace::citation::history(|| {
                         use crate::new_network::fin::{trace_certificate, trace_history};
                         format!(
                             "PoW {} {} {} {} {} {} {} {}",
                             height.0, block.hash(), block.header.previous_block_hash,
-                            trace_certificate(&block.fat_pointer_to_tfc), trace_history(Some(tree)),
+                            trace_certificate(&block.fat_pointer_to_tfc), trace_history(pointer_history),
                             hex::encode(<[u8; 32]>::from(history_tree_root)),
                             hex::encode(<[u8; 32]>::from(auth_data_root)),
                             hex::encode(block.header.commitment_bytes.0),
                         )
                     });
+                    network_trace::citation::record(|| {
+                        let pointer = crate::new_network::fin::pointer_id(&block.fat_pointer_to_tfc);
+                        format!("Bound {} {} {} {pointer}", height.0, block.hash(), block.header.previous_block_hash)
+                    });
                 }
-                network_trace::citation::record(|| {
-                    let pointer = crate::new_network::fin::pointer_id(&block.fat_pointer_to_tfc);
-                    format!("Bound {} {} {} {pointer}", height.0, block.hash(), block.header.previous_block_hash)
-                });
                 Ok(())
             } else {
                 Err(ValidateContextError::InvalidBlockCommitment(
@@ -342,7 +383,7 @@ fn block_is_not_orphaned(
 
 /// Returns `ValidateContextError::NonSequentialBlock` if the block height isn't
 /// equal to the parent_height+1.
-fn height_one_more_than_parent_height(
+pub(crate) fn height_one_more_than_parent_height(
     parent_height: block::Height,
     candidate_height: block::Height,
 ) -> Result<(), ValidateContextError> {
@@ -403,6 +444,8 @@ pub(crate) fn difficulty_threshold_and_time_are_valid(
     // of that block plus 90*60 seconds.
     //
     // https://zips.z.cash/protocol/protocol.pdf#blockheader
+    //
+    // A configured testnet has the Mainnet height.
     if network.is_max_block_time_enforced(candidate_height) && candidate_time > block_time_max {
         Err(ValidateContextError::TimeTooLate {
             candidate_time,
@@ -428,45 +471,18 @@ pub(crate) fn difficulty_threshold_and_time_are_valid(
 
 /// Rejects a block that carries a transaction already in the chain it extends.
 ///
-/// Zcash makes a repeated transaction invalid through its spends: the second copy reuses a
-/// nullifier or an outpoint. A transaction with no spends escapes that, such as a VCrosslink
-/// transaction carrying only a staking action, whose signature does not pin it to a height. A
-/// retarget from A to B, mined again after its bond is moved back to A, passes every staking
-/// rule. `Chain::push` asserts that no repeat reaches it, so this check has to come first.
-///
-/// The finalized state is checked only from FeaturenetUpgrade2. Before it, a repeat of a
-/// finalized transaction is accepted, so refusing it earlier would split upgraded nodes from the
-/// rest. A repeat within the non-finalized chain is refused at every height: before this check,
-/// it aborted every node, so no chain holds one.
+/// Every transaction uses up something that exists once, so a repeat is also invalid by the rules
+/// of what it uses up: a nullifier, an outpoint, a bond's txid, a finalizer's last conversion or a
+/// hot key's version. `Chain::push` asserts that no repeat reaches it, so this check comes first.
 pub(crate) fn transactions_are_new_to_chain(
     semantically_verified: &SemanticallyVerifiedBlock,
-    network: &Network,
     chain: &Chain,
-    finalized_state: &ZebraDb,
 ) -> Result<(), ValidateContextError> {
     for &transaction_hash in semantically_verified.transaction_hashes.iter() {
         if let Some(prior) = chain.tx_loc_by_hash.get(&transaction_hash) {
             return Err(ValidateContextError::DuplicateTransaction {
                 transaction_hash,
                 prior_height: prior.height,
-                in_finalized_state: false,
-            });
-        }
-    }
-
-    let is_active = NetworkUpgrade::FeaturenetUpgrade2
-        .activation_height(network)
-        .is_some_and(|activation_height| semantically_verified.height >= activation_height);
-    if !is_active {
-        return Ok(());
-    }
-
-    for &transaction_hash in semantically_verified.transaction_hashes.iter() {
-        if let Some(prior) = finalized_state.transaction_location(transaction_hash) {
-            return Err(ValidateContextError::DuplicateTransaction {
-                transaction_hash,
-                prior_height: prior.height,
-                in_finalized_state: true,
             });
         }
     }
@@ -486,12 +502,16 @@ pub(crate) fn legacy_chain<I>(
     max_legacy_chain_blocks: usize,
 ) -> Result<(), BoxError>
 where
-    I: Iterator<Item = Arc<Block>>,
+    I: Iterator<Item = Result<Arc<Block>, crate::BlockReadError>>,
 {
     let mut ancestors = ancestors.peekable();
-    let tip_height = ancestors.peek().and_then(|block| block.coinbase_height());
+    let tip_height = ancestors
+        .peek()
+        .and_then(|block| block.as_ref().ok())
+        .and_then(|block| block.coinbase_height());
 
     for (index, block) in ancestors.enumerate() {
+        let block = block?;
         // Stop checking if the chain reaches Canopy. We won't find any more V5 transactions,
         // so the rest of our checks are useless.
         //
@@ -549,7 +569,7 @@ pub(crate) fn initial_contextual_validity(
     non_finalized_state: &NonFinalizedState,
     semantically_verified: &SemanticallyVerifiedBlock,
 ) -> Result<(), ValidateContextError> {
-    let relevant_chain = any_ancestor_blocks(
+    let relevant_chain = any_chain_ancestor_iter::<block::Header>(
         non_finalized_state,
         finalized_state,
         semantically_verified.block.header.previous_block_hash,
@@ -566,4 +586,53 @@ pub(crate) fn initial_contextual_validity(
     check::nullifier::no_duplicates_in_finalized_chain(semantically_verified, finalized_state)?;
 
     Ok(())
+}
+
+/// Checks the block subsidy, funding streams, and miner fees paid by `contextual`'s coinbase
+/// transaction, from the NSM reissuance height.
+///
+/// The block verifier checks the subsidy, funding streams and miner fees before the deployment
+/// height. From then on the block subsidy depends on the NSM value balance after the parent block,
+/// which is only known during contextual validation, so the checks run here instead.
+///
+/// [zip]: https://zips.z.cash/zip-0237
+pub(crate) fn nsm_subsidy_is_valid(
+    contextual: &ContextuallyVerifiedBlock,
+    network: &Network,
+    parent_chain_value_pools: ValueBalance<NonNegative>,
+    block_miner_fees: Amount<NonNegative>,
+) -> Result<(), ValidateContextError> {
+    let invalid_subsidy =
+        |subsidy_error: CoinbaseTransactionError| ValidateContextError::InvalidSubsidy {
+            subsidy_error,
+            height: contextual.height,
+            block_hash: contextual.hash,
+        };
+
+    let expected_block_subsidy = subsidy::block_subsidy_with_parent_pools(
+        contextual.height,
+        network,
+        parent_chain_value_pools,
+    )
+    .map_err(|error| invalid_subsidy(error.into()))?;
+
+    let deferred_pool_balance_change =
+        subsidy::subsidy_is_valid(&contextual.block, network, expected_block_subsidy)
+            .map_err(invalid_subsidy)?;
+
+    let coinbase_tx = contextual
+        .block
+        .transactions
+        .first()
+        .ok_or_else(|| invalid_subsidy(SubsidyError::NoCoinbase.into()))?;
+
+    subsidy::miner_fees_are_valid(
+        coinbase_tx,
+        contextual.height,
+        block_miner_fees,
+        expected_block_subsidy,
+        deferred_pool_balance_change,
+        network,
+    )
+    .map_err(invalid_subsidy)
 }

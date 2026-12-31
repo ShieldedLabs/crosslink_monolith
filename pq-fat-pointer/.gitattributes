@@ -1,4 +1,2 @@
 # A guest program is part of its prover's identity, down to its bytes.
-/lean/guest/*.py text eol=lf
 /recursion-vm/guest/*.py text eol=lf
-/lean/tests/vectors/** -text

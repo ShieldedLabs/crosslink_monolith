@@ -16,18 +16,11 @@ Checked [source 6ee83424](https://github.com/ShieldedLabs/crosslink_monolith/tre
 
 The [split theorem](Admission.lean) relates both outcomes and all three returned regions for arbitrary representable buffers. The [caller and accountability](../formal/FlatAccountability.lean), [joint vote](../formal/FlatComparison.lean) and [simulation](../formal/FlatSimulation.lean) results are conditional. Their premises still require a concrete security argument.
 
-The [per-case record](register/examples.tsv) lists 389 checked inputs and outcomes. The two full signed votes exercise disclosed data. They provide no compact proof benchmark or security bound. The measured production baseline and performance requirements are recorded in the [brief](REVIEW.md#performance-constraint-for-future-protocol-work).
+The [per-case record](register/examples.tsv) lists 389 checked inputs and outcomes. The two full signed votes exercise disclosed data. They provide no compact proof benchmark or security bound. The [brief](REVIEW.md#performance-constraint-for-future-protocol-work) gives the performance requirements.
 
 ## Additional compatibility checks
 
-A separate x86-64 Linux checkout of [the preserved revision](https://github.com/ShieldedLabs/crosslink_monolith/tree/7cde509bb38f1cc50071a13c9f2fc0ce81f82259/pq-fat-pointer) regenerated both batches, public statements and flat proofs under an 8 GiB address-space limit. Each of the six files matched the local archive byte for byte and the [pinned digests](../engine/measurements/blake3/full.sha256). Five separate Rust verifier processes accepted each regenerated proof.
-
-| Height | Signatures | Proof bytes | Proving | Process wall | Peak RSS | Median verification | Slowest verification |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 10 | 1,024 | 445,680 | 2.0470 s | 2.07 s | 4,551,460 KiB | 8.470 ms | 8.744 ms |
-| 11 | 1,024 | 445,264 | 1.8032 s | 1.83 s | 4,552,856 KiB | 7.020 ms | 68.106 ms |
-
-These are single proving runs with the default release profile while the Lean checks were running. The height-10 run exceeded two seconds. Both stayed below five seconds. The slow verification sample is retained. This exercise is outside the one-command replay and the benchmark series. It gives no performance guarantee. See the [raw observations](observations/flat-2026-12-20.txt) and [reproduction instructions](observations/README.md).
+A separate x86-64 Linux checkout of [the preserved revision](https://github.com/ShieldedLabs/crosslink_monolith/tree/7cde509bb38f1cc50071a13c9f2fc0ce81f82259/pq-fat-pointer) regenerated both batches, public statements and flat proofs under an 8 GiB address-space limit. Each of the six files matched the local archive byte for byte and the [pinned digests](../verification/fixtures/full.sha256). Five separate Rust verifier processes accepted each regenerated proof.
 
 The two votes have different heights and identical roster bytes. In addition to the 13 registered trials, the Lean comparison matched the height-11 batch and returned 81,920 hint bytes and 310,096 bytes of remaining proof. Crossing the caller’s expected height in either direction rejected the submission under both bitmap policies. A shared roster does not make the votes interchangeable.
 

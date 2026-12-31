@@ -1,7 +1,7 @@
 //! Abstractions over the proving system and parameters for ease of use.
 
-use bellman::groth16::Proof;
 use bls12_381::Bls12;
+use groth16::Proof;
 use std::path::Path;
 
 use sapling::{
@@ -12,12 +12,15 @@ use sapling::{
     prover::{OutputProver, SpendProver},
     value::{NoteValue, ValueCommitTrapdoor},
 };
-use zcash_primitives::transaction::components::GROTH_PROOF_SIZE;
 
 use crate::{OutputParameters, SpendParameters, load_parameters, parse_parameters};
 
 #[cfg(feature = "local-prover")]
 use crate::{SAPLING_OUTPUT_NAME, SAPLING_SPEND_NAME, default_params_folder};
+
+// π_A + π_B + π_C
+// Inlined here to avoid a `zcash_primitives` dependency.
+const GROTH_PROOF_SIZE: usize = 48 + 96 + 48;
 
 /// An implementation of [`SpendProver`] and [`OutputProver`] using Sapling Spend and
 /// Output parameters from locally-accessible paths.
@@ -165,7 +168,7 @@ impl SpendProver for LocalTxProver {
         )
     }
 
-    fn create_proof<R: rand_core::RngCore>(
+    fn create_proof<R: rand_core::Rng>(
         &self,
         circuit: sapling::circuit::Spend,
         rng: &mut R,
@@ -195,7 +198,7 @@ impl OutputProver for LocalTxProver {
         OutputParameters::prepare_circuit(esk, payment_address, rcm, value, rcv)
     }
 
-    fn create_proof<R: rand_core::RngCore>(
+    fn create_proof<R: rand_core::Rng>(
         &self,
         circuit: sapling::circuit::Output,
         rng: &mut R,

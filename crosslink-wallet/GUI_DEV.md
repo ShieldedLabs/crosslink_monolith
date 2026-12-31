@@ -109,11 +109,12 @@ gives the same pixels every time.
 | `move <x> <y>` | Move the pointer. |
 | `click "text" [nth]`, `click <x> <y>` | Move to the text (exact match wins) and press. |
 | `hover "text"`, `hover <x> <y>` | Move there and draw a frame. |
-| `down <key>`, `up <key>`, `key <key>` | `a`..`z`, `0`..`9`, `esc`, `enter`, `tab`, `ctrl`, `shift`, `f1`.., `left`.., `mouse`, `mouseright`. |
+| `down <key>`, `up <key>`, `key <key>` | `a`..`z`, `0`..`9`, `esc`, `enter`, `tab`, `ctrl`, `shift`, `f1`.., `left`.., `mouse`, `mouseright`. `key` also takes several joined by `+`, as in `key ctrl+shift+left`. |
 | `type some text` | Text input. |
 | `wheel <dy> [dx]`, `scroll <dx> <dy>`, `zoom <d>` | Mouse wheel clicks; touchpad pixels; pinch. A pinch zooms the block map, not the interface: that is `uizoom`. |
 | `expect "text"`, `expect_not "text"` | Fail unless the text is, or is not, on screen. |
 | `expect_cursor <shape>` | Fail unless the widget under the pointer asks for that shape (`default`, `pointer`, `ewresize`). |
+| `clipboard <text>`, `expect_clipboard <text>` | Put text on the scripted run's clipboard, which the GUI's paste buttons take; fail unless it holds that text, as after a copy. |
 | `find "text"`, `dump [file]` | Print matching texts, or all: `x y height colour text`. |
 | `shot <name> [x y w h]` | Save `<name>.png`, and lint the screen under that name. |
 | `lint [name]` | Print the screen's findings and save `lint_<name>.png` with each one boxed. |
@@ -338,7 +339,7 @@ explore main: pressed 64 things at 1920x1000, 2 deep, of 48 on screen: 26 opened
 
   ```text
   click 269 192   "Edit Stake"
-  click 196 269   "Edit Stake" > "Unknown (ra…"
+  click 196 269   "Edit Stake" > "Unknown (id…"
   click 196 269     to undo it: again
   key esc           to undo it
   ```
@@ -382,7 +383,7 @@ after adding a screen or a widget; if your change is in the list, fold the copie
 
 Say these are unchecked unless a person looked, or you ran a real window and say what you saw:
 
-- The pointer's shape on screen, the window title and icon, the clipboard, sound.
+- The pointer's shape on screen, the window title and icon, the system's clipboard, sound.
 - macOS and Linux. The scripted run is the same code on each, but only Windows has run it.
 - The GUI on a live node. `src/main.rs` (the `crosslink-wallet` program) feeds it real blocks
   from zebrad over STP; after changing a type or function that file uses, also build it with
@@ -415,6 +416,8 @@ The tools find what is broken. These they cannot find; check them by reading you
 | --- | --- | --- |
 | `src/gui/ui.rs` | 5,900 | Every screen and widget. `run_ui` is the whole frame's layout. |
 | `src/gui/mod.rs` | 2,800 | The frame loop, input, the rasteriser and its worker threads. |
+| `src/gui/text_edit.rs` | 500 | The text and selection of every text box: what each key does to them on each platform, undo, and its fuzzer. `gui.sh test fuzz_text_edit` runs it. |
+| `src/gui/native.rs` | 150 | What text boxes ask of Windows that softer_gui does not pass on, and their right-click menu. A script never opens the menu, which would wait for a person. |
 | `src/gui/viz_gui.rs` | 2,450 | The block map, and the messages to and from the node. |
 | `src/gui/script.rs` | 4,700 | The scripted window, lint, design, motion, resize and scale checks, `explore`, PNG, crash reports. |
 | `src/gui/style.rs` | 70 | Named colours, text sizes, control sizes and pane widths. Spaces and times belong here too. |
@@ -431,6 +434,8 @@ The tools find what is broken. These they cannot find; check them by reading you
 | `scripts/explore_minspec.gui` | | The same at `minspec`. |
 | `scripts/inspector.gui` | | The block inspector, opened and resized by its grip, also where a short window holds it up. |
 | `scripts/sync.gui`, `sync_claimed.gui`, `forked.gui`, `stalled_forked.gui` | | The network box while the node syncs toward a proven or a claimed tip, and with a heavier fork seen below finality or past the reorg limit. |
+| `scripts/burned.gui` | | A bond that a slash burned, in the history and "Edit Stake". |
+| `scripts/text_fields.gui` | | Typing, selecting, the clipboard, undo and redo in the Jump dialog's text box, by key and by pointer. |
 | `scripts/bench.gui` | | What `bench` times. |
 
 Layout is by `clay` (`../clay-rs`); the window, input and pixels are by `softer_gui`, a

@@ -1,17 +1,7 @@
 # Reconnecting to one configured seed
 
-When node A observes that it has lost its connection to seed B, A has **90 seconds to start a fresh
-handshake**. Each start gives A another 90 seconds to start the next one. The obligation ends as
-soon as A has a live, authenticated transport connection to B, regardless of who called whom. A
-later disconnect starts a new episode.
-
-The clock resets when A sends the first packet of a fresh handshake to B. Queueing a dial,
-retransmitting a packet from an old handshake, or receiving an unauthenticated packet leaves the
-clock running. A can recognize success before the application exchanges HELLO messages.
-
-This requirement assumes A keeps running, B stays configured with the same identity and address, and
-unrelated work leaves capacity for a dial. An outstanding attempt to B can hang forever. A must
-still make its next attempt on time.
+NET-S001's requirement, assumptions and examples are in the
+[property browser](../../../../formal/README.md#browse-properties).
 
 ## Review the pass condition
 
@@ -30,14 +20,7 @@ nanoseconds. The trace begins at observed loss and includes an explicit final `E
 3. `OnTime` compares the timestamps. When their whole seconds differ by 90, the later
    nanosecond field must be no greater than the earlier one.
 
-Try these cases by hand. Each starts with an observed loss at time zero.
-
-| Events after loss | Result | Why |
-| --- | --- | --- |
-| Fresh packet at 80 s, observation ends at 91 s | Pass | The last gap is 11 s. |
-| Retransmission at 80 s, observation ends at 91 s | Fail | The gap is 91 s. |
-| Authenticated callback at 90 s, observation ends at 200 s | Pass | The clock stops on time. |
-| Authenticated callback at 90.000000001 s, end at 200 s | Fail | The clock ran too long. |
+The property browser includes examples for fresh sends, retransmissions and the exact deadline.
 
 ## Review the correspondence
 
@@ -217,6 +200,7 @@ last view of live STP sessions. Both consumers share one [transport hub][transpo
 2. After backoff and allow-list checks, the transport admits a dial if there is capacity
    and no session or attempt already holds the key. It queues a connect command. A full
    control ring delays handoff. The default 60-second local expiry starts at admission.
+   Joint accounting and seed recovery hold the place for at least 45 seconds from handoff.
 3. STP 7.0.0 consumes commands independently. Duplicate commands for an active attempt can
    have no effect. For a silent seed, STP repeats the saved Noise client hello during a
    roughly 30-second attempt. A failed attempt releases the local reservation when the
@@ -354,6 +338,12 @@ the seed was in the snapshot. The second reports whether that call appended it t
 The recorder checks the full configured address. Peer selection uses the shorter STP
 connection key. A collision could therefore surface as a mismatch.
 
+`traced_seed_matches_its_own_first_wire_hello` captures the second configured seed
+while two loopback sockets observe actual UDP. A BFT request reaches the first seed
+without creating rows in the selected capture. A separate Base request reaches the
+second seed and produces the expected selection, request, queue and handoff rows.
+The isolated request window establishes endpoint attribution in this fixture.
+
 In this synthetic example, the first selection after the loss still uses the previous
 snapshot. The next selection sees the loss and requests a dial.
 
@@ -376,6 +366,19 @@ and between acceptances until authentication. STP can coalesce commands or initi
 recovery. Passing or failing this diagnostic alone cannot settle NET-S001. The node reports
 authentication without inferring who initiated it.
 
+The production-observer loopback test checks seed selection, the returned session, closure
+and redial suppression with capture on, off and after a failed open. A separate writer
+test injects an I/O error after the queue row. The checker rejects that prefix and an
+unterminated `End` row. The transport contract test checks that a lost recorder receiver
+does not alter command acceptance or session visibility under a full control ring.
+
+For the two-node default-policy fixture, run `traces/run_regtest.py` with
+`--verified-blocks --default-policy --seed-probe-mode on`. Pass its
+`seed-probe-blocks.json` to the `off` and `open-failure` runs with
+`--seed-probe-blocks` to replay the exact source workload. The receiver's RPC must
+return the same block bytes before and after restart. Run the checker on each
+enabled boot's trace.
+
 ## Capture and replay a loopback packet trace
 
 Use Python 3 and `tlc` on your path. On Nix, the `tlaplus` package supplies TLC.
@@ -384,12 +387,20 @@ The `grep` command should show two fresh handshakes.
 
 ```sh
 export SEED_TRACE="$PWD/target/seed-reconnect.trace"
-cargo test --locked -p peer-networking --test seed_reconnect -- --ignored
+cargo test --locked -p peer-networking --test seed_reconnect -- \
+  --ignored --exact silent_seed_receives_fresh_handshakes_within_deadline
 grep SendFresh "$SEED_TRACE"
 python3 peer-networking/formal/seed_networking/traces/check_trace.py "$SEED_TRACE"
 ```
 
-The test establishes a real session, replaces the seed with a silent UDP receiver and requests
+The separate two-seed test sets pending and outbound limits to one. A silent
+loopback socket must receive the initial handshake. After the place reopens,
+the second seed must establish a real session and deliver a decodable base
+HELLO to the client. This checks application delivery on loopback only.
+It makes no claim about public group limits, BFT evidence or deadlines in
+other schedules.
+
+The single-seed packet test establishes a real session, replaces the seed with a silent UDP receiver and requests
 a local drop. It records each dial request and distinguishes the first two client hellos by
 their bytes. STP 7 retransmits a saved hello verbatim. If the test times out waiting for a
 fresh hello, it writes an `End` row before failing so TLC can check the period of silence.
@@ -429,11 +440,500 @@ measures receipt as a proxy for sending, including local scheduling delay. It dr
 peer manager and shared transport with a test loop. This leaves the full Zebra scheduler,
 Tenderlink's concurrent use of the transport and eventual recovery outside this trace check.
 
+### Real-node ledger and controller check
+
+Run the existing runner with `--verified-blocks --binary /absolute/path/zebrad
+--output /tmp/NEW`. It pins the executable and runs two real nodes in a fresh,
+verified rootless network namespace. Addresses 45.1.1.1 and 45.2.1.1 are aliases
+inside that namespace. `state.network_bind_ip` selects the existing Linux STP bind
+API; omitting it preserves the wildcard listener. Explicit binding is rejected on
+unsupported platforms. No STP protocol or crate changes are needed.
+
+The source mines three blocks before receiver startup. The receiver must match
+its height, best hash and serialized block through real ledger RPCs, without
+submission or shared database state. Then the receiver stops, two further blocks
+are mined and its restart must catch up. Each boot also needs a fresh local
+controller contribution for the exact source identity and address group. The
+snapshot's wall age and stored request age share one observation budget. A new
+report directory is required after restart. Missing, stale, duplicate or zero
+credit cannot pass. Run `python3 -B -m unittest test_regtest -v` from `traces/`
+for these capture controls.
+
+Both phases passed at heights 3 and 5. This observes ledger delivery alongside
+current-session useful credit; it does not identify which committed hash supplied
+that credit. The public-classified aliases are isolated local fixtures, not WAN
+or independent providers. Two nodes do not establish all class floors, diverse
+isolation recovery or default rollout readiness.
+
+Separately, the existing real-STP runtime tests pass delayed host callbacks, each
+of four missing-validator positions and a 20-height certificate-backed mock chain
+in each payload mode. A debug-build functional `benchmarks/perf.py` case completed
+ten measured heights with 25±5ms delay and 1% loss in a private netns. Mock host
+acceptance is distinct from ledger validation. No production performance or
+universal delivery bound follows from these observations.
+
 [probe]: ../../../network-trace/src/testing.rs
 [contracts]: ../../../../tenderlink/src/transport/trace_contract.rs
 [recorder]: ../../../network-trace/src/lib.rs
 [sync]: ../../../zebra-state/src/new_network.rs
 [manager]: ../../src/discovery.rs
-[runtime]: ../../../../tenderlink/src/d28/runtime.rs
+[runtime]: ../../../../tenderlink/src/engine/runtime.rs
 [transport]: ../../../../tenderlink/src/transport.rs
 [wire]: ../../tests/seed_reconnect.rs
+
+## Discovery functional policy checks
+
+Run `python3 -B discovery/check_policy.py` from `seed_networking`. This is a
+small exhaustive Python reference check, separate from the existing seed
+deadline TLA+ models. It makes no network connections and modifies no node.
+It is neither a refinement proof nor a measurement of production recovery.
+
+### Inventory of `src/discovery.rs`
+
+| Surface | Actual behavior in this module | Desired policy checked separately |
+| --- | --- | --- |
+| Selection | Samples one representative per recent bucket, filters live identities, prefers an unheld address group, then selects up to two; the second contested request alternates between recent and alleged candidates | Sampled candidates respect live exclusion, cap, and first unheld group preference |
+| Diversity | Recent buckets use prefix and selector; alleged buckets use sender prefix and selector; recent table gets first choice | Group and source controls are separate model parameters; different groups alone imply no ownership guarantee |
+| Ongoing discovery | `select_peers`, `gossip`, and seed reconnect are callable operations; this module supplies no scheduler guarantee | A service round continues querying even with existing records |
+| Records | `new` creates empty recent, alleged and pending maps; recent entries expire after ten minutes; seeds are separately configured | Records and provenance survive restart, transient failures reset |
+| Provenance | Alleged entries retain a relay connection key in a sender bucket; recent entries retain reception time and a failure field | Model stores identity/source pairs, without treating them as live connection evidence |
+| Reputation | `failure_count` is marked TODO; `mark_recent` sets it to zero | Failed service rounds increment a transient observation counter; no scoring or trust inference is claimed |
+| Isolation/recovery | This module contains no isolation detector or bounded independent-source recovery mechanism | A bounded quiet interval triggers a diagnostic; bounded independent public service restores independent evidence |
+
+### Production selection and origin
+
+Run `cargo test --locked -p peer-networking --lib selection_checks` from Zebra.
+[The relation](discovery/selection.rs) accepts a dial sequence only if some
+one-per-bucket sample explains the whole sequence, including the next
+turn, live-key filtering and group preference in each table. Rust draws
+one sample for each of 2,048 four-key snapshots in both turn states
+(4,096 comparisons).
+The tests include overlapping prefixes, bucket collisions and a live peer
+outside the tables. They check that earlier requests survive, and that only
+a recent offer can earn a one-use marker before 30 seconds only with supplied
+accepted-admission evidence.
+The existing expiry test checks its removal at 30 seconds. Controls reject
+truncated, duplicate, live, foreign, reordered and over-capacity outputs.
+Bucket assignment and randomness quality are outside this comparison.
+
+The retained-record relation `durable_permits` independently checks source
+scarcity within each age tier after live and local-unavailable exclusions,
+then preferred-age and new-group ordering. Its Rust comparison covers 2,592
+selections before and after real checkpoint save/load, including 1,458 nonempty
+outputs. Empty/incomplete and wrong-priority controls must fail. Its scope is
+one retained endpoint per identity; mixed gossip, alternate endpoints and
+arbitrary churn retain separate regressions and no general fairness claim.
+
+Five preservation tests lock down secret-dependent prefix bucketing under
+key/port churn, 128-entry oldest eviction and refresh, exact ten-minute expiry,
+a 16,384-prefix flood within 2,048 buckets, sender-prefix flood limits and
+encoded gossip remaining hearsay. The historical sender threshold still
+retains 63 entries; this work changes no budget or prefix policy.
+
+A real-STP cross-layer test passes authentication and accepted-command evidence
+through discovery into the actual relay gate. Controlled heights expose the
+request-only false-priority case. These are transport/attribution observations
+with supplied reports, not ledger validation or consensus-delivery evidence.
+
+The isolated public-record test receives an address list over real STP from an
+authenticated advertiser and checks the exact candidate dial. The candidate
+sends the same address list from its own session. Its checkpoint record retains
+the first advertiser as the original source and appears only after candidate
+authentication. The reopened checkpoint supplies the same exact endpoint, and
+a new session delivers a decoded HELLO. The offer earns credit once on the
+outbound run. The inbound run, a different port and the historical session hash
+cannot spend the offer. The test joins the transport's received sender and
+session to the production discovery decoder and checkpoint code.
+
+From `zebra-crosslink/`, run the ignored test on public-classified loopback
+aliases inside a fresh Linux network namespace:
+
+```sh
+P110_PARENT_NETNS=$(readlink /proc/self/ns/net) unshare --user --map-root-user --net -- sh -c '
+  ip link set lo up &&
+  ip address add 45.1.1.1/32 dev lo &&
+  ip address add 45.2.1.1/32 dev lo &&
+  cargo test --locked --offline -p peer-networking --lib -- --ignored --exact \
+    discovery::tests::reopened_public_record_credits_only_its_fresh_outbound_session
+'
+```
+
+Another 64 snapshots compare expiry and reconstruction. Recent entries
+survive exactly ten minutes, then expire. Alleged entries lack that timer.
+Reconstruction retains supplied seeds only. On 24 seed order/live-set
+combinations two successive calls append the same disconnected subsequence,
+including any duplicates supplied to the manager. The [shared transport](../../../../formal/consensus/admission/README.md#configured-requests-and-grants)
+rotates configured requests later, at local reservation time.
+
+[Zebra's loop](../../../zebra-state/src/new_network.rs) requests seed
+reconnects every pass, checks selection every 6 seconds and gossip every
+2.5 seconds, resetting each deadline from the current clock after work.
+Loop delay adds to those intervals. Selected origin for the reported-tip median
+requires the full recent endpoint and current accepted-outbound provenance.
+An alleged dial does not earn that marker. Neither the marker nor a fresh
+prefix proves ownership.
+
+The Python selection check abstracts one table after bucket sampling. It does not claim
+every stored new group is sampled, a global first preference across recent and
+alleged tables, group uniqueness of both dials, or independent-source selection
+in Rust. No changes to these implementation behaviors are proposed here.
+
+### Assumptions and composition
+
+Only public internet candidates are usable in the desired model. The `public`
+flag is an explicit environment input, not a tested IP classification routine.
+Controlled source IDs and controlled group IDs are independently parameterized.
+The model uses these labels for functional eligibility; it discovers no real
+operator ownership or adversarial resource bounds.
+
+A successful recovery case requires either a configured honest seed that
+provides an independent public endpoint or eventual independent public source
+service. An honest seed's existence alone does not imply that its endpoint is
+available, delivered, selected, authenticated or independent of current groups.
+One service round abstracts all those bounded local and transport steps. After
+the environment stabilizes, the checked bound is three service rounds when an
+independent endpoint is actually served within those rounds. There may be an
+arbitrary unavailable prefix; the enumerated prefixes are zero to two rounds.
+The quiet diagnostic appears after two unsuccessful independent-evidence rounds.
+Thus diagnosis followed by such a service window composes to at most five rounds,
+conditional on the service assumption. These are reference parameters, not
+seconds, Rust deadlines, or unconditional public internet guarantees.
+
+Restart retains desired durable observations, clears live evidence and resets
+the quiet timer. The bound starts again after restart; unrestricted recurring
+restarts invalidate a wall-clock recovery bound. Permanently unavailable sources
+permit a quiet diagnostic but no recovery conclusion. A quiet diagnostic is not
+proof of malicious isolation: normal outages have the same observable outcome.
+
+Negative controls disable the detector, stop querying once records exist,
+discard durable records on restart, and withhold source availability. The suite
+asserts that the corresponding desired conclusions are absent. Private candidates
+also fail the independent public evidence condition. None is a vulnerability
+reproduction or a trace against an implementation.
+
+The separate composition check follows [Recovery.lean](../../../../formal/consensus/admission/Recovery.lean)
+from offer through request, local admission, transport acceptance,
+authentication, queue admission, selection, completion and verification.
+It binds peer and attempt throughout, session from authentication and
+record from queue entry. It rejects truncation, omission, duplicate endings,
+mixed identities, reversing time and missed stage bounds. The 2,304 synthetic
+cases vary eight stage gaps and the failed prefix length. With
+one failed prefix and a successful retry, each stage taking at most its
+given gap including retry waits, twice the sum of gaps suffices. This
+arithmetic assumes bounded success and says nothing about STP internals.
+
+The single-identity reputation check varies five observations and lifetimes
+of one through three turns. Transient availability costs decay or reset.
+Only independent evidence starts a durable penalty, which expires according
+to elapsed turns even through restart. Attribution, durable storage, bounded
+record replacement, scoring and operational recovery budgets remain open.
+
+[The record model](discovery/policy_model.py) bounds observations by
+(identity, source), including provenance in the storage budget. Its
+100,842 five-event histories vary capacity, expiry, refresh, restart and
+ineligible observations. Restart preserves absolute expiry. Controls disable
+expiry, capacity, source retention or clock retention. Admission is an input.
+Full stores decline new observations in this experiment. Replacement and
+the policy for selecting sources remain open. These durable records are a
+policy experiment separate from Zebra's in-memory ten-minute table.
+
+### Diagnostic cooldown
+
+The separate `Monitor` experiment observes fresh independently verified
+responses each interval. After a quiet threshold it requests extra discovery
+at most once per spacing interval while quiet. Ordinary discovery continues.
+It leaves elevated mode after consecutive confirmations even if the chain
+tip has not moved. A quiet signal changes neither voting nor peer penalties.
+The checker compares 3,072 eight-interval histories against suffix conditions,
+including continuous outages and a control that bypasses cooldown. No Rust
+detector, numeric policy or authentication guarantee follows from this model.
+
+For the general [conditional composition proof](../../../../formal/consensus/admission/Recovery.lean),
+an available source alone supplies no admission, accepted dial or verified
+message. The monitor consumes evidence after verification. It cannot
+establish its own input premise.
+
+### Repeated gossip correspondence
+
+`selection_checks::ongoing_gossip_supply_requires_fresh_recent_input` passes
+real `PeerManager::gossip` packets through `receive_discovery` over four
+rounds. A second recent address reaches a receiver that already has records.
+The receiver keeps the relay key, samples one alleged candidate from its
+sender bucket and grants no selected-origin marker. Expiring the source's
+recent records is a negative control: its next packet is empty, while the
+receiver's alleged records remain. Reconstructing both managers is a second
+control: no advertised records or dials survive. These observations check
+callable supply and in-memory provenance, without establishing scheduling,
+authentication, independent ownership or isolation detection.
+
+### Relay tip reports and independent evidence
+
+Zebra's sync loop calls selection and gossip when due, scheduling the next
+call 6 seconds and 2.5 seconds later respectively. These are minimum
+intervals between calls. A stalled loop provides no upper bound. Selection
+retains the full endpoint, identity and offer time. A current packet earns
+selected origin only when STP accepted a connect command for that endpoint,
+its original local admission followed the offer, and the first authenticated
+epoch still matches. Unsent queues, inbound-only associations, old accepted
+attempts and routing aliases cannot supply that evidence. The claim expires
+after 30 seconds and is consumed once; it is never restored from disk.
+Same-endpoint reoffers preserve the first choice time within that window.
+Handshake replacement clears origin and pending selection before packets.
+
+The transport records command acceptance separately from connection grace.
+A queued-but-unsent request can make the legacy direction flag look outbound;
+that flag and the later Connected timestamp are therefore insufficient. The
+same bounded provenance feeds both the relay-origin check and the recovery
+controller. It proves neither socket transmission, wire initiation, a specific
+consumer's causality, useful delivery nor independent ownership. Automatic
+reconnects without fresh accepted provenance receive no new selection credit.
+The [relay gate](../../../zebra-state/src/new_network/relay_tip.rs) receives
+only origin and reported height; its lower-median rule is unchanged.
+
+The session comparison in `selection.rs` covers 6,561 pairs of four-key
+snapshots with absence and two handshake labels. The previous key-only
+rule differs on 5,832 individual key observations. Unobserved transitions
+and asynchronous work outside these peer maps remain separate obligations.
+
+The gate uses the lower median of nonzero reported heights from selected
+peers, falling back to all nonzero reports if no selected peer reports.
+Without reports the median is zero. Relay can therefore be enabled with no
+peers when BFT catch-up is inactive. A single selected report can also
+outweigh many unsolicited reports. Neither outcome measures independent
+connectivity, verified chain freshness or suitability to vote.
+
+From this directory, run
+`rustc --edition=2021 --test discovery/relay_tip.rs -o /tmp/relay-tip && /tmp/relay-tip`.
+The rank predicate compares 32,768 inputs with the production function.
+Ignoring selection and using the upper median each change outcomes.
+Inputs supply origin and height directly. The test excludes packet parsing,
+the peer map lifecycle and transaction delivery.
+
+The same test binary checks `block_observation.rs` on 2,160 combinations
+of sessions, outcome and age. Zebra's aggregate `recent_block_sessions`
+counts currently observed sessions whose block committed after verification
+and whose first local request was less than 20 seconds ago. Request,
+completion and commit must have the same observed handshake. Retries
+cannot refresh the clock. Synthetic requests, preexisting partial data,
+trusted submissions and duplicate commits earn no credit. The comparison
+tests the predicate, excluding the real verifier and commit path.
+
+An old response could match a new slot for the same block. No wire request
+identifier proves causality. This rolling diagnostic cannot supply the three
+independent witnesses in a recovery window. A healthy node at the tip may
+need no new blocks.
+
+### Repeated selection and reputation
+
+`contested_passes_give_three_recent_requests_and_one_gossip_request`
+checks 32 consecutive passes. With two distinct eligible recent buckets
+and a gossip candidate, the first pass requests both recent addresses.
+The second requests one recent and one gossip address. A pass without
+competition preserves the turn. Restart begins with recent priority.
+With zero or one recent bucket the advertised peer gets a request every
+pass. Only recent requests earn a selection marker. Entries timestamped at zero
+remain recent at 600 seconds and expire one nanosecond later. This checks
+request selection only. In particular a recent request need not produce a
+new connection or even a new reservation.
+
+The proposed `explore` rule in [policy_model.py](discovery/policy_model.py)
+rotates the first request among available sources. Spare requests prefer
+unrepresented groups and then lower transient costs. In 384 histories a
+continuously represented source gets a first request within three selections
+despite two intermittent alternatives and high prior cost. Resetting the
+cursor can exclude it indefinitely. Independent control, opportunities
+inside a source bucket and admission after selection are separate premises.
+The policy is not enabled in Zebra.
+
+Run `python3 -B discovery/check_reputation.py` here. It compiles the
+[transaction relay](../../../zebra-state/src/new_network/tx_relay_state.rs)
+counter methods and compares 705,894 observations against elapsed-time
+histories. Misses affect request order and halve every 300 seconds.
+Strikes pause transaction requests for 1 to 64 seconds, doubling on
+repetition. The next strike after 600 quiet seconds starts again at one
+second. Relay code distinguishes oversize deliveries and state-independent
+invalid verdicts from unanswered requests. The projection supplies counter
+events directly and reconstructs the counters to simulate losing peer
+state. It does not check attribution, bridge verdicts or persistence.
+
+Discovery's recent failure field remains separate. The proposed durable
+record model retains an address label, group, source, last authenticated
+success and expiry. Moving an identity changes only the authenticated
+source observation. Restart and unverified updates cannot refresh it.
+Neither transaction relay penalties nor the volatile discovery tables
+implement that durable policy.
+
+### Sharing the two extra requests
+
+Run `cargo test --locked --offline -p peer-networking --features seed-simulation --test seed_scenarios discovery_requests`
+from Zebra. Over ten six-second passes with one configured seed and two
+recent buckets, the selector requests the gossip address five times.
+With four pending and outbound places, the simulated endpoint accepts four
+distinct commands, including that address. Before alternation, it accepted
+only three. With one recent bucket, the gossip peer is offered ten
+times but obtains no grant when only two places exist. A fourth place
+allows its handoff. No terminal events occur and the pump never sends.
+
+The policy checker compares 19,683 four-pass histories after sampling and
+live-key exclusion. With two eligible recent representatives and at least
+one alleged representative, recent priority gives both requests to recents,
+alternation shares one on every second contested pass, and an even split
+shares one on every contested pass. Zebra implements alternation.
+Other passes use available candidates
+without consuming an owed turn. These are table-level choices. None
+guarantees sampling a particular address, admission or authentic delivery.
+
+[Rotation.lean](../../../../formal/consensus/admission/Rotation.lean) proves
+`tableBalance` over arbitrary pass histories. Two contested passes give
+one gossip request even with intervening noncontests. Resetting the cursor
+between contests can invalidate the bound. This assumes the same manager,
+a two-request budget and the post-sampling eligibility used by the model.
+
+The separate simulation `recovery_claim_is_shared_across_both_consumers`
+checks eight combinations of consumer order, queue pressure and opt-in
+recovery. Both consumers see the same protected place after expiry. A
+queued ordinary request can be withdrawn. A handed-off command remains
+untouched. Trace counts must match the simulated endpoint. These checks
+do not run the STP pump.
+
+## Four protected places and a 90-second deadline
+
+The joint_32 simulation in `tests/seed_scenarios.rs` holds eight ordinary and
+16 finalizer addresses plus one trial place out of 32. Pending limits are
+32 or 256. Both consumers run every g seconds. Silent dials release locally
+after T = 60 seconds or get an injected terminal event at 30 seconds.
+The latter models churn, with no guarantee STP supplies such an event.
+
+With K available places, n persistent seeds and synchronized service,
+a wave takes W = g × ceil(T / g). The largest recurring handoff gap in
+these runs is ceil(n / K) × W. The first round needs one fewer wave plus
+the initial wait for already-started loans. Unsent loans return immediately.
+Of 160 schedules, 84 meet both handoff limits and 76 miss at least one.
+These counts describe the matrix, not a probability.
+
+At g = 1, 3 or 30 and T = 60, four places under pressure serve four
+seeds per minute. Five can wait 120 seconds between turns. Even with
+three spare flexible places, eight can wait 120 seconds. At g = 46 one
+wave takes 92 seconds. A blocked endpoint can independently delay service.
+A packet bound also needs finite dispatch and observation margins.
+
+In a separate loopback run with seven outbound places (one ordinary, one
+advertised finalizer, four seeds and one trial), five silent UDP listeners
+each saw two distinct hellos. The fifth first arrived at 30.013 seconds.
+The largest repeat gap was about 60.01 seconds, excluding 96 duplicate
+packets. This sample neither bounds STP release time nor measures delivery
+on the public internet. In a second run at 32 outbound and 256 pending,
+11 ordinary and 16 finalizer-eligible addresses stayed connected while
+five silent sockets shared four places. All five received two fresh hellos
+within 61 seconds. Loopback bypasses public group limits. Advertised
+finalizer status is a test input. The 90-second property remains open.
+
+The default node policy checks the conditional target for public configured
+seeds unless `seed_deadline_best_effort = true`. Private and localhost seeds
+remain accepted with a warning that they lie outside public-internet guarantees.
+Mixed configurations count **all** configured seeds in capacity and conservative
+timing checks; private competitors do not supply free public capacity. Explicit
+best effort retains shared rotation and never bypasses structural minima.
+With five public seeds at 32 outbound, raise `seed_reservation_cap` to five.
+Eight protected seeds require at least 40 outbound and pending places with
+current shares and shared rotation, because 36 leaves no genuine shared place.
+Physical overlap is counted once; proved finalizer service is credited separately.
+
+Startup includes the nominal 60-second started-dial allowance and possible
+20-second late-connection grace, configured loan retention and recall pacing.
+Shared defaults are 30-second leases, a declared three-second service window,
+20-second minimum establishment, one-second recall pacing and one release at
+a time. Four seeds therefore have an 84-second conservative local allowance,
+leaving at most six seconds for **aggregate** observation, native release,
+service and fresh dispatch across all conditional release batches. Neither
+configuration acceptance nor local expiry establishes this external bound.
+`seed_service_and_dispatch_ms` can state a positive assumed budget; omission
+reports the maximum compatible assumption. No public target is claimed for
+private-only configurations. Continued eligibility and actual service remain
+necessary. The Lean arithmetic and abstract rotation model retain their own
+stated premises; they are not a Rust wall-clock refinement proof.
+
+## Default public peer protections
+
+Run the independent monitor comparison from this directory with
+
+```sh
+rustc --edition=2021 --test discovery/isolation_check.rs -o /tmp/isolation-check
+/tmp/isolation-check
+```
+
+The comparison checks 32,768 observation histories and 4,096 response
+histories. Three consecutive 20-second windows must each contain a
+qualifying triple across three public groups and at least two sources.
+Requests must originate in the same window. Identity, session binding,
+independent selection and verified utility are caller obligations.
+At most 64 identities contribute per window. Overflow can delay recovery.
+Discovery targets are 6 seconds healthy, 3 in repair or degraded mode and
+2 at maximum. Chain progress is separate. No vote or proposal gate follows.
+
+The independent history projection in `discovery/durable.rs` compares
+46,656 six-event histories against `records.rs` for one identity. It checks
+expiry, first and recent provenance, recovery eligibility and escalating
+penalties through restart. Timeouts have no punitive effect. Authentication
+and attributable fault verification are inputs. This projection excludes
+decay, multi-identity eviction and the file codec.
+
+The library tests exercise `records.rs` with `record_file.rs` on a trusted
+local filesystem. The bounded file stores authenticated successes and
+attributable penalties. Restore requires current seed configuration and
+a fresh group classification. A record cannot authenticate a new session.
+`replacement.rs` rechecks protection and group counts before promotion,
+with a 30-second trial and 60 seconds from promotion to the next trial.
+
+Omitting `state.network_public_peer_policy` enables the protections. `true` or
+an empty table also selects defaults; a table overrides settings. Explicit
+`false` selects legacy rollback and survives a TOML save/reload. The default split at
+32 outbound is 8 ordinary, 16 finalizers, up to 4 distinct seeds and the
+remaining places flexible, including one trial. Pending capacity defaults
+to 256. Each consumer splits its existing inbox count and byte limits
+equally for protected passes, then shares slack. Ring visibility, consumer
+polling and completion require separate service. Private addresses and
+group exemptions are outside these recovery checks.
+
+Zebra's `new_network/public_peers.rs` observes authenticated STP keys and
+handshakes. A discovery offer needs the exact full endpoint and a current
+accepted dial whose original local admission follows the offer, within 30
+seconds. An outbound flag or connection timestamp alone cannot supply it. A known original source distinct from the peer
+is required for recovery credit. Matching cannot establish dial causality
+or independent ownership. Only fresh first requests committed through the
+untrusted block verification path on that session count. An idle synced
+node may have no such work, even with healthy peers. Three distinct keys
+and groups form one topology signal. Too few sources and no fresh verified
+block are separate warnings. Diagnostics report aggregate counts and
+chain progress separately. A trial also needs a current replaceable donor.
+
+Set `local_peer_diagnostics = true` only for local diagnosis. The node
+reports a temporary directory containing the latest `sessions.txt` snapshot.
+The snapshot lists transport identities, group, direction, selection,
+trial status, commit count, timeouts and request age. It omits handshakes
+and source identities. A busy writer may skip a report. Clean shutdown
+removes the directory. After a crash it may need local cleanup.
+
+The controller checkpoints every 30 seconds and at clean shutdown in
+`cache_dir/public-peers/<network>/peers-v1`, inside the application chain
+namespace. Ephemeral nodes use memory. A corrupt or initially unwritable derived
+cache is preserved with an aggregate warning and fresh memory-only records;
+no checkpoint writer or shutdown overwrite is retained on that fallback path.
+Ledger and signing storage keep their existing failure rules.
+A crash can lose recent changes. The ordinary outbound source target is
+soft. Selection filters live, penalized and known locally unavailable identities
+before bucket draws. This does not establish remote reachability or per-key fairness. The current misconduct input is an authenticated block fragment
+extending beyond its own declared size. Interrupted progress or a timeout
+breaks continuity for penalty decay. Neither is misconduct. These bounded
+checks and local tests supply no general public-network proof.
+
+Public transport experiments and the independent blackhole recorder are described
+in the [admission guide](../../../../formal/consensus/admission/README.md#public-internet-transport-experiments).
+They exercise three public regions, actual STP sessions and signed fixture responses.
+The lease-disabled baseline can exclude a useful excess seed indefinitely.
+Default shared rotation addresses that retained eligible-demand case. Test rosters
+and HELLO challenges supply no production roster or consensus repair credit. The
+real-node ledger check above separately exercises default controller wiring and
+restart catchup. These observations do not prove their full composition under
+WAN pressure, live roster churn or diversity trial promotion. The approved
+default rollout retains those limits and a later timing/churn tuning pass.

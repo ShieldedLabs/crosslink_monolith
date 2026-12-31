@@ -1,32 +1,27 @@
 //! Encoding and decoding functions for Zcash key and address structs.
 //!
-//! Human-Readable Prefixes (HRPs) for Bech32 encodings are located in the
-//! [zcash_protocol::constants] module.
+//! The prefixes of these encodings are defined in [`crate::constants`] for keys, and in
+//! [`zcash_address::constants`] for addresses.
 
-use crate::address::UnifiedAddress;
-use alloc::{
-    borrow::ToOwned,
-    string::{String, ToString},
-};
+use alloc::string::{String, ToString};
 use bs58::{self, decode::Error as Bs58Error};
 use core::fmt;
 
 use transparent::address::TransparentAddress;
-use zcash_address::unified::{self, Encoding};
-use zcash_protocol::consensus::{self, NetworkConstants};
+use zcash_address::constants as address_constants;
+use zcash_address::unified::{self, Revision};
+use zcash_protocol::consensus;
 #[cfg(feature = "sapling")]
 use {
-    alloc::vec::Vec,
+    crate::constants::{mainnet, regtest, testnet},
+    alloc::{borrow::ToOwned, vec::Vec},
     bech32::{
         Bech32, Hrp,
-        primitives::decode::{CheckedHrpstring, CheckedHrpstringError},
+        primitives::decode::{CheckedHrpstring, CheckedHrpstringError, PaddingError},
     },
     corez::io::{self, Write},
     sapling::zip32::{ExtendedFullViewingKey, ExtendedSpendingKey},
-    zcash_protocol::{
-        consensus::NetworkType,
-        constants::{mainnet, regtest, testnet},
-    },
+    zcash_protocol::consensus::NetworkType,
 };
 
 #[cfg(feature = "sapling")]
@@ -44,8 +39,13 @@ where
 pub enum Bech32DecodeError {
     Bech32Error(bech32::DecodeError),
     Hrp(CheckedHrpstringError),
+    /// The data part has more than 4 bits of padding, or nonzero padding bits.
+    Padding(PaddingError),
     ReadError,
-    HrpMismatch { expected: String, actual: String },
+    HrpMismatch {
+        expected: String,
+        actual: String,
+    },
 }
 
 #[cfg(feature = "sapling")]
@@ -63,11 +63,19 @@ impl From<CheckedHrpstringError> for Bech32DecodeError {
 }
 
 #[cfg(feature = "sapling")]
+impl From<PaddingError> for Bech32DecodeError {
+    fn from(err: PaddingError) -> Self {
+        Bech32DecodeError::Padding(err)
+    }
+}
+
+#[cfg(feature = "sapling")]
 impl fmt::Display for Bech32DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match &self {
             Bech32DecodeError::Bech32Error(e) => write!(f, "{e}"),
             Bech32DecodeError::Hrp(e) => write!(f, "Incorrect HRP encoding: {e}"),
+            Bech32DecodeError::Padding(e) => write!(f, "Invalid Bech32 padding: {e}"),
             Bech32DecodeError::ReadError => {
                 write!(f, "Failed to decode key from its binary representation.")
             }
@@ -88,14 +96,36 @@ where
     F: Fn(Vec<u8>) -> Option<T>,
 {
     let parsed = CheckedHrpstring::new::<Bech32>(s)?;
-    if parsed.hrp().as_str() != hrp {
+    if !parsed.hrp().as_str().eq_ignore_ascii_case(hrp) {
         Err(Bech32DecodeError::HrpMismatch {
             expected: hrp.to_string(),
             actual: parsed.hrp().as_str().to_owned(),
         })
     } else {
-        read(parsed.byte_iter().collect::<Vec<_>>()).ok_or(Bech32DecodeError::ReadError)
+        read(data_to_bytes(&parsed)?).ok_or(Bech32DecodeError::ReadError)
     }
+}
+
+/// Converts the data part of a checked Bech32 string to bytes.
+///
+/// Returns an error if the conversion leaves more than 4 bits over, or leaves bits that
+/// are not zero, as [ZIP 173] requires.
+///
+/// [ZIP 173]: https://zips.z.cash/zip-0173#decoding
+#[cfg(feature = "sapling")]
+fn data_to_bytes(parsed: &CheckedHrpstring<'_>) -> Result<Vec<u8>, Bech32DecodeError> {
+    parsed.validate_segwit_padding()?;
+    Ok(parsed.byte_iter().collect())
+}
+
+#[cfg(feature = "sapling")]
+fn read_exact_eof<T, F>(data: &[u8], read: F) -> Option<T>
+where
+    F: FnOnce(&mut &[u8]) -> io::Result<T>,
+{
+    let mut slice = data;
+    let value = read(&mut slice).ok()?;
+    slice.is_empty().then_some(value)
 }
 
 /// A trait for encoding and decoding Zcash addresses.
@@ -117,6 +147,79 @@ where
     /// * `params` - The network the address is to be used on.
     /// * `address` - The string representation of the address.
     fn decode(params: &P, address: &str) -> Result<Self, Self::Error>;
+}
+
+/// An error that prevents encoding a unified address or viewing key at a requested
+/// [ZIP 316] revision.
+///
+/// [ZIP 316]: https://zips.z.cash/zip-0316
+#[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UnifiedEncodingError {
+    /// The value has no valid encoding at `revision`. For example, Revision 0 cannot
+    /// encode expiry metadata, a P2SH viewing key item, or a container whose only data
+    /// items are transparent.
+    NotRepresentable {
+        revision: Revision,
+        cause: unified::ParseError,
+    },
+}
+
+impl fmt::Display for UnifiedEncodingError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            UnifiedEncodingError::NotRepresentable { revision, cause } => {
+                write!(f, "Cannot encode at unified revision {revision:?}: {cause}")
+            }
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for UnifiedEncodingError {}
+
+/// An error that prevents decoding a [ZIP 316] unified address or viewing key.
+///
+/// [ZIP 316]: https://zips.z.cash/zip-0316
+#[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UnifiedDecodingError {
+    /// The string is not a valid unified container of the expected kind.
+    Parse(unified::ParseError),
+    /// The value is for a network other than the expected one.
+    NetworkMismatch {
+        expected: consensus::NetworkType,
+        actual: consensus::NetworkType,
+    },
+    /// The data of the item with this typecode is not a valid item of its type.
+    InvalidItem(unified::Typecode),
+}
+
+impl fmt::Display for UnifiedDecodingError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            UnifiedDecodingError::Parse(e) => write!(f, "{e}"),
+            UnifiedDecodingError::NetworkMismatch { expected, actual } => write!(
+                f,
+                "Unified encoding is for network {actual:?} but {expected:?} was expected"
+            ),
+            UnifiedDecodingError::InvalidItem(typecode) => write!(
+                f,
+                "Unified encoding contains invalid data for typecode {}",
+                typecode.typecode_value()
+            ),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for UnifiedDecodingError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            UnifiedDecodingError::Parse(e) => Some(e),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -145,16 +248,16 @@ impl<P: consensus::Parameters> AddressCodec<P> for TransparentAddress {
 
     fn encode(&self, params: &P) -> String {
         encode_transparent_address(
-            &params.b58_pubkey_address_prefix(),
-            &params.b58_script_address_prefix(),
+            &address_constants::b58_pubkey_address_prefix(params.network_type()),
+            &address_constants::b58_script_address_prefix(params.network_type()),
             self,
         )
     }
 
     fn decode(params: &P, address: &str) -> Result<TransparentAddress, TransparentCodecError> {
         decode_transparent_address(
-            &params.b58_pubkey_address_prefix(),
-            &params.b58_script_address_prefix(),
+            &address_constants::b58_pubkey_address_prefix(params.network_type()),
+            &address_constants::b58_script_address_prefix(params.network_type()),
             address,
         )
         .map_err(TransparentCodecError::Base58)
@@ -169,33 +272,17 @@ impl<P: consensus::Parameters> AddressCodec<P> for sapling::PaymentAddress {
     type Error = Bech32DecodeError;
 
     fn encode(&self, params: &P) -> String {
-        encode_payment_address(params.hrp_sapling_payment_address(), self)
+        encode_payment_address(
+            address_constants::hrp_sapling_payment_address(params.network_type()),
+            self,
+        )
     }
 
     fn decode(params: &P, address: &str) -> Result<Self, Bech32DecodeError> {
-        decode_payment_address(params.hrp_sapling_payment_address(), address)
-    }
-}
-
-impl<P: consensus::Parameters> AddressCodec<P> for UnifiedAddress {
-    type Error = String;
-
-    fn encode(&self, params: &P) -> String {
-        self.encode(params)
-    }
-
-    fn decode(params: &P, address: &str) -> Result<Self, String> {
-        unified::Address::decode(address)
-            .map_err(|e| format!("{e}"))
-            .and_then(|(network, addr)| {
-                if params.network_type() == network {
-                    UnifiedAddress::try_from(addr).map_err(|e| e.to_owned())
-                } else {
-                    Err(format!(
-                        "Address {address} is for a different network: {network:?}"
-                    ))
-                }
-            })
+        decode_payment_address(
+            address_constants::hrp_sapling_payment_address(params.network_type()),
+            address,
+        )
     }
 }
 
@@ -204,7 +291,8 @@ impl<P: consensus::Parameters> AddressCodec<P> for UnifiedAddress {
 /// # Examples
 ///
 /// ```
-/// use zcash_protocol::constants::testnet::{COIN_TYPE, HRP_SAPLING_EXTENDED_SPENDING_KEY};
+/// use zcash_keys::constants::testnet::HRP_SAPLING_EXTENDED_SPENDING_KEY;
+/// use zcash_protocol::constants::testnet::COIN_TYPE;
 /// use zip32::AccountId;
 ///
 /// use zcash_keys::{
@@ -212,7 +300,7 @@ impl<P: consensus::Parameters> AddressCodec<P> for UnifiedAddress {
 ///     keys::sapling,
 /// };
 ///
-/// let extsk = sapling::spending_key(&[0; 32][..], COIN_TYPE, AccountId::ZERO);
+/// let extsk = sapling::spending_key(&[0; 32][..], COIN_TYPE, AccountId::ZERO).expect("the derivation path yields a valid key");
 /// let encoded = encode_extended_spending_key(HRP_SAPLING_EXTENDED_SPENDING_KEY, &extsk);
 /// ```
 /// [`ExtendedSpendingKey`]: sapling::zip32::ExtendedSpendingKey
@@ -229,7 +317,9 @@ pub fn decode_extended_spending_key(
     hrp: &str,
     s: &str,
 ) -> Result<ExtendedSpendingKey, Bech32DecodeError> {
-    bech32_decode(hrp, s, |data| ExtendedSpendingKey::read(&data[..]).ok())
+    bech32_decode(hrp, s, |data| {
+        read_exact_eof(&data, |r| ExtendedSpendingKey::read(r))
+    })
 }
 
 /// Writes an [`ExtendedFullViewingKey`] as a Bech32-encoded string.
@@ -238,14 +328,15 @@ pub fn decode_extended_spending_key(
 ///
 /// ```
 /// use ::sapling::zip32::ExtendedFullViewingKey;
-/// use zcash_protocol::constants::testnet::{COIN_TYPE, HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY};
+/// use zcash_keys::constants::testnet::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY;
+/// use zcash_protocol::constants::testnet::COIN_TYPE;
 /// use zip32::AccountId;
 /// use zcash_keys::{
 ///     encoding::encode_extended_full_viewing_key,
 ///     keys::sapling,
 /// };
 ///
-/// let extsk = sapling::spending_key(&[0; 32][..], COIN_TYPE, AccountId::ZERO);
+/// let extsk = sapling::spending_key(&[0; 32][..], COIN_TYPE, AccountId::ZERO).expect("the derivation path yields a valid key");
 /// let extfvk = extsk.to_extended_full_viewing_key();
 /// let encoded = encode_extended_full_viewing_key(HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY, &extfvk);
 /// ```
@@ -262,7 +353,9 @@ pub fn decode_extended_full_viewing_key(
     hrp: &str,
     s: &str,
 ) -> Result<ExtendedFullViewingKey, Bech32DecodeError> {
-    bech32_decode(hrp, s, |data| ExtendedFullViewingKey::read(&data[..]).ok())
+    bech32_decode(hrp, s, |data| {
+        read_exact_eof(&data, |r| ExtendedFullViewingKey::read(r))
+    })
 }
 
 /// Decodes an [`ExtendedFullViewingKey`] and the [`NetworkType`] that it is intended for use with
@@ -272,22 +365,23 @@ pub fn decode_extfvk_with_network(
     s: &str,
 ) -> Result<(NetworkType, ExtendedFullViewingKey), Bech32DecodeError> {
     let parsed = CheckedHrpstring::new::<Bech32>(s)?;
-    let network = match parsed.hrp().as_str() {
+    let network = match parsed.hrp().to_lowercase().as_str() {
         mainnet::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY => Ok(NetworkType::Main),
         testnet::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY => Ok(NetworkType::Test),
         regtest::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY => Ok(NetworkType::Regtest),
-        other => Err(Bech32DecodeError::HrpMismatch {
+        _ => Err(Bech32DecodeError::HrpMismatch {
             expected: format!(
                 "One of {}, {}, or {}",
                 mainnet::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY,
                 testnet::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY,
                 regtest::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY,
             ),
-            actual: other.to_string(),
+            actual: parsed.hrp().as_str().to_owned(),
         }),
     }?;
-    let fvk = ExtendedFullViewingKey::read(&parsed.byte_iter().collect::<Vec<_>>()[..])
-        .map_err(|_| Bech32DecodeError::ReadError)?;
+    let bytes = data_to_bytes(&parsed)?;
+    let fvk = read_exact_eof(&bytes, |r| ExtendedFullViewingKey::read(r))
+        .ok_or(Bech32DecodeError::ReadError)?;
 
     Ok((network, fvk))
 }
@@ -302,7 +396,7 @@ pub fn decode_extfvk_with_network(
 /// use zcash_keys::{
 ///     encoding::encode_payment_address,
 /// };
-/// use zcash_protocol::constants::testnet::HRP_SAPLING_PAYMENT_ADDRESS;
+/// use zcash_address::constants::testnet::HRP_SAPLING_PAYMENT_ADDRESS;
 ///
 /// let pa = PaymentAddress::from_bytes(&[
 ///     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x30, 0x8e, 0x11,
@@ -333,7 +427,10 @@ pub fn encode_payment_address_p<P: consensus::Parameters>(
     params: &P,
     addr: &sapling::PaymentAddress,
 ) -> String {
-    encode_payment_address(params.hrp_sapling_payment_address(), addr)
+    encode_payment_address(
+        address_constants::hrp_sapling_payment_address(params.network_type()),
+        addr,
+    )
 }
 
 /// Decodes a [`PaymentAddress`] from a Bech32-encoded string.
@@ -346,7 +443,7 @@ pub fn encode_payment_address_p<P: consensus::Parameters>(
 /// use zcash_keys::{
 ///     encoding::decode_payment_address,
 /// };
-/// use zcash_protocol::consensus::{TEST_NETWORK, NetworkConstants, Parameters};
+/// use zcash_address::constants::testnet::HRP_SAPLING_PAYMENT_ADDRESS;
 ///
 /// let pa = PaymentAddress::from_bytes(&[
 ///     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x30, 0x8e, 0x11,
@@ -358,7 +455,7 @@ pub fn encode_payment_address_p<P: consensus::Parameters>(
 ///
 /// assert_eq!(
 ///     decode_payment_address(
-///         TEST_NETWORK.hrp_sapling_payment_address(),
+///         HRP_SAPLING_PAYMENT_ADDRESS,
 ///         "ztestsapling1qqqqqqqqqqqqqqqqqqcguyvaw2vjk4sdyeg0lc970u659lvhqq7t0np6hlup5lusxle75ss7jnk",
 ///     ),
 ///     Ok(pa),
@@ -387,13 +484,13 @@ pub fn decode_payment_address(
 ///
 /// ```
 /// use zcash_keys::encoding::encode_transparent_address;
-/// use zcash_protocol::consensus::{TEST_NETWORK, NetworkConstants, Parameters};
+/// use zcash_address::constants::testnet;
 /// use transparent::address::TransparentAddress;
 ///
 /// assert_eq!(
 ///     encode_transparent_address(
-///         &TEST_NETWORK.b58_pubkey_address_prefix(),
-///         &TEST_NETWORK.b58_script_address_prefix(),
+///         &testnet::B58_PUBKEY_ADDRESS_PREFIX,
+///         &testnet::B58_SCRIPT_ADDRESS_PREFIX,
 ///         &TransparentAddress::PublicKeyHash([0; 20]),
 ///     ),
 ///     "tm9iMLAuYMzJ6jtFLcA7rzUmfreGuKvr7Ma",
@@ -401,8 +498,8 @@ pub fn decode_payment_address(
 ///
 /// assert_eq!(
 ///     encode_transparent_address(
-///         &TEST_NETWORK.b58_pubkey_address_prefix(),
-///         &TEST_NETWORK.b58_script_address_prefix(),
+///         &testnet::B58_PUBKEY_ADDRESS_PREFIX,
+///         &testnet::B58_SCRIPT_ADDRESS_PREFIX,
 ///         &TransparentAddress::ScriptHash([0; 20]),
 ///     ),
 ///     "t26YoyZ1iPgiMEWL4zGUm74eVWfhyDMXzY2",
@@ -437,8 +534,8 @@ pub fn encode_transparent_address_p<P: consensus::Parameters>(
     addr: &TransparentAddress,
 ) -> String {
     encode_transparent_address(
-        &params.b58_pubkey_address_prefix(),
-        &params.b58_script_address_prefix(),
+        &address_constants::b58_pubkey_address_prefix(params.network_type()),
+        &address_constants::b58_script_address_prefix(params.network_type()),
         addr,
     )
 }
@@ -448,7 +545,7 @@ pub fn encode_transparent_address_p<P: consensus::Parameters>(
 /// # Examples
 ///
 /// ```
-/// use zcash_protocol::consensus::{TEST_NETWORK, NetworkConstants, Parameters};
+/// use zcash_address::constants::testnet;
 /// use transparent::address::TransparentAddress;
 /// use zcash_keys::{
 ///     encoding::decode_transparent_address,
@@ -456,8 +553,8 @@ pub fn encode_transparent_address_p<P: consensus::Parameters>(
 ///
 /// assert_eq!(
 ///     decode_transparent_address(
-///         &TEST_NETWORK.b58_pubkey_address_prefix(),
-///         &TEST_NETWORK.b58_script_address_prefix(),
+///         &testnet::B58_PUBKEY_ADDRESS_PREFIX,
+///         &testnet::B58_SCRIPT_ADDRESS_PREFIX,
 ///         "tm9iMLAuYMzJ6jtFLcA7rzUmfreGuKvr7Ma",
 ///     ),
 ///     Ok(Some(TransparentAddress::PublicKeyHash([0; 20]))),
@@ -465,8 +562,8 @@ pub fn encode_transparent_address_p<P: consensus::Parameters>(
 ///
 /// assert_eq!(
 ///     decode_transparent_address(
-///         &TEST_NETWORK.b58_pubkey_address_prefix(),
-///         &TEST_NETWORK.b58_script_address_prefix(),
+///         &testnet::B58_PUBKEY_ADDRESS_PREFIX,
+///         &testnet::B58_SCRIPT_ADDRESS_PREFIX,
 ///         "t26YoyZ1iPgiMEWL4zGUm74eVWfhyDMXzY2",
 ///     ),
 ///     Ok(Some(TransparentAddress::ScriptHash([0; 20]))),
@@ -496,17 +593,23 @@ pub fn decode_transparent_address(
 #[cfg(test)]
 #[cfg(feature = "sapling")]
 mod tests_sapling {
+    use alloc::string::ToString;
+
+    use sapling::{PaymentAddress, zip32::ExtendedSpendingKey};
+    use zcash_address::constants as address_constants;
+    use zcash_protocol::consensus::NetworkType;
+
     use super::{
         Bech32DecodeError, decode_extended_full_viewing_key, decode_extended_spending_key,
-        decode_payment_address, encode_extended_full_viewing_key, encode_extended_spending_key,
-        encode_payment_address,
+        decode_extfvk_with_network, decode_payment_address, encode_extended_full_viewing_key,
+        encode_extended_spending_key, encode_payment_address,
     };
-    use sapling::{PaymentAddress, zip32::ExtendedSpendingKey};
-    use zcash_protocol::constants;
+    use crate::constants;
 
     #[test]
     fn extended_spending_key() {
-        let extsk = ExtendedSpendingKey::master(&[0; 32][..]);
+        let extsk = ExtendedSpendingKey::master(&[0; 32][..])
+            .expect("the derivation path yields a valid key");
 
         let encoded_main = "secret-extended-key-main1qqqqqqqqqqqqqq8n3zjjmvhhr854uy3qhpda3ml34haf0x388z5r7h4st4kpsf6qysqws3xh6qmha7gna72fs2n4clnc9zgyd22s658f65pex4exe56qjk5pqj9vfdq7dfdhjc2rs9jdwq0zl99uwycyrxzp86705rk687spn44e2uhm7h0hsagfvkk4n7n6nfer6u57v9cac84t7nl2zth0xpyfeg0w2p2wv2yn6jn923aaz0vdaml07l60ahapk6efchyxwysrvjs87qvlj";
         let encoded_test = "secret-extended-key-test1qqqqqqqqqqqqqq8n3zjjmvhhr854uy3qhpda3ml34haf0x388z5r7h4st4kpsf6qysqws3xh6qmha7gna72fs2n4clnc9zgyd22s658f65pex4exe56qjk5pqj9vfdq7dfdhjc2rs9jdwq0zl99uwycyrxzp86705rk687spn44e2uhm7h0hsagfvkk4n7n6nfer6u57v9cac84t7nl2zth0xpyfeg0w2p2wv2yn6jn923aaz0vdaml07l60ahapk6efchyxwysrvjsvzyw8j";
@@ -547,7 +650,9 @@ mod tests_sapling {
     #[test]
     #[allow(deprecated)]
     fn extended_full_viewing_key() {
-        let extfvk = ExtendedSpendingKey::master(&[0; 32][..]).to_extended_full_viewing_key();
+        let extfvk = ExtendedSpendingKey::master(&[0; 32][..])
+            .expect("the derivation path yields a valid key")
+            .to_extended_full_viewing_key();
 
         let encoded_main = "zxviews1qqqqqqqqqqqqqq8n3zjjmvhhr854uy3qhpda3ml34haf0x388z5r7h4st4kpsf6qy3zw4wc246aw9rlfyg5ndlwvne7mwdq0qe6vxl42pqmcf8pvmmd5slmjxduqa9evgej6wa3th2505xq4nggrxdm93rxk4rpdjt5nmq2vn44e2uhm7h0hsagfvkk4n7n6nfer6u57v9cac84t7nl2zth0xpyfeg0w2p2wv2yn6jn923aaz0vdaml07l60ahapk6efchyxwysrvjsxmansf";
         let encoded_test = "zxviewtestsapling1qqqqqqqqqqqqqq8n3zjjmvhhr854uy3qhpda3ml34haf0x388z5r7h4st4kpsf6qy3zw4wc246aw9rlfyg5ndlwvne7mwdq0qe6vxl42pqmcf8pvmmd5slmjxduqa9evgej6wa3th2505xq4nggrxdm93rxk4rpdjt5nmq2vn44e2uhm7h0hsagfvkk4n7n6nfer6u57v9cac84t7nl2zth0xpyfeg0w2p2wv2yn6jn923aaz0vdaml07l60ahapk6efchyxwysrvjs8evfkz";
@@ -610,13 +715,16 @@ mod tests_sapling {
         let encoded_regtest = "zregtestsapling1qqqqqqqqqqqqqqqqqqcguyvaw2vjk4sdyeg0lc970u659lvhqq7t0np6hlup5lusxle7505hlz3";
 
         assert_eq!(
-            encode_payment_address(constants::mainnet::HRP_SAPLING_PAYMENT_ADDRESS, &addr),
+            encode_payment_address(
+                address_constants::mainnet::HRP_SAPLING_PAYMENT_ADDRESS,
+                &addr
+            ),
             encoded_main
         );
 
         assert_eq!(
             decode_payment_address(
-                constants::mainnet::HRP_SAPLING_PAYMENT_ADDRESS,
+                address_constants::mainnet::HRP_SAPLING_PAYMENT_ADDRESS,
                 encoded_main
             )
             .unwrap(),
@@ -624,18 +732,24 @@ mod tests_sapling {
         );
 
         assert_eq!(
-            encode_payment_address(constants::testnet::HRP_SAPLING_PAYMENT_ADDRESS, &addr),
+            encode_payment_address(
+                address_constants::testnet::HRP_SAPLING_PAYMENT_ADDRESS,
+                &addr
+            ),
             encoded_test
         );
 
         assert_eq!(
-            encode_payment_address(constants::regtest::HRP_SAPLING_PAYMENT_ADDRESS, &addr),
+            encode_payment_address(
+                address_constants::regtest::HRP_SAPLING_PAYMENT_ADDRESS,
+                &addr
+            ),
             encoded_regtest
         );
 
         assert_eq!(
             decode_payment_address(
-                constants::testnet::HRP_SAPLING_PAYMENT_ADDRESS,
+                address_constants::testnet::HRP_SAPLING_PAYMENT_ADDRESS,
                 encoded_test
             )
             .unwrap(),
@@ -644,7 +758,7 @@ mod tests_sapling {
 
         assert_eq!(
             decode_payment_address(
-                constants::regtest::HRP_SAPLING_PAYMENT_ADDRESS,
+                address_constants::regtest::HRP_SAPLING_PAYMENT_ADDRESS,
                 encoded_regtest
             )
             .unwrap(),
@@ -660,9 +774,246 @@ mod tests_sapling {
 
         assert_eq!(
             decode_payment_address(
-                constants::mainnet::HRP_SAPLING_PAYMENT_ADDRESS,
+                address_constants::mainnet::HRP_SAPLING_PAYMENT_ADDRESS,
                 encoded_main,
             ),
+            Err(Bech32DecodeError::ReadError)
+        );
+    }
+
+    #[test]
+    fn uppercase_bech32_decoding() {
+        let extsk = ExtendedSpendingKey::master(&[0; 32][..])
+            .expect("the derivation path yields a valid key");
+        #[allow(deprecated)]
+        let extfvk = extsk.to_extended_full_viewing_key();
+        let addr = extsk.default_address().1;
+
+        let sk = encode_extended_spending_key(
+            constants::mainnet::HRP_SAPLING_EXTENDED_SPENDING_KEY,
+            &extsk,
+        );
+        let fvk = encode_extended_full_viewing_key(
+            constants::mainnet::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY,
+            &extfvk,
+        );
+        let pa = encode_payment_address(
+            address_constants::mainnet::HRP_SAPLING_PAYMENT_ADDRESS,
+            &addr,
+        );
+
+        let sk_upper = sk.to_ascii_uppercase();
+        let fvk_upper = fvk.to_ascii_uppercase();
+        let pa_upper = pa.to_ascii_uppercase();
+
+        let decoded_sk = decode_extended_spending_key(
+            constants::mainnet::HRP_SAPLING_EXTENDED_SPENDING_KEY,
+            &sk_upper,
+        )
+        .unwrap();
+        assert_eq!(decoded_sk, extsk);
+        assert_eq!(
+            encode_extended_spending_key(
+                constants::mainnet::HRP_SAPLING_EXTENDED_SPENDING_KEY,
+                &decoded_sk,
+            ),
+            sk
+        );
+
+        let decoded_fvk = decode_extended_full_viewing_key(
+            constants::mainnet::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY,
+            &fvk_upper,
+        )
+        .unwrap();
+        assert_eq!(decoded_fvk, extfvk);
+        assert_eq!(
+            encode_extended_full_viewing_key(
+                constants::mainnet::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY,
+                &decoded_fvk,
+            ),
+            fvk
+        );
+
+        assert_eq!(
+            decode_extfvk_with_network(&fvk_upper),
+            Ok((NetworkType::Main, extfvk))
+        );
+
+        let decoded_pa = decode_payment_address(
+            address_constants::mainnet::HRP_SAPLING_PAYMENT_ADDRESS,
+            &pa_upper,
+        )
+        .unwrap();
+        assert_eq!(decoded_pa, addr);
+        assert_eq!(
+            encode_payment_address(
+                address_constants::mainnet::HRP_SAPLING_PAYMENT_ADDRESS,
+                &decoded_pa,
+            ),
+            pa
+        );
+
+        // Mixed case is rejected.
+        let mut mixed_fvk = fvk.clone();
+        mixed_fvk[..1].make_ascii_uppercase();
+        assert!(matches!(
+            decode_extended_full_viewing_key(
+                constants::mainnet::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY,
+                &mixed_fvk,
+            ),
+            Err(Bech32DecodeError::Hrp(_))
+        ));
+        assert!(matches!(
+            decode_extfvk_with_network(&mixed_fvk),
+            Err(Bech32DecodeError::Hrp(_))
+        ));
+
+        // Wrong HRP is rejected with the original uppercase HRP.
+        assert_eq!(
+            decode_extended_full_viewing_key(
+                constants::testnet::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY,
+                &fvk_upper,
+            ),
+            Err(Bech32DecodeError::HrpMismatch {
+                expected: constants::testnet::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY.to_string(),
+                actual: constants::mainnet::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY
+                    .to_ascii_uppercase(),
+            })
+        );
+        assert!(matches!(
+            decode_extfvk_with_network(&pa_upper),
+            Err(Bech32DecodeError::HrpMismatch { actual, .. })
+                if actual == address_constants::mainnet::HRP_SAPLING_PAYMENT_ADDRESS.to_ascii_uppercase()
+        ));
+    }
+}
+
+#[cfg(test)]
+#[cfg(feature = "sapling")]
+mod padding_tests {
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    use bech32::{
+        Bech32, Fe32, Fe32IterExt, Hrp,
+        primitives::decode::{CheckedHrpstring, PaddingError},
+    };
+    use sapling::zip32::ExtendedSpendingKey;
+    use zcash_address::constants::mainnet::HRP_SAPLING_PAYMENT_ADDRESS;
+    use zcash_protocol::consensus::NetworkType;
+
+    use super::{
+        Bech32DecodeError, decode_extended_full_viewing_key, decode_extended_spending_key,
+        decode_extfvk_with_network, decode_payment_address, encode_extended_full_viewing_key,
+        encode_extended_spending_key, encode_payment_address,
+    };
+    use crate::constants::mainnet::{
+        HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY, HRP_SAPLING_EXTENDED_SPENDING_KEY,
+    };
+
+    fn with_groups(encoded: &str, change: impl FnOnce(&mut Vec<Fe32>)) -> String {
+        let parsed = CheckedHrpstring::new::<Bech32>(encoded).unwrap();
+        let mut groups = parsed
+            .data_part_ascii_no_checksum()
+            .iter()
+            .map(|&c| Fe32::from_char(c.into()).unwrap())
+            .collect::<Vec<_>>();
+        change(&mut groups);
+        groups
+            .into_iter()
+            .with_checksum::<Bech32>(&parsed.hrp())
+            .chars()
+            .collect()
+    }
+
+    fn nonzero_padding(encoded: &str) -> String {
+        with_groups(encoded, |groups| {
+            assert_ne!(groups.len() * 5 % 8, 0);
+            let last = groups.last_mut().unwrap();
+            *last = Fe32::try_from(last.to_u8() | 1).unwrap();
+        })
+    }
+
+    fn excess_padding(encoded: &str) -> String {
+        with_groups(encoded, |groups| {
+            groups.push(Fe32::Q);
+            assert!(groups.len() * 5 % 8 > 4);
+        })
+    }
+
+    fn with_trailing_byte(hrp: &str, encoded: &str) -> String {
+        let parsed = CheckedHrpstring::new::<Bech32>(encoded).unwrap();
+        let mut bytes: Vec<u8> = parsed.byte_iter().collect();
+        bytes.push(0);
+        bech32::encode::<Bech32>(Hrp::parse_unchecked(hrp), &bytes).unwrap()
+    }
+
+    #[test]
+    fn sapling_padding_and_trailing_bytes() {
+        let extsk = ExtendedSpendingKey::master(&[0; 32][..]).unwrap();
+        #[allow(deprecated)]
+        let extfvk = extsk.to_extended_full_viewing_key();
+        let address = extsk.default_address().1;
+
+        let sk = encode_extended_spending_key(HRP_SAPLING_EXTENDED_SPENDING_KEY, &extsk);
+        let fvk = encode_extended_full_viewing_key(HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY, &extfvk);
+        let addr = encode_payment_address(HRP_SAPLING_PAYMENT_ADDRESS, &address);
+
+        assert_eq!(
+            decode_extended_spending_key(HRP_SAPLING_EXTENDED_SPENDING_KEY, &sk),
+            Ok(extsk)
+        );
+        assert_eq!(
+            decode_extended_full_viewing_key(HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY, &fvk),
+            Ok(extfvk.clone())
+        );
+        assert_eq!(
+            decode_extfvk_with_network(&fvk),
+            Ok((NetworkType::Main, extfvk))
+        );
+        assert_eq!(
+            decode_payment_address(HRP_SAPLING_PAYMENT_ADDRESS, &addr),
+            Ok(address)
+        );
+
+        // Nonzero padding bits (3 bits on 169-byte keys, 1 bit on 43-byte payment address).
+        assert_eq!(
+            decode_extended_spending_key(HRP_SAPLING_EXTENDED_SPENDING_KEY, &nonzero_padding(&sk)),
+            Err(Bech32DecodeError::Padding(PaddingError::NonZero))
+        );
+        let bad_fvk = nonzero_padding(&fvk);
+        assert_eq!(
+            decode_extended_full_viewing_key(HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY, &bad_fvk),
+            Err(Bech32DecodeError::Padding(PaddingError::NonZero))
+        );
+        assert_eq!(
+            decode_extfvk_with_network(&bad_fvk),
+            Err(Bech32DecodeError::Padding(PaddingError::NonZero))
+        );
+        assert_eq!(
+            decode_payment_address(HRP_SAPLING_PAYMENT_ADDRESS, &nonzero_padding(&addr)),
+            Err(Bech32DecodeError::Padding(PaddingError::NonZero))
+        );
+
+        // Excess padding bits (1 + 5 = 6 leftover bits on 43-byte payment address).
+        assert_eq!(
+            decode_payment_address(HRP_SAPLING_PAYMENT_ADDRESS, &excess_padding(&addr)),
+            Err(Bech32DecodeError::Padding(PaddingError::TooMuch))
+        );
+
+        // Trailing whole byte on 169-byte extended keys (canonically padded 170-byte payload).
+        let sk_trailing = with_trailing_byte(HRP_SAPLING_EXTENDED_SPENDING_KEY, &sk);
+        assert_eq!(
+            decode_extended_spending_key(HRP_SAPLING_EXTENDED_SPENDING_KEY, &sk_trailing),
+            Err(Bech32DecodeError::ReadError)
+        );
+        let fvk_trailing = with_trailing_byte(HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY, &fvk);
+        assert_eq!(
+            decode_extended_full_viewing_key(HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY, &fvk_trailing),
+            Err(Bech32DecodeError::ReadError)
+        );
+        assert_eq!(
+            decode_extfvk_with_network(&fvk_trailing),
             Err(Bech32DecodeError::ReadError)
         );
     }

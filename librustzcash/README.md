@@ -25,7 +25,6 @@ graph TB
             zcash_address
             zcash_history
             zcash_primitives
-            zcash_transparent
             zcash_proofs
             zcash_protocol
             pczt
@@ -40,13 +39,15 @@ graph TB
             eip681
             equihash
             f4jumble
+            payment_uri
             zcash_encoding
         end
     end
 
-    subgraph shielded_protocols
+    subgraph payment_protocols
         sapling-crypto
         orchard
+        zcash_transparent
     end
 
     subgraph protocol_components
@@ -75,10 +76,12 @@ graph TB
     %% zcash_client_sqlite --> zcash_keys
     zcash_client_backend --> zcash_keys
     %% zcash_pool_migration --> zcash_keys
+    %% `pczt` depends on `zcash_keys` only under its `zip-48` feature and its test-only
+    %% `internal-tests` feature.
+    pczt -.-> zcash_keys
 
     zcash_client_backend --> zcash_proofs
 
-    zcash_proofs --> zcash_primitives
     pczt --> zcash_primitives
     %% zcash_client_backend --> zcash_primitives
     %% zcash_client_sqlite --> zcash_primitives
@@ -92,16 +95,14 @@ graph TB
 
     zcash_client_backend --> zip321
 
-    zcash_transparent --> zcash_address
-    %% zcash_keys --> zcash_address
+    zcash_keys --> zcash_address
     %% zcash_client_backend --> zcash_address
     %% zcash_client_sqlite --> zcash_address
     zip321 --> zcash_address
 
-    %% zcash_transparent --> zcash_protocol
     %% zcash_keys --> zcash_protocol
     %% zcash_client_sqlite --> zcash_protocol
-    %% zcash_primitives --> zcash_protocol
+    zcash_primitives --> zcash_protocol
     %% zcash_client_backend --> zcash_protocol
     %% pczt --> zcash_protocol
     zcash_address --> zcash_protocol
@@ -109,7 +110,6 @@ graph TB
     %% zcash_pool_migration --> zcash_protocol
 
     %% zcash_client_sqlite --> zcash_encoding
-    %% zcash_transparent --> zcash_encoding
     %% zcash_client_backend --> zcash_encoding
     %% zcash_keys --> zcash_encoding
     %% zcash_primitives --> zcash_encoding
@@ -119,6 +119,7 @@ graph TB
 
     zcash_primitives --> equihash
     zcash_address --> f4jumble
+    payment_uri --> eip681
 
     %% zcash_client_backend --> orchard
     %% pczt --> orchard
@@ -130,7 +131,7 @@ graph TB
     %% zcash_client_sqlite --> sapling-crypto
     %% zcash_client_backend --> sapling-crypto
     zcash_keys --> sapling-crypto
-    %% zcash_proofs --> sapling-crypto
+    zcash_proofs --> sapling-crypto
     zcash_primitives --> sapling-crypto
     %% pczt --> sapling-crypto
 
@@ -144,23 +145,24 @@ graph TB
     %% zcash_pool_migration --> zip32
     %% zcash_client_backend --> zip32
     %% zcash_keys --> zip32
+    %% pczt --> zip32
     orchard --> zip32
     sapling-crypto --> zip32
-    zcash_transparent --> zip32
 
-    %% zcash_transparent --> zcash_spec
+    %% zcash_keys --> zcash_spec
     %% orchard --> zcash_spec
     %% sapling-crypto --> zcash_spec
     zip32 --> zcash_spec
 
     main --> standalone_components
 
-    librustzcash --> shielded_protocols
-    shielded_protocols --> protocol_components
+    librustzcash --> payment_protocols
+    payment_protocols --> protocol_components
 
     click equihash "https://docs.rs/equihash/" _blank
     click f4jumble "https://docs.rs/f4jumble/" _blank
     click orchard "https://docs.rs/orchard/" _blank
+    click payment_uri "https://docs.rs/payment_uri/" _blank
     click pczt "https://docs.rs/pczt/" _blank
     click sapling-crypto "https://docs.rs/sapling-crypto/" _blank
     click zcash_address "https://docs.rs/zcash_address/" _blank
@@ -183,6 +185,9 @@ graph TB
 <!-- END mermaid-dependency-graph -->
 
 ### Crates
+
+The API documentation of each crate has a "Scope" section. The section lists what the
+crate provides, and what belongs in other crates. The list below is a summary.
 
 [librustzcash: a Rust Crates Walkthrough w/ nuttycom](https://free2z.cash/uploadz/public/ZcashTutorial/librustzcash-a-rust-crates.mp4)
 
@@ -209,7 +214,7 @@ graph TB
   - unified address, fvk & ivk containers
   - no dependencies on protocol-specific types
   - serialization API definitions
-* `zip321`: Parsing & serizalization for ZIP 321 payment requests
+* `zip321`: Parsing & serialization for ZIP 321 payment requests
 * `zcash_keys`: Spending Keys, Viewing Keys, & Addresses
   - protocol-specific & Unified address types
   - ZIP 32 key & address derivation implementations
@@ -232,12 +237,15 @@ graph TB
 
 #### Utilities & Common Dependencies
 
+* `payment_uri`: Parsing and validation for cross-chain payment request URIs
+* `eip681`: Parsing for Ethereum EIP 681 transaction request URIs
 * `f4jumble`: Encoding for Unified addresses
 * `zcash_encoding`: Bitcoin-derived transaction encoding utilities for Zcash
 * `equihash`: Proof-of-work protocol implementation
 * `zcash_history`: Zcash blockchain history tree
   - the ZIP 221 Merkle Mountain Range over per-block metadata
   - consumed by node implementations (Zebra, zcashd) for FlyClient proofs
+* `zcash`: Re-export of `zcash_primitives` under the `zcash` crate name
 
 
 ## Security Warnings

@@ -85,21 +85,30 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use tokio::{pin, select, sync::{oneshot, watch}};
 use tower::{builder::ServiceBuilder, util::BoxService, ServiceExt};
-use tracing_futures::Instrument;
+use tracing::Instrument;
 
-use zebra_chain::block::genesis::regtest_genesis_block;
-use zebra_chain::parameters::is_crosslink_testnet;
+use zebra_chain::{
+    block::genesis::regtest_genesis_block,
+    parameters::{is_crosslink_testnet, NetworkUpgrade, ShieldedPoolFreezes},
+};
 use zebra_consensus::router::BackgroundTaskHandles;
-use zebra_rpc::{methods::RpcImpl, server::RpcServer, SubmitBlockChannel};
+use zebra_rpc::{
+    config::rpc::StaticCredentialsError, methods::RpcImpl, server::RpcServer, MinerParams,
+    SubmitBlockChannel,
+};
 
 use crate::{
     application::{build_version, user_agent, LAST_WARN_ERROR_LOG_SENDER},
     components::{
         health,
         inbound::{self, InboundSetupData, MAX_INBOUND_RESPONSE_TIME},
-        mempool::{self, Mempool},
+        mempool::{self, config::ShieldedPool, Mempool},
+        metrics::node_context,
         notify::{self, BlockNotifyError},
-        sync::{self, show_block_chain_progress, VERIFICATION_PIPELINE_SCALING_MULTIPLIER},
+        sync::{
+            self, record_tip_block_delay, show_block_chain_progress,
+            VERIFICATION_PIPELINE_SCALING_MULTIPLIER,
+        },
         tokio::{RuntimeRun, TokioComponent},
         zcashd_compat, ChainSync, Inbound,
     },
@@ -146,6 +155,11 @@ pub struct StartCmd {
     /// Continue startup even when zcashd-compat preflight detects minimum hardware shortfalls.
     #[clap(long = "unsafe-low-specs")]
     unsafe_low_specs: bool,
+
+    /// Also refuse the transactions of these shielded pools (see `mempool.reject_shielded_pools`).
+    #[clap(long, value_delimiter = ',')]
+    #[clap(value_parser = |pool: &str| toml::Value::from(pool).try_into::<ShieldedPool>())]
+    reject_shielded_pool: Vec<ShieldedPool>,
 }
 
 /// Warns if Linux TCP slow-start-after-idle is enabled, which significantly
@@ -185,6 +199,140 @@ fn check_tcp_slow_start_after_idle() {
 }
 
 
+
+/// Returns an error if `mining.miner_address` has no receiver that the coinbase transaction of a
+/// block template can pay, because NU8 closes the Sapling pool to coinbase outputs, because the
+/// network doesn't schedule the NU8 activation that lets a coinbase pay a post-quantum receiver,
+/// or because `mempool.reject_shielded_pools` leaves none.
+fn check_miner_address_receivers(config: &ZebradConfig) -> Result<(), FrameworkError> {
+    // Zebra starts without miner parameters when the miner address is missing or invalid.
+    let network = &config.network.network;
+    let Ok(miner_params) = MinerParams::new(network, config.mining.clone()) else {
+        return Ok(());
+    };
+
+    // ZIP 219 forbids Sapling outputs in coinbase transactions from NU8, and asks block template
+    // software to reject a Sapling-only miner address with a clear error.
+    if let Some(nu8) = NetworkUpgrade::Nu8
+        .activation_height(network)
+        .filter(|_| miner_params.is_sapling_only(network))
+    {
+        return Err(std::io::Error::other(format!(
+            "mining.miner_address has no receiver other than Sapling that a block template can \
+             pay, and coinbase transactions can't pay into the Sapling pool from NU8 (ZIP 219), \
+             which activates at height {} on {network}. Use a unified address with an Orchard or \
+             transparent receiver",
+            nu8.0,
+        ))
+        .into());
+    }
+
+    let has_receiver = |pools: &[ShieldedPool]| miner_params.has_receiver_outside(pools, network);
+
+    // Only a V7 coinbase transaction, from NU8, can pay a post-quantum (PQ) P2SH receiver
+    // (ZIP 273), so no block template on a network that doesn't schedule NU8 can pay an address
+    // whose only other receivers it can't pay either.
+    if miner_params.pq_receiver().is_some()
+        && NetworkUpgrade::Nu8.activation_height(network).is_none()
+        && !has_receiver(&[])
+    {
+        return Err(std::io::Error::other(format!(
+            "mining.miner_address has no receiver other than a post-quantum (PQ) receiver that a \
+             block template can pay, and only V7 coinbase transactions can pay one (ZIP 273), \
+             from NU8, which {network} doesn't schedule. Use a unified address with an Orchard \
+             receiver beside the PQ receiver",
+        ))
+        .into());
+    }
+
+    // An address that no block template can pay without the list is not this check's to refuse.
+    if has_receiver(&config.mempool.reject_shielded_pools) || !has_receiver(&[]) {
+        return Ok(());
+    }
+
+    let pools = config.mempool.reject_shielded_pools.iter();
+    Err(std::io::Error::other(format!(
+        "mempool.reject_shielded_pools lists {}, which leaves mining.miner_address without a \
+         receiver that a block template can pay. Use a miner address with a transparent \
+         receiver, or remove a pool from the list",
+        pools
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", "),
+    ))
+    .into())
+}
+
+/// Logs a warning if a shielded pool freeze leaves `mining.miner_address` without a receiver
+/// that a block template can pay from the freeze height, because the frozen pools, alone or with
+/// the pools in `mempool.reject_shielded_pools`, have all its shielded receivers.
+///
+/// From that height, `getblocktemplate` returns an error instead of a template.
+fn warn_if_frozen_pools_leave_miner_address_without_receiver(
+    config: &ZebradConfig,
+    shielded_pool_freezes: &ShieldedPoolFreezes,
+) {
+    let network = &config.network.network;
+    let Ok(miner_params) = MinerParams::new(network, config.mining.clone()) else {
+        return;
+    };
+    let rejected_pools = &config.mempool.reject_shielded_pools;
+
+    if let Some((height, pools, is_rejection_needed)) = miner_params
+        .first_height_frozen_pools_leave_without_receiver(
+            network,
+            shielded_pool_freezes,
+            rejected_pools,
+        )
+    {
+        let join = |pools: &[ShieldedPool]| {
+            pools
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let (with_rejected, or_rejected) = if is_rejection_needed {
+            (
+                format!(
+                    ", with the pools in mempool.reject_shielded_pools ({}),",
+                    join(rejected_pools)
+                ),
+                " or rejected",
+            )
+        } else {
+            (String::new(), "")
+        };
+        warn!(
+            height = ?height,
+            "the frozen shielded pools ({}){with_rejected} leave mining.miner_address without a \
+             receiver that a block template can pay from height {}, so getblocktemplate will fail \
+             from that height. Use a unified address with a transparent receiver, or a receiver in \
+             a pool that isn't frozen{or_rejected}",
+            join(&pools),
+            height.0,
+        );
+    }
+}
+
+/// Report credential configuration errors while preserving panic diagnostics for other RPC failures.
+fn rpc_startup_error(error: tower::BoxError) -> Report {
+    match error.downcast::<StaticCredentialsError>() {
+        Ok(credentials_error) => Report::new(*credentials_error),
+        Err(error) => panic!("server should start: {error:?}"),
+    }
+}
+
+/// A Regtest listen address moved 7 ports per nextest slot, so tests running at once on fixed
+/// ports don't collide. Port 0 asks the OS for a free port, which needs no move, and moved it
+/// would name a fixed port below 1024 that only root may bind. Two nodes of one test, which
+/// share a slot, still need ports of their own.
+fn regtest_slot_addr(mut addr: std::net::SocketAddr, nextest_slot: u16) -> std::net::SocketAddr {
+    if addr.port() != 0 {
+        addr.set_port(addr.port() + nextest_slot * 7);
+    }
+    addr
+}
 
 impl StartCmd {
     /// Extra time Zebra waits for the zcashd-compat supervisor task beyond the
@@ -398,6 +546,11 @@ impl StartCmd {
     async fn start(&self) -> Result<(), Report> {
 
         let config = APPLICATION.config();
+        config.state.validate_public_peer_policy().map_err(|err| eyre!(err))?;
+        if config.state.network_public_peer_policy.is_none() && !config.state.network_initial_peers.is_empty() {
+            tracing::warn!("Legacy seed rotation has no provisioned 90-second fresh packet bound. Joint public peer policy is disabled");
+        }
+        config.state.check_public_peer_storage(&config.network.network)?;
         let bft_payload_mode = config.state.bft_payload_mode().map_err(|err| eyre!(err))?;
         // Resolve migration/errors before starting the network or database. The
         // handle keeps this identity locked until the node has finished shutting down.
@@ -409,10 +562,6 @@ impl StartCmd {
 
 
         let config = if is_regtest {
-            fn add_to_port(mut addr: std::net::SocketAddr, addend: u16) -> std::net::SocketAddr {
-                addr.set_port(addr.port() + addend);
-                addr
-            }
             let nextest_slot: u16 = if let Ok(str) = std::env::var("NEXTEST_TEST_GLOBAL_SLOT") {
                 if let Ok(slot) = str.parse::<u16>() {
                     slot
@@ -426,10 +575,10 @@ impl StartCmd {
             Arc::new(ZebradConfig {
                 mempool: mempool::Config {
                     debug_enable_at_height: Some(0),
-                    ..config.mempool
+                    ..config.mempool.clone()
                 },
                 network: zebra_network::config::Config {
-                    listen_addr: add_to_port(config.network.listen_addr.clone(), nextest_slot * 7),
+                    listen_addr: regtest_slot_addr(config.network.listen_addr, nextest_slot),
                     ..config.network.clone()
                 },
                 rpc: zebra_rpc::config::rpc::Config {
@@ -437,7 +586,7 @@ impl StartCmd {
                         .rpc
                         .listen_addr
                         .clone()
-                        .map(|addr| add_to_port(addr, nextest_slot * 7)),
+                        .map(|addr| regtest_slot_addr(addr, nextest_slot)),
                     ..config.rpc.clone()
                 },
                 ..Arc::unwrap_or_clone(config)
@@ -451,11 +600,9 @@ impl StartCmd {
                 // },
                 mining: zebra_rpc::config::mining::Config {
                     miner_address: Some(config.mining.miner_address.clone().unwrap_or_else(||{
-                        #[allow(unused_imports)] // trait method; rustc reports it unused in the lib target
-                        use zcash_address::ToAddress;
                         let t_addr = crate::components::miner::default_p2pkh_from_entropy(&config.network.network, &global_seed).expect("unable to initialize miner");
                         info!("Miner address unspecified. Mining to {}", crate::components::miner::string_from_t_addr(&config.network.network, t_addr));
-                        t_addr.to_zcash_address(config.network.network.kind().into())
+                        zcash_keys::address::Receiver::Transparent(t_addr).to_zcash_address(config.network.network.kind().into())
                     })),
                     // TODO: extra_coinbase_data
                     ..config.mining.clone()
@@ -468,10 +615,11 @@ impl StartCmd {
 
 
         info!("initializing node state");
-        let (_, max_checkpoint_height) = zebra_consensus::router::init_checkpoint_list(
-            config.consensus.clone(),
-            &config.network.network,
-        );
+        let (checkpoint_list, max_checkpoint_height) =
+            zebra_consensus::router::init_checkpoint_list(
+                config.consensus.clone(),
+                &config.network.network,
+            );
 
         if config.zcashd_compat.enabled && !config.network.legacy_network {
             warn!(
@@ -540,6 +688,25 @@ impl StartCmd {
             None
         };
 
+        // The state, the verifiers, and block templates must apply the same shielded pool freeze
+        // heights. `override_config()` has already refused the configured heights that this
+        // release rejects.
+        let shielded_pool_freezes = config
+            .consensus
+            .shielded_pool_freezes(&config.network.network)?;
+        for (pool, freeze) in shielded_pool_freezes.iter() {
+            info!(
+                %pool,
+                height = ?freeze.height,
+                source = %freeze.source,
+                "the {pool} pool is frozen from height {}",
+                freeze.height.0,
+            );
+        }
+        // Blocks from new_network are verified by plain functions that carry no configuration.
+        zebra_consensus::sync_verify::set_shielded_pool_freezes(shielded_pool_freezes);
+        warn_if_frozen_pools_leave_miner_address_without_receiver(&config, &shielded_pool_freezes);
+
         info!("opening database, this may take a few minutes");
 
         // `config.state` carries the slashfork schedule (see ZebradConfig::resolve_slashforks),
@@ -551,6 +718,7 @@ impl StartCmd {
                 state_config,
                 &config.network.network,
                 max_checkpoint_height,
+                shielded_pool_freezes,
                 config.sync.checkpoint_verify_concurrency_limit
                     * (VERIFICATION_PIPELINE_SCALING_MULTIPLIER + 1),
             )
@@ -560,7 +728,16 @@ impl StartCmd {
         info!("logging database metrics on startup");
         read_only_state_service.log_db_metrics();
 
-        // Drive the finalizer-slashing bond index: catch up the backlog at startup, then keep up live.
+        // Zebra doesn't verify the blocks that it already has, so check that they follow the
+        // freezes before syncing on top of them. The check skips the blocks up to a checkpoint
+        // in the full checkpoint list that the stored chain has.
+        read_only_state_service
+            .check_stored_chain_shielded_pool_freezes(
+                shielded_pool_freezes,
+                checkpoint_list.clone(),
+            )
+            .await?;
+
         let state = ServiceBuilder::new()
             .buffer(Self::state_buffer_bound())
             .service(state_service);
@@ -581,15 +758,18 @@ impl StartCmd {
             .load_shed()
             .buffer(inbound::downloads::MAX_INBOUND_CONCURRENCY)
             .timeout(MAX_INBOUND_RESPONSE_TIME)
-            .service(Inbound::new(
-                config.sync.full_verify_concurrency_limit,
-                setup_rx,
-            ));
+            .service(
+                Inbound::new(config.sync.full_verify_concurrency_limit, setup_rx)
+                    .with_compact_relay(
+                        config.network.network.clone(),
+                        read_only_state_service.clone(),
+                    ),
+            );
         // The Crosslink test format delivers wire messages through this same stack, so what it
         // sends meets exactly the layers a real peer's messages do.
         let inbound_for_crosslink = inbound.clone();
 
-        let (peer_set, address_book, misbehavior_sender) =
+        let (peer_set, address_book, misbehavior_sender, block_advertiser) =
             zebra_network::init_with_block_gossip_peer_ips(
                 config.network.clone(),
                 inbound,
@@ -619,15 +799,16 @@ impl StartCmd {
             peer_set.clone(),
             block_verifier_router.clone(),
             state.clone(),
+            read_only_state_service.clone(),
             latest_chain_tip.clone(),
             misbehavior_sender.clone(),
         );
 
         info!("initializing mempool");
-        let (mempool, mempool_transaction_subscriber) = Mempool::new(
+        let (mempool, mempool_transaction_subscriber, mempool_transaction_verified) = Mempool::new(
             &config.network.network,
             &config.mempool,
-            peer_set.clone(),
+            peer_set.background_service(),
             state.clone(),
             tx_verifier,
             sync_status.clone(),
@@ -635,6 +816,10 @@ impl StartCmd {
             chain_tip_change.clone(),
             misbehavior_sender.clone(),
         );
+
+        // Subscribe as soon as possible to not miss any events
+        let mempool_change_receiver = mempool_transaction_subscriber.subscribe();
+
         let mempool = BoxService::new(mempool);
         let mempool = ServiceBuilder::new()
             .buffer(mempool::downloads::MAX_INBOUND_CONCURRENCY)
@@ -648,7 +833,7 @@ impl StartCmd {
         // Fully start the inbound service as soon as possible
         let setup_data = InboundSetupData {
             address_book: address_book.clone(),
-            block_download_peer_set: peer_set.clone(),
+            block_download_peer_set: peer_set.background_service(),
             block_verifier: block_verifier_router.clone(),
             mempool: mempool.clone(),
             state: state.clone(),
@@ -670,7 +855,6 @@ impl StartCmd {
         // Where the `export_chain_prefix` RPC writes, beside the state it exports.
         *crate::crosslink::chain_prefix::CHAIN_PREFIX_DIR.lock().unwrap() =
             Some(config.state.cache_dir.join("chain_prefixes"));
-
         let crosslink_node = crate::crosslink::NodeHandle {
             call: crate::crosslink::NodeCalls {
                 state_service: state.clone(),
@@ -696,11 +880,13 @@ impl StartCmd {
                 rpc_call: rpc_call.clone(),
             },
             slashforks: config.state.slashforks.clone(),
-            bft_key_secret: config.state.bft_key_secret(),
             params: config.network.network.crosslink_parameters(),
             network: config.network.network.clone(),
+            evidence_dir: crate::crosslink::evidence::evidence_dir(&config.state.cache_dir),
+            finalizer_hot_keys: Default::default(),
         };
         crate::crosslink::start(crosslink_node.clone());
+        let node_hot_keys = crosslink_node.finalizer_hot_keys.clone();
         let stp_node_handle = crosslink_node.clone();
 
         // The finalizer key, for finalizer signatures made through the STP control channel.
@@ -728,25 +914,39 @@ impl StartCmd {
                 "genesis hash does not match the configured network genesis; consider editing your config");
             let _sync_block_verifier = block_verifier_router.clone();
 
-            // The finalizer identity: derived from the node seed unless the config names a secret.
-            let bft_key_secret = config.state.bft_key_secret().unwrap_or(global_seed);
-            let (bft_signing_key, _) = zcash_primitives::bft::finalizer_key_from_node_secret(&bft_key_secret);
-            let finalizer_address = zcash_primitives::bft::FinalizerAddress::create(&bft_signing_key);
-            info!(name: "finalizer.address", address = %finalizer_address.encode());
-            stp_finalizer_key = Some(bft_signing_key.clone());
+            // The finalizer identity on this chain, derived from the node seed. Deriving the
+            // identity grinds its intent secret, unless the config names a counter that passes. The
+            // version-0 hot key is made here too, so tenderlink never waits for it.
+            let chain_id = config.network.network.genesis_hash().0;
+            let intent_counter = config.state.explicit_bft_intent_counter;
+            info!("making the finalizer's cold key and hot key, which takes seconds on every core");
+            let finalizer_keys = tokio::task::spawn_blocking(move || {
+                let keys = zebra_state::new_network::bft::NodeFinalizerKeys::from_secret_counted(&global_seed, chain_id, intent_counter);
+                keys.hot_keys.public_key(0);
+                keys
+            })
+            .await?;
+            let _ = node_hot_keys.set(finalizer_keys.hot_keys.clone());
+            let finalizer_address = zcash_primitives::bft::FinalizerAddress::of(&finalizer_keys.cold_identity);
+            info!(name: "finalizer.address", address = %finalizer_address.encode(zcash_protocol::consensus::Parameters::network_type(&config.network.network)));
+            stp_finalizer_key = Some(crosslink::FinalizerKey {
+                keys: finalizer_keys.clone(),
+                chain_id: config.network.network.genesis_hash().0,
+            });
             let public_address = config.state.bft_public_address.clone().unwrap_or_else(|| {
-                use rand::RngCore;
-                format!("127.0.0.1:{}", rand::thread_rng().next_u32() % 45869 + 2000)
+                use rand::Rng;
+                format!("127.0.0.1:{}", rand::rng().next_u32() % 45869 + 2000)
             });
             info!("public IP: {}", public_address);
             let bft_launch = zebra_state::new_network::bft::BftLaunch {
                 max_bft_addresses: config.state.network_max_bft_addresses,
                 payload_mode: bft_payload_mode,
-                signing_key: bft_signing_key,
+                hot_keys: finalizer_keys.hot_keys.clone(),
                 public_address,
                 // new_network::sync fills this in with the node's shared transport.
                 network: None,
-                image_path: zebra_state::new_network::d28_image::image_path_for_seed(&crate::seed::path(&config)?),
+                image_path: zebra_state::new_network::signing_image::image_path_for_seed(&crate::seed::path(&config)?),
+                evidence_log: Some(crate::crosslink::evidence::detected_log(&config.state.cache_dir)),
             };
             // Transactions relay over the node's own connections, through the mempool.
             let tx_relay_launch = zebra_state::new_network::tx_relay::TxRelayLaunch {
@@ -762,6 +962,7 @@ impl StartCmd {
                 let verify_fns = zebra_state::new_network::VerifyFns {
                     check_header: zebra_consensus::sync_verify::block_check_header,
                     check_body: zebra_consensus::sync_verify::block_check_body,
+                    check_copy: zebra_consensus::sync_verify::block_check_copy,
                     check_cheap: zebra_consensus::sync_verify::block_check_cheap,
                     verify_expensive: zebra_consensus::sync_verify::block_verify_expensive,
                 };
@@ -770,7 +971,7 @@ impl StartCmd {
         };
 
         // Launch RPC server
-        let (rpc_impl, mut rpc_tx_queue_handle) = RpcImpl::new(
+        let (rpc_impl, mut rpc_tx_queue_handle) = RpcImpl::new_with_options(
             config.network.network.clone(),
             config.mining.clone(),
             config.rpc.debug_force_finished_sync,
@@ -785,19 +986,26 @@ impl StartCmd {
             address_book.clone(),
             LAST_WARN_ERROR_LOG_SENDER.subscribe(),
             Some(submit_block_channel.sender()),
+            config.mempool.reject_shielded_pools.clone(),
         );
         let rpc_impl = rpc_impl
             .with_pow_peers(zebra_state::new_network::POW_PEERS.subscribe())
             .with_end_of_support_height(sync::end_of_support::end_of_support_height(
                 &config.network.network,
             ))
+            .with_shielded_pool_freezes(shielded_pool_freezes)
             .with_crosslink_tooling({
                 let export_node = crosslink_node.clone();
+                let evidence_node = crosslink_node.clone();
                 let issuance_node = crosslink_node.clone();
                 zebra_rpc::methods::CrosslinkTooling {
                     export_chain_prefix: Arc::new(move |max_height, cutoff| {
                         let node = export_node.clone();
                         Box::pin(async move { crate::crosslink::chain_prefix::export_from_node(&node, max_height, cutoff).await })
+                    }),
+                    export_bft_evidence: Arc::new(move || {
+                        let node = evidence_node.clone();
+                        Box::pin(async move { crate::crosslink::evidence::export_from_node(&node).await })
                     }),
                     total_issuance_from_key: Arc::new(move |ufvks, first_height, last_height| {
                         let node = issuance_node.clone();
@@ -820,12 +1028,32 @@ impl StartCmd {
                         .map_err(|err| format!("getblocktemplate failed: {err:?}"))?
                         .try_into_template()
                         .ok_or("getblocktemplate answered with a proposal, not a template")?;
-                    zebra_rpc::proposal_block_from_template(
+                    // Observe the returned RPC object, including its actual parent,
+                    // citation, long-poll identifier and display-order default roots.
+                    // A returned template is not a mined or accepted block.
+                    network_trace::finality::feedback(|| format!("Template {}", serde_json::json!({
+                        "parent": template.previous_block_hash().to_string(),
+                        "longpollid": template.long_poll_id().to_string(),
+                        "height": template.height(),
+                        "defaultroots": template.default_roots(),
+                        "citation": template.fat_pointer_to_tfc.points_at_block_hash().to_string(),
+                        "citation_height": template.fat_pointer_to_tfc.get_vote_template().height.0,
+                        "citation_round": template.fat_pointer_to_tfc.get_vote_template().round,
+                        "fat_pointer_digest": hex::encode(zebra_chain::block::fat_pointer_digest(&template.fat_pointer_to_tfc)),
+                    })));
+                    let block = zebra_rpc::proposal_block_from_template(
                         &template,
                         zebra_rpc::client::BlockTemplateTimeSource::CurTime,
                         rpc_impl.network(),
                     )
-                    .map_err(|err| format!("the template does not make a block: {err}"))
+                    .map_err(|err| format!("the template does not make a block: {err}"))?;
+                    network_trace::finality::feedback(|| format!("TemplateBlock {}", serde_json::json!({
+                        "longpollid": template.long_poll_id().to_string(),
+                        "hash": block.hash().to_string(),
+                        "parent": block.header.previous_block_hash.to_string(),
+                        "height": block.coinbase_height().map(|height| height.0),
+                    })));
+                    Ok(block)
                 }) as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
             }));
 
@@ -854,7 +1082,7 @@ impl StartCmd {
         let rpc_task_handle = if config.rpc.listen_addr.is_some() {
             RpcServer::start(rpc_impl.clone(), config.rpc.clone())
                 .await
-                .expect("server should start")
+                .map_err(rpc_startup_error)?
         } else {
             tokio::spawn(std::future::pending().in_current_span())
         };
@@ -915,13 +1143,35 @@ impl StartCmd {
             }
         };
 
+        let lightwalletd_rpc_task_handle = {
+            if let Some(lightwalletd_listen_addr) = config.rpc.lightwalletd_listen_addr {
+                info!("spawning lightwalletd gRPC server");
+                let (lightwalletd_rpc_task_handle, _listen_addr) =
+                    zebra_rpc::lightwalletd::server::init(
+                        lightwalletd_listen_addr,
+                        rpc_impl.clone(),
+                        read_only_state_service.clone(),
+                        mempool.clone(),
+                        latest_chain_tip.clone(),
+                        mempool_transaction_subscriber.clone(),
+                        config.network.network.clone(),
+                    )
+                    .await
+                    .map_err(|err| eyre!(err))?;
+
+                lightwalletd_rpc_task_handle
+            } else {
+                tokio::spawn(std::future::pending().in_current_span())
+            }
+        };
+
         // Start concurrent tasks which don't add load to other tasks
         info!("spawning block gossip task");
         let block_gossip_task_handle = tokio::spawn(
             sync::gossip_best_tip_block_hashes(
                 sync_status.clone(),
                 chain_tip_change.clone(),
-                peer_set.clone(),
+                block_advertiser,
                 Some(submit_block_channel.receiver()),
             )
             .in_current_span(),
@@ -943,15 +1193,13 @@ impl StartCmd {
             };
 
         info!("spawning mempool queue checker task");
-        let mempool_queue_checker_task_handle = mempool::QueueChecker::spawn(mempool.clone());
+        let mempool_queue_checker_task_handle =
+            mempool::QueueChecker::spawn(mempool.clone(), mempool_transaction_verified);
 
         info!("spawning mempool transaction gossip task");
         let tx_gossip_task_handle = tokio::spawn(
-            mempool::gossip_mempool_transaction_id(
-                mempool_transaction_subscriber.subscribe(),
-                peer_set.clone(),
-            )
-            .in_current_span(),
+            mempool::gossip_mempool_transaction_id(mempool_change_receiver, peer_set.clone())
+                .in_current_span(),
         );
 
         info!("spawning delete old databases task");
@@ -969,9 +1217,21 @@ impl StartCmd {
                 latest_chain_tip.clone(),
                 sync_status.clone(),
                 chain_tip_metrics_sender,
+                config.health.ready_max_tip_age,
             )
             .in_current_span(),
         );
+
+        // Like the health endpoint, this task only reports metrics, so Zebra doesn't stop when it exits.
+        info!("spawning tip block delay metrics task");
+        node_context::set_network(&config.network.network);
+        let tip_delay_task_handle =
+            tokio::spawn(record_tip_block_delay(chain_tip_change.clone()).in_current_span());
+
+        // Like the tip block delay task, this task only reports metrics.
+        info!("spawning process memory metrics task");
+        let process_memory_task_handle =
+            tokio::spawn(crate::components::metrics::record_process_memory().in_current_span());
 
         // Start health server if configured
         info!("initializing health endpoints");
@@ -1010,7 +1270,7 @@ impl StartCmd {
         let syncer_task_handle = if is_regtest || is_crosslink_testnet {
             // Genesis is committed by new_network at startup: it owns the block writer, so no
             // one else can. See the genesis handling in `new_network::sync`.
-            tokio::spawn(std::future::pending().in_current_span())
+            tokio::spawn(syncer.follow_new_network().in_current_span())
         } else {
             tokio::spawn(syncer.sync().in_current_span())
         };
@@ -1069,6 +1329,7 @@ impl StartCmd {
 
         pin!(rpc_task_handle);
         pin!(indexer_rpc_task_handle);
+        pin!(lightwalletd_rpc_task_handle);
         pin!(syncer_task_handle);
         pin!(block_gossip_task_handle);
         pin!(block_notify_task_handle);
@@ -1156,6 +1417,13 @@ impl StartCmd {
                     Ok(())
                 }
 
+                lightwalletd_rpc_join_result = &mut lightwalletd_rpc_task_handle => {
+                    let lightwalletd_rpc_server_result = lightwalletd_rpc_join_result
+                        .expect("unexpected panic in the lightwalletd gRPC task");
+                    info!(?lightwalletd_rpc_server_result, "lightwalletd gRPC task exited");
+                    Ok(())
+                }
+
                 sync_result = &mut syncer_task_handle => sync_result
                     .expect("unexpected panic in the syncer task")
                     .map(|_| info!("syncer task exited")),
@@ -1201,7 +1469,7 @@ impl StartCmd {
                 state_checkpoint_verify_result = &mut state_checkpoint_verify_handle_fused => {
                     state_checkpoint_verify_result
                         .unwrap_or_else(|_| panic!(
-                            "unexpected panic checking previous state followed the best chain"));
+                            "unexpected panic in checkpoint validation or Orchard tree precomputation"));
 
                     exit_when_task_finishes = false;
                     Ok(())
@@ -1254,6 +1522,8 @@ impl StartCmd {
         rpc_task_handle.abort();
         rpc_tx_queue_handle.abort();
         health_task_handle.abort();
+        tip_delay_task_handle.abort();
+        process_memory_task_handle.abort();
         syncer_task_handle.abort();
         block_gossip_task_handle.abort();
         block_notify_task_handle.abort();
@@ -1354,6 +1624,8 @@ impl config::Override<ZebradConfig> for StartCmd {
             config.tracing.filter = Some(self.filters.join(","));
         }
 
+        config.state.proof_program = crate::certificate_proofs::program();
+
         if let Some(limit) = self.max_bft_addresses {
             config.state.network_max_bft_addresses = limit;
         }
@@ -1385,6 +1657,14 @@ impl config::Override<ZebradConfig> for StartCmd {
         }
 
         Self::lightwallet_server_listen(&config).map_err(std::io::Error::other)?;
+        let pools = &mut config.mempool.reject_shielded_pools;
+        pools.extend(&self.reject_shielded_pool);
+        check_miner_address_receivers(&config)?;
+
+        config
+            .consensus
+            .shielded_pool_freezes(&config.network.network)
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
 
         if config.zcashd_compat.enabled && config.zcashd_compat.manage_zcashd {
             zcashd_compat::reject_peer_selection_extra_args(
@@ -1420,28 +1700,21 @@ mod tests {
     use crate::components::zcashd_compat;
     use crate::config::ZebradConfig;
 
-    fn seed_config(root: &std::path::Path) -> ZebradConfig {
-        let mut config = ZebradConfig::default();
-        config.state.cache_dir = root.join("cache");
-        config.state.ephemeral = true;
-        config.state.seed_file = Some(root.join("identity/secret.seed"));
-        config
+    /// A Regtest listen address on port 0 keeps port 0 under any nextest slot, so the OS
+    /// still chooses a free port.
+    #[test]
+    fn regtest_port_zero_stays_zero_under_a_nextest_slot() {
+        let addr: std::net::SocketAddr = "127.0.0.1:0".parse().expect("an address");
+        assert_eq!(super::regtest_slot_addr(addr, 13), addr);
     }
 
-    /// v20 shipped loading the migrated seed, then looking for one in the old cache place and
-    /// making up a new wallet and finalizer key when none was there.
+    /// As `regtest_port_zero_stays_zero_under_a_nextest_slot`, with a fixed port: it moves 7
+    /// ports per slot.
     #[test]
-    fn a_migrated_node_runs_with_its_migrated_seed() {
-        let root = tempfile::tempdir().unwrap();
-        let config = seed_config(root.path());
-        let legacy = config.state.cache_dir.join("secret.seed");
-        std::fs::create_dir_all(&config.state.cache_dir).unwrap();
-        std::fs::write(&legacy, [7; 32]).unwrap();
-        std::fs::write(config.state.cache_dir.join("chain-data"), b"state").unwrap();
-        crate::seed::migrate(&config).unwrap();
-        assert!(!crate::seed::is_new(&config).unwrap());
-        assert_eq!(crate::seed::load(&config).unwrap().bytes, [7; 32]);
-        assert!(!legacy.exists());
+    fn regtest_port_zero_stays_zero_under_a_nextest_slot_control() {
+        let addr: std::net::SocketAddr = "127.0.0.1:18344".parse().expect("an address");
+        assert_eq!(super::regtest_slot_addr(addr, 13).to_string(), "127.0.0.1:18435");
+        assert_eq!(super::regtest_slot_addr(addr, 0), addr);
     }
 
     /// lightwallet_server serves loopback on the P2P port + 10001 and + 10000 by default,
@@ -1731,6 +2004,210 @@ mod tests {
         );
     }
 
+    /// Zebra refuses to start with a configured shielded pool freeze height at or below the last
+    /// checkpoint, including when checkpoint sync is off, and starts with a higher one.
+    #[test]
+    fn configured_shielded_pool_freeze_heights_are_checked_at_startup() {
+        for checkpoint_sync in [true, false] {
+            let mut config = ZebradConfig::default();
+            config.consensus.checkpoint_sync = checkpoint_sync;
+            let max_checkpoint = config.network.network.checkpoint_list().max_height();
+
+            config.consensus.shielded_pool_freeze_heights.ironwood = Some(max_checkpoint);
+            let error = StartCmd::default()
+                .override_config(config.clone())
+                .expect_err("the height is at the last checkpoint");
+            let error = format!("{error:?}");
+            assert!(
+                error.contains("consensus.shielded_pool_freeze_heights.ironwood")
+                    && error.contains("at or below the last checkpoint"),
+                "{error}"
+            );
+
+            config.consensus.shielded_pool_freeze_heights.ironwood = max_checkpoint + 1;
+            let config = StartCmd::default()
+                .override_config(config)
+                .expect("the height is above the last checkpoint");
+            let freezes = config
+                .consensus
+                .shielded_pool_freezes(&config.network.network)
+                .expect("the height is valid");
+            assert_eq!(
+                freezes.heights().collect::<Vec<_>>(),
+                [(max_checkpoint + 1).unwrap()]
+            );
+        }
+    }
+
+    /// Zebra refuses to start when `mempool.reject_shielded_pools`, with the pools that
+    /// `--reject-shielded-pool` adds to it, leaves `mining.miner_address` without a receiver to pay.
+    #[test]
+    fn rejected_shielded_pools_need_a_miner_address_receiver_outside_them() {
+        use zebra_chain::parameters::{
+            testnet::ConfiguredActivationHeights,
+            Network,
+            NetworkKind::{self, Mainnet},
+            NetworkUpgrade,
+        };
+        use zebra_rpc::config::mining::{default_miner_address, MinerAddressType};
+
+        use crate::components::mempool::config::ShieldedPool::{self, Ironwood, Orchard, Sapling};
+
+        // Unified addresses with only an Orchard receiver, and with an Orchard and a Sapling one.
+        const ORCHARD: &str = "u1hmfjpqdxaec3mvqypl7fkqcy53u438csydljpuepsfs7jx6sjwyznuzlna8qsslj3tg6sn9ua4q653280aqv4m2fjd4csptwxq3fjpwy";
+        const SHIELDED: &str = "u1447hfyu2pd04u5tpxzwt383pnvlvkscun86qjaduvpnk34w2j83usfuyd68s5l7h03x6q5hl0dncgl0js73h5wcw8phcurtp6mue5kegek20me0cql39xh666gn0pp2qv8lcdvvgsqwy5ameux6usxuq88ds0wht0kzu75275cg56cw2";
+        let unified = default_miner_address(Mainnet, &MinerAddressType::Unified);
+        let sapling = default_miner_address(Mainnet, &MinerAddressType::Sapling);
+        // A Sapling receiver is paid only on a network that doesn't schedule NU8 (ZIP 219).
+        let pays_sapling = NetworkUpgrade::Nu8
+            .activation_height(&Network::Mainnet)
+            .is_none();
+
+        let cases: [(Option<&str>, &[ShieldedPool], bool); 8] = [
+            (None, &[Sapling, Orchard, Ironwood], true),
+            (Some(unified), &[Sapling, Orchard, Ironwood], true),
+            (Some(sapling), &[Orchard, Ironwood], pays_sapling),
+            (Some(sapling), &[Sapling], false),
+            (Some(ORCHARD), &[Sapling, Orchard], true),
+            (Some(ORCHARD), &[Ironwood], false),
+            (Some(SHIELDED), &[Orchard, Ironwood], pays_sapling),
+            (Some(SHIELDED), &[Sapling, Ironwood], false),
+        ];
+        for (address, pools, starts) in cases {
+            let mut config = ZebradConfig::default();
+            config.mining.miner_address = address.map(|address| address.parse().unwrap());
+            config.mempool.reject_shielded_pools = pools.to_vec();
+
+            let result = StartCmd::default().override_config(config);
+            assert_eq!(result.is_ok(), starts, "{address:?}, {pools:?}: {result:?}");
+        }
+
+        // An Orchard receiver is paid into the Orchard pool on a network that never activates
+        // NU6.3, and into the Ironwood pool on a network that does.
+        const REGTEST_ORCHARD: &str = "uregtest1pszqlgxaf5w8mu2yd9uygg8cswp0ec4f7eejqnqc35tztw4tk0sxnt3pym2f3s2872cy2ruuc5n8y9cen5q6ngzlmzu8ztrjesv8zm9j";
+        let heights = |nu6_3| ConfiguredActivationHeights {
+            nu6_2: Some(1),
+            nu6_3,
+            ..Default::default()
+        };
+        for (nu6_3, pool, starts) in [
+            (None, Ironwood, true),
+            (None, Orchard, false),
+            (Some(10), Orchard, true),
+            (Some(10), Ironwood, false),
+        ] {
+            let mut config = ZebradConfig::default();
+            config.network.network = Network::new_regtest(heights(nu6_3).into());
+            config.mining.miner_address = Some(REGTEST_ORCHARD.parse().unwrap());
+            config.mempool.reject_shielded_pools = vec![pool];
+
+            let result = StartCmd::default().override_config(config);
+            assert_eq!(result.is_ok(), starts, "{nu6_3:?}, {pool:?}: {result:?}");
+        }
+
+        // ZIP 219 closes the Sapling pool to coinbase outputs from NU8, so a network that schedules
+        // NU8 refuses a miner address with only a Sapling receiver, whatever the list.
+        let sapling = default_miner_address(NetworkKind::Regtest, &MinerAddressType::Sapling);
+        let unified = default_miner_address(NetworkKind::Regtest, &MinerAddressType::Unified);
+        let heights = |nu8| ConfiguredActivationHeights {
+            nu7: Some(5),
+            nu8,
+            ..Default::default()
+        };
+        for (nu8, address, starts) in [
+            (None, sapling, true),
+            (Some(10), sapling, false),
+            (Some(10), unified, true),
+        ] {
+            let mut config = ZebradConfig::default();
+            config.network.network = Network::new_regtest(heights(nu8).into());
+            config.mining.miner_address = Some(address.parse().unwrap());
+
+            let result = StartCmd::default().override_config(config);
+            assert_eq!(result.is_ok(), starts, "{nu8:?}, {address}: {result:?}");
+            if let Err(error) = result {
+                let error = format!("{error:?}");
+                assert!(
+                    error.contains("at height 10") && error.contains("(ZIP 219)"),
+                    "{error}"
+                );
+            }
+        }
+
+        // An address that no block template can pay without the list is not refused for the list:
+        // a default Regtest never activates NU5, so it never pays an Orchard receiver.
+        let mut config = ZebradConfig::default();
+        config.network.network = Network::new_regtest(Default::default());
+        config.mining.miner_address = Some(REGTEST_ORCHARD.parse().unwrap());
+        config.mempool.reject_shielded_pools = vec![Sapling];
+        assert!(StartCmd::default().override_config(config).is_ok());
+
+        let parse = |flags: &str| <StartCmd as clap::Parser>::try_parse_from(flags.split(' '));
+        let mut config = ZebradConfig::default();
+        config.mining.miner_address = Some(SHIELDED.parse().unwrap());
+        let flags = "start --reject-shielded-pool orchard,sapling --reject-shielded-pool ironwood";
+        // The error names the pools as the config and the flag do.
+        let error = parse(flags).unwrap().override_config(config).unwrap_err();
+        let error = format!("{error:?}");
+        assert!(
+            error.contains("lists orchard, sapling, ironwood, which"),
+            "{error}"
+        );
+        assert!(parse("start --reject-shielded-pool sprout").is_err());
+    }
+
+    /// `--reject-shielded-pool` adds to the pools that `mempool.reject_shielded_pools` already
+    /// lists, also when both name a pool, and the startup check sees the pools of both. A
+    /// transparent miner address starts with every pool listed.
+    #[test]
+    fn reject_shielded_pool_flag_adds_to_the_configured_pools() {
+        use zebra_chain::parameters::NetworkKind::Mainnet;
+        use zebra_rpc::config::mining::{default_miner_address, MinerAddressType};
+
+        use crate::components::mempool::config::ShieldedPool::{self, Ironwood, Orchard, Sapling};
+
+        // A unified address with an Orchard and a Sapling receiver, and no transparent one.
+        const SHIELDED: &str = "u1447hfyu2pd04u5tpxzwt383pnvlvkscun86qjaduvpnk34w2j83usfuyd68s5l7h03x6q5hl0dncgl0js73h5wcw8phcurtp6mue5kegek20me0cql39xh666gn0pp2qv8lcdvvgsqwy5ameux6usxuq88ds0wht0kzu75275cg56cw2";
+        let unified = default_miner_address(Mainnet, &MinerAddressType::Unified);
+        let transparent = default_miner_address(Mainnet, &MinerAddressType::Transparent);
+
+        let start = |flags: &str, address: &str, pools: &[ShieldedPool]| {
+            let mut config = ZebradConfig::default();
+            config.mining.miner_address = Some(address.parse().unwrap());
+            config.mempool.reject_shielded_pools = pools.to_vec();
+            <StartCmd as clap::Parser>::try_parse_from(flags.split(' '))
+                .unwrap()
+                .override_config(config)
+        };
+
+        // Sapling is in the config and in the flag.
+        let config = start(
+            "start --reject-shielded-pool sapling,ironwood",
+            unified,
+            &[Sapling],
+        )
+        .expect("the unified address has a transparent receiver");
+        let pools = config.mempool.reject_shielded_pools;
+        assert!(
+            pools.contains(&Sapling) && pools.contains(&Ironwood),
+            "{pools:?}"
+        );
+        assert!(!pools.contains(&Orchard), "{pools:?}");
+
+        // The Orchard receiver can still be paid into Ironwood until the flag rejects it.
+        assert!(start("start", SHIELDED, &[Sapling]).is_ok());
+        let error = start(
+            "start --reject-shielded-pool ironwood",
+            SHIELDED,
+            &[Sapling],
+        )
+        .expect_err("no receiver is left");
+        let error = format!("{error:?}");
+        assert!(error.contains("lists sapling, ironwood, which"), "{error}");
+
+        assert!(start("start", transparent, &[Sapling, Orchard, Ironwood]).is_ok());
+    }
+
     #[test]
     fn zcashd_compat_supervisor_shutdown_timeout_matches_config() {
         let mut config = ZebradConfig::default();
@@ -1785,5 +2262,49 @@ mod tests {
         assert!(!StartCmd::zcashd_compat_supervisor_should_exit(Err(
             join_err
         )));
+    }
+
+    /// Startup refuses a miner address whose only receiver is a post-quantum (PQ) receiver on a
+    /// network that doesn't schedule NU8, because only a V7 coinbase transaction can pay one. It
+    /// accepts the address on a network that schedules NU8.
+    #[test]
+    fn startup_refuses_a_pq_only_miner_address_without_nu8() {
+        use zebra_chain::{
+            parameters::{testnet::ConfiguredActivationHeights, Network, NetworkKind},
+            transparent::{pq_address, PqScheme},
+        };
+
+        let pq_only = |kind| pq_address::encode(kind, PqScheme::BONSAI.to_u8(), &[7; 32]);
+        let config = |network: Network, address: String| {
+            let mut config = ZebradConfig::default();
+            config.mining.miner_address = Some(address.parse().expect("the address parses"));
+            config.network.network = network;
+            config
+        };
+
+        let regtest = |nu8| {
+            Network::new_regtest(
+                ConfiguredActivationHeights {
+                    nu7: Some(1),
+                    nu8,
+                    ..Default::default()
+                }
+                .into(),
+            )
+        };
+
+        let error = super::check_miner_address_receivers(&config(
+            regtest(None),
+            pq_only(NetworkKind::Regtest),
+        ))
+        .expect_err("the network doesn't schedule NU8")
+        .to_string();
+        assert!(error.contains("(ZIP 273)"), "{error}");
+
+        super::check_miner_address_receivers(&config(
+            regtest(Some(2)),
+            pq_only(NetworkKind::Regtest),
+        ))
+        .expect("a coinbase pays the PQ receiver from NU8");
     }
 }

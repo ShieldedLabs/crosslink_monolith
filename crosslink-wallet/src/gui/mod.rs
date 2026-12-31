@@ -9,6 +9,11 @@ use style::*;
 mod ui;
 use ui::*;
 
+mod text_edit;
+use text_edit::{Mods, Platform, TextInput, PLATFORM};
+
+mod native;
+
 mod fontello_icons;
 use fontello_icons::*;
 
@@ -94,20 +99,29 @@ pub mod keys {
     pub const KEY_EQUAL: u32     = 13;
     pub const KEY_BACKSPACE: u32 = 14;
     pub const KEY_TAB: u32       = 15;
-    pub const KEY_J: u32         = 36;
+    pub const KEY_E: u32         = 18;
+    pub const KEY_Y: u32         = 21;
     pub const KEY_ENTER: u32     = 28;
     pub const KEY_LEFTCTRL: u32  = 29;
     pub const KEY_A: u32         = 30;
-    pub const KEY_X: u32         = 45;
-    pub const KEY_C: u32         = 46;
+    pub const KEY_D: u32         = 32;
+    pub const KEY_F: u32         = 33;
+    pub const KEY_H: u32         = 35;
+    pub const KEY_J: u32         = 36;
+    pub const KEY_K: u32         = 37;
     pub const KEY_LEFTSHIFT: u32 = 42;
+    pub const KEY_Z: u32         = 44;
+    pub const KEY_B: u32         = 48;
     pub const KEY_RIGHTSHIFT: u32 = 54;
+    pub const KEY_LEFTALT: u32   = 56;
     pub const KEY_SPACE: u32     = 57;
+    pub const KEY_F10: u32       = 68;
     pub const KEY_F3: u32        = 61;
     pub const KEY_F4: u32        = 62;
     pub const KEY_F5: u32        = 63;
     pub const KEY_F8: u32        = 66;
     pub const KEY_RIGHTCTRL: u32 = 97;
+    pub const KEY_RIGHTALT: u32  = 100;
     pub const KEY_HOME: u32      = 102;
     pub const KEY_UP: u32        = 103;
     pub const KEY_PAGEUP: u32    = 104;
@@ -116,7 +130,11 @@ pub mod keys {
     pub const KEY_END: u32       = 107;
     pub const KEY_DOWN: u32      = 108;
     pub const KEY_PAGEDOWN: u32  = 109;
+    pub const KEY_INSERT: u32    = 110;
     pub const KEY_DELETE: u32    = 111;
+    pub const KEY_LEFTMETA: u32  = 125;
+    pub const KEY_RIGHTMETA: u32 = 126;
+    pub const KEY_MENU: u32      = 127;
 }
 
 /// The shape the pointer should take over a widget. softer_gui can hide the
@@ -142,6 +160,8 @@ use swash::{scale::ScaleContext, text, FontRef};
 // every use.
 pub const STAKING_PERIOD: u64 = wallet::STAKING_PERIOD as u64;
 pub const STAKING_DAY_WINDOW: u64 = wallet::STAKING_DAY_WINDOW as u64;
+/// The height staking opens at, which starts a staking day. The calendar's days before it take no staking actions.
+pub const STAKING_FROM_H: u64 = zcash_protocol::consensus::CROSSLINK_ACTIVATION_HEIGHT as u64;
 /// The target time between blocks, for turning a height into a rough time from now.
 pub const BLOCK_SECONDS: u64 = 25;
 
@@ -800,7 +820,11 @@ struct InputCtx {
     mouse_moved:                 bool,
     should_process_mouse_events: bool,
 
-    inflight_text_input:      Vec<char>,
+    /// Keys, text and clipboard requests since the last frame drawn, in the order they came, for
+    /// the focused text box: "a, Left, b" within one frame has to come out as "ba".
+    typed: Vec<TextInput>,
+    /// Seconds since the window opened. A scripted window's frames count it.
+    time: f64,
 
     this_mouse_pos: (isize, isize),
     last_mouse_pos: (isize, isize),
@@ -823,7 +847,6 @@ struct InputCtx {
     keys_down2:      u128,
     keys_pressed2:   u128,
     keys_released2:  u128,
-    text_input:     Option<Vec<char>>,
 
     clipboard: softer_gui::Clipboard,
 }
@@ -915,6 +938,15 @@ impl InputCtx {
         }
     }
 
+    fn mods(&self) -> Mods {
+        Mods {
+            shift: self.key_held(keys::KEY_LEFTSHIFT) || self.key_held(keys::KEY_RIGHTSHIFT),
+            ctrl:  self.key_held(keys::KEY_LEFTCTRL)  || self.key_held(keys::KEY_RIGHTCTRL),
+            alt:   self.key_held(keys::KEY_LEFTALT)   || self.key_held(keys::KEY_RIGHTALT),
+            meta:  self.key_held(keys::KEY_LEFTMETA)  || self.key_held(keys::KEY_RIGHTMETA),
+        }
+    }
+
     fn mouse_pos(&self) -> (isize, isize) {
         return self.this_mouse_pos;
     }
@@ -936,10 +968,12 @@ impl InputCtx {
     }
 
     fn get_from_clipboard(&self) -> Option<String> {
+        if !self.clipboard.available() { return script::CLIPBOARD.lock().unwrap().clone(); }
         return Some(self.clipboard.get()?);
     }
 
     fn send_to_clipboard(&self, text: &str) -> bool {
+        if !self.clipboard.available() { *script::CLIPBOARD.lock().unwrap() = Some(text.to_string()); return true; }
         return self.clipboard.set(text);
     }
 }
@@ -1265,7 +1299,8 @@ pub fn main_thread_run_program_ex(mut gui: Window, wallet_state: Arc<Mutex<walle
         mouse_moved: false,
         should_process_mouse_events: true,
 
-        inflight_text_input:      Vec::new(),
+        typed: Vec::new(),
+        time: 0.0,
 
         this_mouse_pos: (0, 0),
         last_mouse_pos: (0, 0),
@@ -1282,8 +1317,6 @@ pub fn main_thread_run_program_ex(mut gui: Window, wallet_state: Arc<Mutex<walle
         keys_down2:     0,
         keys_pressed2:  0,
         keys_released2: 0,
-
-        text_input: None,
 
         clipboard: gui.clipboard(),
     };
@@ -1361,6 +1394,8 @@ pub fn main_thread_run_program_ex(mut gui: Window, wallet_state: Arc<Mutex<walle
     // frame periods, ask for one. `request_frame` is a no-op inside softer_gui
     // while a present is in flight or a RENDER is pending, so asking costs nothing.
     let mut last_render = Instant::now();
+    let opened = Instant::now();
+    if matches!(gui, Window::Os(_)) { native::see_every_press(); }
     // Window scale factor, from softer_gui's RENDER events; 1.0 until the first arrives.
     let mut dpi_scale: f64 = 1.0;
 
@@ -1391,27 +1426,21 @@ pub fn main_thread_run_program_ex(mut gui: Window, wallet_state: Arc<Mutex<walle
             match ev.kind {
                 EVENT_CLOSE => break 'app,
 
-                EVENT_TEXT => {
-                    input_ctx.inflight_text_input.extend(
-                        ev.text().iter().copied().filter(|c| *c >= ' ' && *c != '\u{7f}')
-                    );
-                }
+                EVENT_TEXT => input_ctx.typed.extend(ev.text().iter().map(|c| TextInput::Char(*c))),
 
-                EVENT_COPYPASTE => match ev.action {
-                    // softer_gui recognises the chord and reports the intent; the
-                    // selection itself is still ours to fetch.
-                    CP_PASTE => {
-                        if let Some(text) = input_ctx.get_from_clipboard() {
-                            if data.textboxes.get(&ui.nav_id).is_some_and(|field| field.lines > 1) {
-                                input_ctx.inflight_text_input.extend(text.split_whitespace().collect::<Vec<_>>().join(" ").chars());
-                            } else {
-                                input_ctx.inflight_text_input.extend(text.chars().filter(|c| *c >= ' ' && *c != '\u{7f}'));
-                            }
+                EVENT_COPYPASTE => {
+                    // softer_gui also reports these for AltGr and a letter, and on macOS for
+                    // Control and a letter, neither of which is a shortcut.
+                    let mods = input_ctx.mods();
+                    if !mods.alt && (mods.meta || PLATFORM != Platform::Mac) {
+                        match ev.action {
+                            CP_COPY  => input_ctx.typed.push(TextInput::Copy),
+                            CP_CUT   => input_ctx.typed.push(TextInput::Cut),
+                            CP_PASTE => input_ctx.typed.push(TextInput::Paste),
+                            _ => {}
                         }
                     }
-                    CP_COPY | CP_CUT => {}   // the widgets act on their own selection
-                    _ => {}
-                },
+                }
 
                 EVENT_AXES => {
                     for a in ev.axes() {
@@ -1463,6 +1492,16 @@ pub fn main_thread_run_program_ex(mut gui: Window, wallet_state: Arc<Mutex<walle
                     input_ctx.keys_released2 |= was_down2 & !now2;
                     input_ctx.keys_down1 = now1;
                     input_ctx.keys_down2 = now2;
+                    let (new1, new2) = (now1 & !was_down1, now2 & !was_down2);
+                    if (new1 | new2) != 0 {
+                        let mods = input_ctx.mods();
+                        for code in 0u32..256 {
+                            let Some((high, bit)) = key_bit(code) else { continue };
+                            if (if high { new2 } else { new1 }) & bit == 0 { continue; }
+                            let key = if matches!(gui, Window::Os(_)) { native::layout_key(code) } else { code };
+                            input_ctx.typed.push(TextInput::Key(key, mods));
+                        }
+                    }
                     was_down1 = now1;
                     was_down2 = now2;
 
@@ -1475,6 +1514,10 @@ pub fn main_thread_run_program_ex(mut gui: Window, wallet_state: Arc<Mutex<walle
 
                 EVENT_RENDER => {
                     last_render = Instant::now();
+                    input_ctx.time = match gui {
+                        Window::Os(_) => opened.elapsed().as_secs_f64(),
+                        Window::Script(_) => input_ctx.time + ev.dt_fs as f64 / 1e15,
+                    };
                     if ev.scale_fx != 0 { dpi_scale = ev.scale_fx as f64 / 65536.0; }
                     if ev.dt_fs != 0 { frame_period_fs = ev.dt_fs; }
                     if ev.width as usize != last_window_size.0 || ev.height as usize != last_window_size.1 {
@@ -1498,13 +1541,9 @@ pub fn main_thread_run_program_ex(mut gui: Window, wallet_state: Arc<Mutex<walle
 
                         did_window_resize = false;
 
-                        input_ctx.text_input = if input_ctx.inflight_text_input.is_empty() {
-                            None
-                        } else {
-                            Some(input_ctx.inflight_text_input.clone())
-                        };
-
-                        is_anything_happening_at_all_in_any_way |= !input_ctx.inflight_text_input.is_empty();
+                        is_anything_happening_at_all_in_any_way |= !input_ctx.typed.is_empty();
+                        is_anything_happening_at_all_in_any_way |= input_ctx.time >= ui.caret_flip_at;
+                        is_anything_happening_at_all_in_any_way |= ui.text_drag_scrolls;
 
                      // is_anything_happening_at_all_in_any_way |= input_ctx.mouse_down     != 0;
                         is_anything_happening_at_all_in_any_way |= input_ctx.mouse_pressed  != 0;
@@ -1513,8 +1552,6 @@ pub fn main_thread_run_program_ex(mut gui: Window, wallet_state: Arc<Mutex<walle
                      // is_anything_happening_at_all_in_any_way |= (input_ctx.keys_down1     | input_ctx.keys_down2)     != 0;
                         is_anything_happening_at_all_in_any_way |= (input_ctx.keys_pressed1  | input_ctx.keys_pressed2)  != 0;
                         is_anything_happening_at_all_in_any_way |= (input_ctx.keys_released1 | input_ctx.keys_released2) != 0;
-
-                        input_ctx.inflight_text_input.clear();
 
                         // TODO: Poll Business for spontanious events. E.g. animations are still playing. Or, we recieved new blocks to display et cetera.
                         is_anything_happening_at_all_in_any_way |= viz_gui_anything_happened_at_all(&mut viz_state);
@@ -1611,6 +1648,7 @@ pub fn main_thread_run_program_ex(mut gui: Window, wallet_state: Arc<Mutex<walle
                         ui.draw  = &draw_ctx;
                         ui.dpi_scale = dpi_scale as f32;
                         ui.delta = dt as f32;
+                        ui.real_window = matches!(gui, Window::Os(_));
                         ui::take_zoom_keys(&mut ui);
                         ui.scale = ui.zoom * ui.dpi_scale;
                         ui::resolve_pane_widths(&mut ui);
@@ -1637,7 +1675,8 @@ pub fn main_thread_run_program_ex(mut gui: Window, wallet_state: Arc<Mutex<walle
                             last_frame_finalized_bc_height = new_height;
 
                             let debug_do_anyway = ui.debug && input_ctx.key_pressed(keys::KEY_F4);
-                            if (new_pi as i64 - old_pi as i64).abs() == 1 || debug_do_anyway {
+                            let staking_day_counts = new_pi / 2 * STAKING_PERIOD >= STAKING_FROM_H;
+                            if (staking_day_counts && (new_pi as i64 - old_pi as i64).abs() == 1) || debug_do_anyway {
                                 current_animation_id = new_pi;
                                 current_animation_t = Some(0.0);
                                 if debug_do_anyway {
@@ -2451,6 +2490,7 @@ pub fn main_thread_run_program_ex(mut gui: Window, wallet_state: Arc<Mutex<walle
                         input_ctx.keys_pressed2  = 0;
                         input_ctx.keys_released1 = 0;
                         input_ctx.keys_released2 = 0;
+                        input_ctx.typed.clear();
                     }
                 }
 

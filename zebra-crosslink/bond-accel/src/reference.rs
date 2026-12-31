@@ -39,7 +39,7 @@ impl Exact {
 /// What the runner needs from an ideal: the same actions as a model, with exact answers.
 pub trait Ideal {
     fn create(&mut self, bond: BondId, amount: u64, finalizer: FinId);
-    fn retarget(&mut self, bond: BondId, to: FinId);
+    fn redelegate(&mut self, bond: BondId, to: FinId);
     /// Removes the bond (unbond or burn) and returns its exact value.
     fn remove(&mut self, bond: BondId) -> Exact;
     /// Moves `amount` zats from `finalizer`'s bank into a new bond aimed at it, exactly.
@@ -73,6 +73,12 @@ pub struct Reference {
     /// With `integer_stakes`, still weight commission by exact stakes, counted after banks
     /// convert (the roster-index rule).
     exact_weights: bool,
+    /// A model's paid roster per block, adopted where it differs from this rule's only by
+    /// finalizers within a zat of this rule's last seat (see [`Self::following`]).
+    follow: Option<Vec<Vec<FinId>>>,
+    /// Blocks whose earners held something, but under one zat together: this rule pays them the
+    /// whole bond pool, where a model, whose pool counts whole zats, burns it.
+    pub sub_zat_earning_blocks: u32,
 }
 
 fn fixed(zats: u64) -> BigUint {
@@ -81,7 +87,7 @@ fn fixed(zats: u64) -> BigUint {
 
 impl Reference {
     pub fn new(policy: Policy) -> Self {
-        Reference { policy, bonds: BTreeMap::new(), banks: BTreeMap::new(), last_roster: BTreeSet::new(), pending: BTreeMap::new(), bank_pending: BTreeMap::new(), height: 0, absence: Absence::default(), integer_stakes: false, exact_weights: false }
+        Reference { policy, bonds: BTreeMap::new(), banks: BTreeMap::new(), last_roster: BTreeSet::new(), pending: BTreeMap::new(), bank_pending: BTreeMap::new(), height: 0, absence: Absence::default(), integer_stakes: false, exact_weights: false, follow: None, sub_zat_earning_blocks: 0 }
     }
 
     /// Ranks and weights finalizers by integer stakes, and applies a rate cap or minimum stake to
@@ -96,8 +102,8 @@ impl Reference {
         self.bonds.insert(bond, (fixed(amount), finalizer));
     }
 
-    pub fn retarget(&mut self, bond: BondId, to: FinId) {
-        self.bonds.get_mut(&bond).expect("the workload retargets only active bonds").1 = to;
+    pub fn redelegate(&mut self, bond: BondId, to: FinId) {
+        self.bonds.get_mut(&bond).expect("the workload redelegates only active bonds").1 = to;
     }
 
     pub fn convert(&mut self, bond: BondId, finalizer: FinId, amount: u64) {
@@ -137,6 +143,15 @@ impl Reference {
     /// rule the share pool's `roster_index` implements.
     pub fn with_exact_weights(mut self) -> Self {
         self.exact_weights = true;
+        self
+    }
+
+    /// Seats `rosters[h]`, a model's paid roster at block `h`, where it differs from this rule's
+    /// only by finalizers within a zat of this rule's last seat. A model reads a bank held as
+    /// pool shares up to a zat low, so it breaks an exact tie the other way; from then on the two
+    /// would pay different rosters, and every later comparison would measure that one tie.
+    pub fn following(mut self, rosters: Vec<Vec<FinId>>) -> Self {
+        self.follow = Some(rosters);
         self
     }
 
@@ -183,7 +198,18 @@ impl Reference {
 
     pub fn pay(&mut self, pos_total: u64) {
         let stakes = self.stake_map();
-        let roster = self.roster();
+        let mut roster = self.roster();
+        if let Some(theirs) = self.follow.as_ref().and_then(|rosters| rosters.get(self.height as usize)) {
+            if *theirs != roster && theirs.len() == roster.len() {
+                let last_seat = roster.iter().map(|f| stakes[f].clone()).min().unwrap_or_default();
+                // Both sides of the swap must be near the last seat: whoever the model seats in
+                // this rule's place within a zat of it, and whoever it leaves out within a zat too.
+                let near = |f: &FinId| stakes.get(f).is_some_and(|s| s + fixed(1) >= last_seat && *s <= &last_seat + fixed(1));
+                if theirs.iter().all(|f| roster.contains(f) || near(f)) && roster.iter().all(|f| theirs.contains(f) || near(f)) {
+                    roster = theirs.clone();
+                }
+            }
+        }
         let in_roster: BTreeSet<FinId> = roster.iter().copied().collect();
         self.last_roster = in_roster.clone();
         // The roster index's weights are each member's share count at payout: its stake once its
@@ -227,6 +253,9 @@ impl Reference {
             }
         };
         let periodic = self.policy.compound_period.is_some();
+        if !total.is_zero() && !earner_pool.is_zero() && (&total >> FRAC_BITS).is_zero() {
+            self.sub_zat_earning_blocks += 1;
+        }
         if !total.is_zero() {
             let mut commissions: Vec<(FinId, BigUint)> = Vec::new();
             for (b, (amount, f)) in self.bonds.iter_mut() {
@@ -301,8 +330,8 @@ impl Ideal for Reference {
     fn create(&mut self, bond: BondId, amount: u64, finalizer: FinId) {
         Reference::create(self, bond, amount, finalizer)
     }
-    fn retarget(&mut self, bond: BondId, to: FinId) {
-        Reference::retarget(self, bond, to)
+    fn redelegate(&mut self, bond: BondId, to: FinId) {
+        Reference::redelegate(self, bond, to)
     }
     fn remove(&mut self, bond: BondId) -> Exact {
         Reference::remove(self, bond)

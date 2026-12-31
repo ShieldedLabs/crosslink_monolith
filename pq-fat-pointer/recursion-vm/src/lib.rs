@@ -21,7 +21,8 @@ mod signature;
 #[cfg(test)]
 mod tests;
 
-pub use chain::{Chain, List, line, verify_chain};
+pub use certificate_list::{List, line_of as line};
+pub use chain::{Chain, verify_chain};
 pub use quorum::{MAX_STAKE, prove_quorum, verify_quorum};
 
 use anyhow::{Context, Result, anyhow, ensure};

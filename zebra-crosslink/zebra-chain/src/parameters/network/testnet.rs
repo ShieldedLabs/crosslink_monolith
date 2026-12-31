@@ -1,32 +1,42 @@
 //! Types and implementation for Testnet consensus parameters
 
-use std::{collections::BTreeMap, fmt, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt,
+    sync::{Arc, LazyLock},
+};
 
 use crate::{
-    amount::{Amount, NonNegative},
+    amount::{Amount, NonNegative, MAX_MONEY},
     block::{self, Height, HeightDiff},
     parameters::{
         checkpoint::list::{CheckpointList, TESTNET_CHECKPOINT_LIST},
         constants::{magics, SLOW_START_INTERVAL, SLOW_START_SHIFT},
         network::error::ParametersBuilderError,
-        network_upgrade::{TESTNET_ACTIVATION_HEIGHTS, TESTNET_MINIMUM_DIFFICULTY_START_HEIGHT},
+        network_upgrade::TESTNET_ACTIVATION_HEIGHTS,
         subsidy::{
             constants::mainnet,
             constants::testnet,
             constants::{
                 BLOSSOM_POW_TARGET_SPACING_RATIO, FUNDING_STREAM_RECEIVER_DENOMINATOR,
-                POST_BLOSSOM_HALVING_INTERVAL, PRE_BLOSSOM_HALVING_INTERVAL,
+                NU7_POW_TARGET_SPACING_RATIO, POST_BLOSSOM_HALVING_INTERVAL,
+                PRE_BLOSSOM_HALVING_INTERVAL,
             },
-            funding_stream_address_period, FundingStreamReceiver, FundingStreamRecipient,
-            FundingStreams,
+            cumulative_scheduled_issuance_zatoshis, funding_stream_address_period,
+            height_for_halving, nsm_reissuance_crossing_height, post_nu7_funding_stream_end_height,
+            scheduled_block_subsidy, FundingStreamReceiver, FundingStreamRecipient, FundingStreams,
+            ParameterSubsidy, LN2_SCALED, TESTNET_INITIAL_NSM_VALUE_BALANCE,
         },
-        is_crosslink_testnet, Network, NetworkKind, NetworkUpgrade,
+        is_crosslink_testnet, ConsensusBranchId, Network, NetworkKind, NetworkUpgrade,
     },
     transparent,
     work::difficulty::{ExpandedDifficulty, U256},
 };
 
+mod policies;
+
 use super::magic::Magic;
+use policies::NodePolicies;
 use zcash_primitives::bft::{ZcashCrosslinkParameters, PROTOTYPE_PARAMETERS};
 
 /// Reserved network names that should not be allowed for configured Testnets.
@@ -101,6 +111,11 @@ impl ConfiguredFundingStreamRecipient {
                         .map(ToString::to_string)
                         .to_vec(),
                 ),
+            },
+            FutureDevAndLegalDefenseFund => Self {
+                receiver,
+                numerator: 8,
+                addresses: None,
             },
             Deferred => Self {
                 receiver,
@@ -177,7 +192,19 @@ impl From<&BTreeMap<Height, NetworkUpgrade>> for ConfiguredActivationHeights {
     fn from(activation_heights: &BTreeMap<Height, NetworkUpgrade>) -> Self {
         let mut configured_activation_heights = ConfiguredActivationHeights::default();
 
-        for (height, network_upgrade) in activation_heights {
+        // The map coalesces upgrades at the same height. Restore implicit activations before
+        // Regtest's `for_regtest` fills missing early upgrades from its defaults.
+        let mut configured = activation_heights.iter().peekable();
+        for network_upgrade in NetworkUpgrade::iter() {
+            while configured
+                .peek()
+                .is_some_and(|(_, upgrade)| **upgrade < network_upgrade)
+            {
+                configured.next();
+            }
+            let Some((height, _)) = configured.peek() else {
+                break;
+            };
             let field = match network_upgrade {
                 NetworkUpgrade::BeforeOverwinter => {
                     &mut configured_activation_heights.before_overwinter
@@ -192,25 +219,9 @@ impl From<&BTreeMap<Height, NetworkUpgrade>> for ConfiguredActivationHeights {
                 NetworkUpgrade::Nu6_1 => &mut configured_activation_heights.nu6_1,
                 NetworkUpgrade::Nu6_2 => &mut configured_activation_heights.nu6_2,
                 NetworkUpgrade::Nu6_3 => &mut configured_activation_heights.nu6_3,
-                NetworkUpgrade::FeaturenetUpgrade1 => {
-                    &mut configured_activation_heights.featurenet_upgrade_1
-                }
-                NetworkUpgrade::FeaturenetUpgrade2 => {
-                    &mut configured_activation_heights.featurenet_upgrade_2
-                }
-                NetworkUpgrade::FeaturenetUpgrade3 => {
-                    &mut configured_activation_heights.featurenet_upgrade_3
-                }
-                NetworkUpgrade::FeaturenetUpgrade4 => {
-                    &mut configured_activation_heights.featurenet_upgrade_4
-                }
-                NetworkUpgrade::FeaturenetUpgrade5 => {
-                    &mut configured_activation_heights.featurenet_upgrade_5
-                }
-                NetworkUpgrade::FeaturenetUpgrade6 => {
-                    &mut configured_activation_heights.featurenet_upgrade_6
-                }
                 NetworkUpgrade::Nu7 => &mut configured_activation_heights.nu7,
+                NetworkUpgrade::Nu8 => &mut configured_activation_heights.nu8,
+                NetworkUpgrade::Crosslink => &mut configured_activation_heights.crosslink,
                 #[cfg(zcash_unstable = "zfuture")]
                 NetworkUpgrade::ZFuture => &mut configured_activation_heights.zfuture,
                 NetworkUpgrade::Genesis => continue,
@@ -314,21 +325,31 @@ fn num_funding_stream_addresses_required_for_height_range(
     height_range: &std::ops::Range<Height>,
     network: &Network,
 ) -> usize {
-    1u32.checked_add(funding_stream_address_period(
+    if height_range.is_empty() {
+        return 0;
+    }
+
+    // The two periods are only meaningful relative to each other, so the subtraction is done in
+    // signed arithmetic: see `funding_stream_address_period()`.
+    let last_period = funding_stream_address_period(
         height_range
             .end
             .previous()
             .expect("end height must be above start height and genesis height"),
         network,
-    ))
-    .expect("no overflow should happen in this sum")
-    .checked_sub(funding_stream_address_period(height_range.start, network))
-    .expect("no overflow should happen in this sub") as usize
+    );
+    let first_period = funding_stream_address_period(height_range.start, network);
+
+    usize::try_from(1 + last_period - first_period)
+        .expect("a height range's last address period is at or after its first")
 }
 
 /// Checks that the provided [`FundingStreams`] has sufficient recipient addresses for the
 /// funding stream address period of the provided [`Network`].
-fn check_funding_stream_address_period(funding_streams: &FundingStreams, network: &Network) {
+fn check_funding_stream_address_period(
+    funding_streams: &FundingStreams,
+    network: &Network,
+) -> Result<(), ParametersBuilderError> {
     let expected_min_num_addresses = if is_crosslink_testnet {
         1
     } else {
@@ -339,18 +360,18 @@ fn check_funding_stream_address_period(funding_streams: &FundingStreams, network
     };
 
     for (&receiver, recipient) in funding_streams.recipients() {
-        if receiver == FundingStreamReceiver::Deferred {
-            // The `Deferred` receiver doesn't need any addresses.
+        if !receiver.requires_address() {
             continue;
         }
 
         let num_addresses = recipient.addresses().len();
-        assert!(
-            num_addresses >= expected_min_num_addresses,
-            "recipients must have a sufficient number of addresses for height range, \
-             minimum num addresses required: {expected_min_num_addresses}, only {num_addresses} were provided.\
-             receiver: {receiver:?}, recipient: {recipient:?}"
-        );
+        if num_addresses < expected_min_num_addresses {
+            return Err(ParametersBuilderError::InsufficientFundingStreamAddresses {
+                receiver,
+                required: expected_min_num_addresses,
+                provided: num_addresses,
+            });
+        }
 
         for address in recipient.addresses() {
             assert_eq!(
@@ -360,6 +381,45 @@ fn check_funding_stream_address_period(funding_streams: &FundingStreams, network
             );
         }
     }
+
+    Ok(())
+}
+
+/// Checks effective funding stream ranges and recipient types for Testnet and Regtest.
+fn check_funding_streams(funding_streams: &[FundingStreams]) -> Result<(), ParametersBuilderError> {
+    for (index, streams) in funding_streams.iter().enumerate() {
+        let range = streams.height_range();
+        if !range.is_empty() {
+            // Pairwise checks avoid allocating for these small startup-only schedules;
+            // sort ranges if configurations grow to contain many funding stream groups.
+            if let Some(previous) = funding_streams[..index].iter().find(|previous| {
+                let previous = previous.height_range();
+                !previous.is_empty() && previous.start < range.end && range.start < previous.end
+            }) {
+                return Err(ParametersBuilderError::OverlappingFundingStreamRanges {
+                    first: previous.height_range().clone(),
+                    second: range.clone(),
+                });
+            }
+        }
+
+        for (&receiver, recipient) in streams.recipients() {
+            if !receiver.requires_address() {
+                continue;
+            }
+            if let Some(&address) = recipient
+                .addresses()
+                .iter()
+                .find(|address| matches!(address, transparent::Address::Tex { .. }))
+            {
+                return Err(ParametersBuilderError::UnsupportedFundingStreamAddress {
+                    receiver,
+                    address,
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Configurable activation heights for Regtest and configured Testnets.
@@ -393,27 +453,15 @@ pub struct ConfiguredActivationHeights {
     /// Activation height for `NU6.3` (Ironwood) network upgrade.
     #[serde(rename = "NU6.3")]
     pub nu6_3: Option<u32>,
-    /// Activation height for the `FeaturenetUpgrade1` network upgrade.
-    #[serde(rename = "FeaturenetUpgrade1")]
-    pub featurenet_upgrade_1: Option<u32>,
-    /// Activation height for the `FeaturenetUpgrade2` network upgrade.
-    #[serde(rename = "FeaturenetUpgrade2")]
-    pub featurenet_upgrade_2: Option<u32>,
-    /// Activation height for the `FeaturenetUpgrade3` network upgrade.
-    #[serde(rename = "FeaturenetUpgrade3")]
-    pub featurenet_upgrade_3: Option<u32>,
-    /// Activation height for the `FeaturenetUpgrade4` network upgrade.
-    #[serde(rename = "FeaturenetUpgrade4")]
-    pub featurenet_upgrade_4: Option<u32>,
-    /// Activation height for the `FeaturenetUpgrade5` network upgrade.
-    #[serde(rename = "FeaturenetUpgrade5")]
-    pub featurenet_upgrade_5: Option<u32>,
-    /// Activation height for the `FeaturenetUpgrade6` network upgrade.
-    #[serde(rename = "FeaturenetUpgrade6")]
-    pub featurenet_upgrade_6: Option<u32>,
     /// Activation height for `NU7` network upgrade.
     #[serde(rename = "NU7")]
     pub nu7: Option<u32>,
+    /// Activation height for `NU8` network upgrade.
+    #[serde(rename = "NU8")]
+    pub nu8: Option<u32>,
+    /// Activation height for the `Crosslink` network upgrade. Without it, no Crosslink consensus
+    /// rule ever holds on the network.
+    pub crosslink: Option<u32>,
     /// Activation height for `ZFuture` network upgrade.
     #[serde(rename = "ZFuture")]
     #[cfg(zcash_unstable = "zfuture")]
@@ -436,13 +484,9 @@ impl ConfiguredActivationHeights {
             nu6_1,
             nu6_2,
             nu6_3,
-            featurenet_upgrade_1,
-            featurenet_upgrade_2,
-            featurenet_upgrade_3,
-            featurenet_upgrade_4,
-            featurenet_upgrade_5,
-            featurenet_upgrade_6,
             nu7,
+            nu8,
+            crosslink,
             #[cfg(zcash_unstable = "zfuture")]
             zfuture,
         } = self;
@@ -452,14 +496,6 @@ impl ConfiguredActivationHeights {
         let blossom = blossom.or(sapling);
         let heartwood = heartwood.or(blossom);
         let canopy = canopy.or(heartwood);
-        let nu5 = nu5.or(canopy);
-        let nu6 = nu6.or(nu5);
-        // Crosslink regtest activates every upgrade through NU6.3 together, like the Crosslink
-        // testnet: the wallet builds transactions against hardcoded parameters that put NU6.3 at
-        // height 1, and `Transaction::VCrosslink` only exists from NU6.3 onward.
-        let nu6_1 = nu6_1.or(nu6);
-        let nu6_2 = nu6_2.or(nu6_1);
-        let nu6_3 = nu6_3.or(nu6_2);
 
         Self {
             before_overwinter,
@@ -473,125 +509,12 @@ impl ConfiguredActivationHeights {
             nu6_1,
             nu6_2,
             nu6_3,
-            featurenet_upgrade_1,
-            featurenet_upgrade_2,
-            featurenet_upgrade_3,
-            featurenet_upgrade_4,
-            featurenet_upgrade_5,
-            featurenet_upgrade_6,
             nu7,
+            nu8,
+            crosslink,
             #[cfg(zcash_unstable = "zfuture")]
             zfuture,
         }
-        .with_default_featurenet_upgrade()
-    }
-
-    /// Schedules each featurenet upgrade at the height the wallet's hardcoded parameters name,
-    /// unless these heights name one already or leave it no room.
-    ///
-    /// A config file written before an upgrade existed lists every height but its own, and
-    /// without the default its node would never activate the upgrade. `FeaturenetUpgrade2` to
-    /// `FeaturenetUpgrade6` stay unscheduled until `TESTNET_FEATURENET_UPGRADE_2_HEIGHT` to
-    /// `TESTNET_FEATURENET_UPGRADE_6_HEIGHT` name a height.
-    pub fn with_default_featurenet_upgrade(mut self) -> Self {
-        use zcash_protocol::consensus::{
-            TESTNET_FEATURENET_UPGRADE_1_HEIGHT, TESTNET_FEATURENET_UPGRADE_2_HEIGHT,
-            TESTNET_FEATURENET_UPGRADE_3_HEIGHT, TESTNET_FEATURENET_UPGRADE_4_HEIGHT,
-            TESTNET_FEATURENET_UPGRADE_5_HEIGHT, TESTNET_FEATURENET_UPGRADE_6_HEIGHT,
-        };
-        let fits_between = |height: u32, before: Option<u32>, after: Option<u32>| {
-            before.is_some_and(|n| n < height) && after.map_or(true, |n| n > height)
-        };
-        let Self { nu6_3, nu7, .. } = self;
-
-        if self.featurenet_upgrade_1.is_none()
-            && fits_between(
-                TESTNET_FEATURENET_UPGRADE_1_HEIGHT,
-                nu6_3,
-                self.featurenet_upgrade_2
-                    .or(self.featurenet_upgrade_3)
-                    .or(self.featurenet_upgrade_4)
-                    .or(self.featurenet_upgrade_5)
-                    .or(self.featurenet_upgrade_6)
-                    .or(nu7),
-            )
-        {
-            self.featurenet_upgrade_1 = Some(TESTNET_FEATURENET_UPGRADE_1_HEIGHT);
-        }
-        if let Some(height) = TESTNET_FEATURENET_UPGRADE_2_HEIGHT {
-            if self.featurenet_upgrade_2.is_none()
-                && fits_between(
-                    height,
-                    self.featurenet_upgrade_1.or(nu6_3),
-                    self.featurenet_upgrade_3
-                        .or(self.featurenet_upgrade_4)
-                        .or(self.featurenet_upgrade_5)
-                        .or(self.featurenet_upgrade_6)
-                        .or(nu7),
-                )
-            {
-                self.featurenet_upgrade_2 = Some(height);
-            }
-        }
-        if let Some(height) = TESTNET_FEATURENET_UPGRADE_3_HEIGHT {
-            if self.featurenet_upgrade_3.is_none()
-                && fits_between(
-                    height,
-                    self.featurenet_upgrade_2
-                        .or(self.featurenet_upgrade_1)
-                        .or(nu6_3),
-                    self.featurenet_upgrade_4.or(self.featurenet_upgrade_5).or(self.featurenet_upgrade_6).or(nu7),
-                )
-            {
-                self.featurenet_upgrade_3 = Some(height);
-            }
-        }
-        if let Some(height) = TESTNET_FEATURENET_UPGRADE_4_HEIGHT {
-            if self.featurenet_upgrade_4.is_none()
-                && fits_between(
-                    height,
-                    self.featurenet_upgrade_3
-                        .or(self.featurenet_upgrade_2)
-                        .or(self.featurenet_upgrade_1)
-                        .or(nu6_3),
-                    self.featurenet_upgrade_5.or(self.featurenet_upgrade_6).or(nu7),
-                )
-            {
-                self.featurenet_upgrade_4 = Some(height);
-            }
-        }
-        if let Some(height) = TESTNET_FEATURENET_UPGRADE_5_HEIGHT {
-            if self.featurenet_upgrade_5.is_none()
-                && fits_between(
-                    height,
-                    self.featurenet_upgrade_4
-                        .or(self.featurenet_upgrade_3)
-                        .or(self.featurenet_upgrade_2)
-                        .or(self.featurenet_upgrade_1)
-                        .or(nu6_3),
-                    self.featurenet_upgrade_6.or(nu7),
-                )
-            {
-                self.featurenet_upgrade_5 = Some(height);
-            }
-        }
-        if let Some(height) = TESTNET_FEATURENET_UPGRADE_6_HEIGHT {
-            if self.featurenet_upgrade_6.is_none()
-                && fits_between(
-                    height,
-                    self.featurenet_upgrade_5
-                        .or(self.featurenet_upgrade_4)
-                        .or(self.featurenet_upgrade_3)
-                        .or(self.featurenet_upgrade_2)
-                        .or(self.featurenet_upgrade_1)
-                        .or(nu6_3),
-                    nu7,
-                )
-            {
-                self.featurenet_upgrade_6 = Some(height);
-            }
-        }
-        self
     }
 }
 
@@ -626,6 +549,20 @@ impl From<bool> for ConfiguredCheckpoints {
     }
 }
 
+/// Returns an error if `upgrade` needs a consensus branch ID and `branch_ids` has none for it.
+///
+/// Every ZIP 221 history tree node commits to its network upgrade's branch ID, so `zebrad` would
+/// panic at the activation block of an upgrade without one. Upgrades before Overwinter need none.
+pub(crate) fn check_branch_id(
+    upgrade: NetworkUpgrade,
+    branch_ids: &HashMap<NetworkUpgrade, ConsensusBranchId>,
+) -> Result<(), ParametersBuilderError> {
+    if upgrade >= NetworkUpgrade::Overwinter && !branch_ids.contains_key(&upgrade) {
+        return Err(ParametersBuilderError::MissingBranchId { upgrade });
+    }
+    Ok(())
+}
+
 /// Builder for the [`Parameters`] struct.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParametersBuilder {
@@ -651,6 +588,10 @@ pub struct ParametersBuilder {
     /// Whether to allow transactions with transparent outputs to spend coinbase outputs,
     /// similar to `fCoinbaseMustBeShielded` in zcashd.
     should_allow_unshielded_coinbase_spends: bool,
+    /// The NSM value balance seeded at NU7 activation under the halving-preserving issuance ZIP
+    initial_nsm_value_balance: Option<Amount<NonNegative>>,
+    /// An explicit override for the calculated ZIP 237 reissuance height.
+    nsm_reissuance_height: Option<Height>,
     /// The pre-Blossom halving interval for this network
     pre_blossom_halving_interval: HeightDiff,
     /// The post-Blossom halving interval for this network
@@ -661,17 +602,14 @@ pub struct ParametersBuilder {
     checkpoints: Arc<CheckpointList>,
     /// Height at which the soft-fork to temporarily disable Orchard in transactions activates
     temporary_orchard_disabling_soft_fork_height: Option<Height>,
-    /// Height from which a block may declare the minimum difficulty after a long enough time gap
-    /// (ZIPs 205 and 208), or `None` if no block ever may
-    minimum_difficulty_start_height: Option<Height>,
     /// Crosslink consensus parameters for this network
     crosslink: ZcashCrosslinkParameters,
 }
 
 impl Default for ParametersBuilder {
-    /// Creates a [`ParametersBuilder`] with all of the default Testnet parameters except `network_name`.
+    /// Creates a builder with public Testnet parameters except its name.
     fn default() -> Self {
-        Self {
+        let mut builder = Self {
             network_name: "UnknownTestnet".to_string(),
             network_magic: magics::TESTNET,
             // # Correctness
@@ -697,14 +635,17 @@ impl Default for ParametersBuilder {
             pre_blossom_halving_interval: PRE_BLOSSOM_HALVING_INTERVAL,
             post_blossom_halving_interval: POST_BLOSSOM_HALVING_INTERVAL,
             should_allow_unshielded_coinbase_spends: false,
+            initial_nsm_value_balance: None,
+            nsm_reissuance_height: None,
             lockbox_disbursements: Vec::new(), // @Crosslink @Testnet @Nightly
             checkpoints: TESTNET_CHECKPOINT_LIST.clone(),
             temporary_orchard_disabling_soft_fork_height: Some(
                 super::TESTNET_TEMPORARY_ORCHARD_DISABLING_SOFT_FORK_HEIGHT,
             ),
-            minimum_difficulty_start_height: Some(TESTNET_MINIMUM_DIFFICULTY_START_HEIGHT),
             crosslink: PROTOTYPE_PARAMETERS,
-        }
+        };
+        builder.update_funding_stream_end_height();
+        builder
     }
 }
 
@@ -716,7 +657,10 @@ impl ParametersBuilder {
     ) -> Result<Self, ParametersBuilderError> {
         let network_name = network_name.to_string();
 
-        if RESERVED_NETWORK_NAMES.contains(&network_name.as_str()) {
+        if RESERVED_NETWORK_NAMES
+            .iter()
+            .any(|reserved| network_name.eq_ignore_ascii_case(reserved))
+        {
             return Err(ParametersBuilderError::ReservedNetworkName {
                 network_name,
                 reserved_names: RESERVED_NETWORK_NAMES.to_vec(),
@@ -786,19 +730,13 @@ impl ParametersBuilder {
             nu6_1,
             nu6_2,
             nu6_3,
-            featurenet_upgrade_1,
-            featurenet_upgrade_2,
-            featurenet_upgrade_3,
-            featurenet_upgrade_4,
-            featurenet_upgrade_5,
-            featurenet_upgrade_6,
             nu7,
+            nu8,
+            crosslink,
             #[cfg(zcash_unstable = "zfuture")]
             zfuture,
         }: ConfiguredActivationHeights,
     ) -> Result<Self, ParametersBuilderError> {
-        use NetworkUpgrade::*;
-
         if self.should_lock_funding_stream_address_period {
             return Err(ParametersBuilderError::LockFundingStreams);
         }
@@ -808,64 +746,53 @@ impl ParametersBuilder {
         // These must be in order so that later network upgrades overwrite prior ones
         // if multiple network upgrades are configured with the same activation height.
         let activation_heights: BTreeMap<_, _> = {
-            let activation_heights = before_overwinter
-                .into_iter()
-                .map(|h| (h, BeforeOverwinter))
-                .chain(overwinter.into_iter().map(|h| (h, Overwinter)))
-                .chain(sapling.into_iter().map(|h| (h, Sapling)))
-                .chain(blossom.into_iter().map(|h| (h, Blossom)))
-                .chain(heartwood.into_iter().map(|h| (h, Heartwood)))
-                .chain(canopy.into_iter().map(|h| (h, Canopy)))
-                .chain(nu5.into_iter().map(|h| (h, Nu5)))
-                .chain(nu6.into_iter().map(|h| (h, Nu6)))
-                .chain(nu6_1.into_iter().map(|h| (h, Nu6_1)))
-                .chain(nu6_2.into_iter().map(|h| (h, Nu6_2)))
-                .chain(nu6_3.into_iter().map(|h| (h, Nu6_3)))
-                .chain(featurenet_upgrade_1.into_iter().map(|h| (h, FeaturenetUpgrade1)))
-                .chain(featurenet_upgrade_2.into_iter().map(|h| (h, FeaturenetUpgrade2)))
-                .chain(featurenet_upgrade_3.into_iter().map(|h| (h, FeaturenetUpgrade3)))
-                .chain(featurenet_upgrade_4.into_iter().map(|h| (h, FeaturenetUpgrade4)))
-                .chain(featurenet_upgrade_5.into_iter().map(|h| (h, FeaturenetUpgrade5)))
-                .chain(featurenet_upgrade_6.into_iter().map(|h| (h, FeaturenetUpgrade6)))
-                .chain(nu7.into_iter().map(|h| (h, Nu7)));
+            let activation_heights = [
+                before_overwinter,
+                overwinter,
+                sapling,
+                blossom,
+                heartwood,
+                canopy,
+                nu5,
+                nu6,
+                nu6_1,
+                nu6_2,
+                nu6_3,
+                nu7,
+                nu8,
+                crosslink,
+                #[cfg(zcash_unstable = "zfuture")]
+                zfuture,
+            ]
+            .into_iter()
+            .zip(NetworkUpgrade::iter().skip(1))
+            .filter_map(|(height, upgrade)| height.map(|height| (height, upgrade)));
 
-            #[cfg(zcash_unstable = "zfuture")]
-            let activation_heights =
-                activation_heights.chain(zfuture.into_iter().map(|h| (h, ZFuture)));
-
+            let branch_ids = NetworkUpgrade::branch_id_list();
+            let mut previous_height = Height::MIN;
             activation_heights
                 .map(|(h, nu)| {
-                    let height = h
-                        .try_into()
+                    let height = Height::try_from(h)
                         .map_err(|_| ParametersBuilderError::InvalidActivationHeight)?;
+                    if height == Height::MIN {
+                        return Err(ParametersBuilderError::InvalidHeightZero);
+                    }
+                    if height < previous_height {
+                        return Err(ParametersBuilderError::OutOfOrderUpgrades);
+                    }
+                    check_branch_id(nu, &branch_ids)?;
+                    previous_height = height;
                     Ok((height, nu))
                 })
                 .collect::<Result<BTreeMap<_, _>, _>>()?
         };
-
-        let network_upgrades: Vec<_> = activation_heights.iter().map(|(_h, &nu)| nu).collect();
-
-        // Check that the provided network upgrade activation heights are in the same order by height as the default testnet activation heights
-        let mut activation_heights_iter = activation_heights.iter();
-        for expected_network_upgrade in NetworkUpgrade::iter() {
-            if !network_upgrades.contains(&expected_network_upgrade) {
-                continue;
-            } else if let Some((&height, &network_upgrade)) = activation_heights_iter.next() {
-                if height == Height(0) {
-                    return Err(ParametersBuilderError::InvalidHeightZero);
-                }
-
-                if network_upgrade != expected_network_upgrade {
-                    return Err(ParametersBuilderError::OutOfOrderUpgrades);
-                }
-            }
-        }
 
         // # Correctness
         //
         // Height(0) must be reserved for the `NetworkUpgrade::Genesis`.
         self.activation_heights.split_off(&Height(1));
         self.activation_heights.extend(activation_heights);
+        self.update_funding_stream_end_height();
 
         Ok(self)
     }
@@ -883,11 +810,20 @@ impl ParametersBuilder {
     /// If `funding_streams` is longer than `testnet::FUNDING_STREAMS`, and one
     /// of the extra streams requires a default value.
     pub fn with_funding_streams(mut self, funding_streams: Vec<ConfiguredFundingStreams>) -> Self {
+        let nu7 = self.nu7_activation_height();
         self.funding_streams = funding_streams
             .into_iter()
             .enumerate()
             .map(|(idx, streams)| {
-                let default_streams = testnet::FUNDING_STREAMS.get(idx).cloned();
+                let mut default_streams = testnet::FUNDING_STREAMS.get(idx).cloned();
+                if idx + 1 == testnet::FUNDING_STREAMS.len() {
+                    if let Some(streams) = &mut default_streams {
+                        streams.set_end_height(post_nu7_funding_stream_end_height(
+                            testnet::POST_NU6_1_FUNDING_STREAM_END_HEIGHT,
+                            nu7,
+                        ));
+                    }
+                }
                 streams.convert_with_default(default_streams)
             })
             .collect();
@@ -905,8 +841,11 @@ impl ParametersBuilder {
     /// height ranges by repeating the recipients that have been configured.
     ///
     /// This should be called after configuring the desired network upgrade activation heights.
-    pub fn extend_funding_streams(mut self) -> Self {
+    /// Validates the subsidy schedule as in [`Self::to_network`] before extending addresses.
+    pub fn extend_funding_streams(mut self) -> Result<Self, ParametersBuilderError> {
+        self.check_nsm_reissuance_height()?;
         let network = self.to_network_unchecked();
+        self.validate_halving_interval(&network)?;
 
         for funding_streams in &mut self.funding_streams {
             funding_streams.extend_recipient_addresses(
@@ -917,7 +856,7 @@ impl ParametersBuilder {
             );
         }
 
-        self
+        Ok(self)
     }
 
     /// Sets the target difficulty limit to be used in the [`Parameters`] being built.
@@ -950,13 +889,64 @@ impl ParametersBuilder {
         self
     }
 
-    /// Sets the pre and post Blosssom halving intervals to be used in the [`Parameters`] being built.
+    /// Sets the NSM value balance seeded at NU7 activation under the halving-preserving issuance
+    /// ZIP, `INITIAL_NSM_VALUE_BALANCE`.
+    ///
+    /// Testnets using public Testnet magic inherit its historical reserve. Other Testnets and
+    /// Regtest default to zero. An explicit value overrides either default.
+    pub fn with_initial_nsm_value_balance(
+        mut self,
+        initial_nsm_value_balance: Amount<NonNegative>,
+    ) -> Self {
+        self.initial_nsm_value_balance = Some(initial_nsm_value_balance);
+        self
+    }
+
+    /// Sets the height from which the halving-preserving issuance ZIP reissues the NSM value
+    /// balance, `DEPLOYMENT_BLOCK_HEIGHT`.
+    ///
+    /// Without an override, ZIP 237 derives the height from the scheduled-issuance crossover.
+    /// An explicit override for accelerated testing must not precede NU7 activation.
+    pub fn with_nsm_reissuance_height(mut self, height: Height) -> Self {
+        self.nsm_reissuance_height = Some(height);
+        self
+    }
+
+    /// Checks that any configured NSM reissuance height is at or after the NU7 activation
+    /// height.
+    fn check_nsm_reissuance_height(&self) -> Result<(), ParametersBuilderError> {
+        let Some(deployment_height) = self.nsm_reissuance_height else {
+            return Ok(());
+        };
+        if deployment_height == Height::MIN || deployment_height > Height::MAX {
+            return Err(ParametersBuilderError::InvalidActivationHeight);
+        }
+
+        let nu7_activation_height = self.nu7_activation_height();
+
+        if nu7_activation_height.is_none_or(|nu7_height| deployment_height < nu7_height) {
+            return Err(ParametersBuilderError::NsmReissuanceHeightBeforeNu7);
+        }
+
+        Ok(())
+    }
+
+    /// Sets the pre- and post-Blossom halving intervals for the [`Parameters`] being built.
+    ///
+    /// Returns an error if the interval is nonpositive, exceeds [`Height::MAX`], or funding
+    /// streams already lock it. [`Self::to_network`] and [`Self::extend_funding_streams`] also
+    /// validate the full subsidy schedule, funding stream address period, and NSM coefficient.
     pub fn with_halving_interval(
         mut self,
         pre_blossom_halving_interval: HeightDiff,
     ) -> Result<Self, ParametersBuilderError> {
         if self.should_lock_funding_stream_address_period {
             return Err(ParametersBuilderError::HalvingIntervalAfterFundingStreams);
+        }
+        if pre_blossom_halving_interval <= 0
+            || pre_blossom_halving_interval > HeightDiff::from(Height::MAX.0)
+        {
+            return Err(ParametersBuilderError::InvalidHalvingInterval);
         }
 
         self.pre_blossom_halving_interval = pre_blossom_halving_interval;
@@ -1031,13 +1021,6 @@ impl ParametersBuilder {
         self
     }
 
-    /// Sets the height from which a block may declare the minimum difficulty after a long enough
-    /// time gap, or `None` so that no block ever may.
-    pub fn with_minimum_difficulty_start_height(mut self, height: Option<Height>) -> Self {
-        self.minimum_difficulty_start_height = height;
-        self
-    }
-
     /// Sets the Crosslink consensus parameters to be used in the [`Parameters`] being built.
     pub fn with_crosslink_parameters(
         mut self,
@@ -1056,6 +1039,95 @@ impl ParametersBuilder {
         Ok(self)
     }
 
+    fn validate_halving_interval(&self, network: &Network) -> Result<(), ParametersBuilderError> {
+        if height_for_halving(1, network).is_none()
+            || (!self.funding_streams.is_empty()
+                && network.funding_stream_address_change_interval() == 0)
+            || (self.nu7_activation_height().is_some()
+                && u64::try_from(network.post_nu7_halving_interval())
+                    .map_or(true, |interval| interval == 0 || interval > LN2_SCALED))
+        {
+            return Err(ParametersBuilderError::InvalidHalvingInterval);
+        }
+
+        // The signed halving numerator is smallest at the slow-start shift. Reject schedules
+        // where it would produce a negative index, rather than panicking in the subsidy helpers.
+        let shift = network.slow_start_shift();
+        let blossom = NetworkUpgrade::Blossom
+            .activation_height(network)
+            .ok_or(ParametersBuilderError::InvalidHalvingInterval)?;
+        let mut numerator = 0;
+        let mut interval = self.pre_blossom_halving_interval;
+        if shift >= blossom {
+            numerator = blossom - shift;
+            interval = self.post_blossom_halving_interval;
+        }
+        if let Some(nu7) = NetworkUpgrade::Nu7
+            .activation_height(network)
+            .filter(|&height| height <= shift)
+        {
+            let ratio = HeightDiff::from(NU7_POW_TARGET_SPACING_RATIO);
+            numerator = numerator * ratio + (nu7 - shift) * (ratio - 1);
+            interval = network.post_nu7_halving_interval();
+        }
+        if numerator / interval < 0 {
+            return Err(ParametersBuilderError::InvalidHalvingInterval);
+        }
+
+        let mut total = cumulative_scheduled_issuance_zatoshis(Height::MAX, network)
+            .map_err(|_| ParametersBuilderError::InvalidSubsidySchedule)?;
+        // Genesis is unspendable and is excluded from the monetary cap.
+        let genesis = scheduled_block_subsidy(Height::MIN, network)
+            .map_err(|_| ParametersBuilderError::InvalidSubsidySchedule)?;
+        total = total
+            .checked_sub(u64::from(genesis))
+            .ok_or(ParametersBuilderError::InvalidSubsidySchedule)?;
+        if i128::from(total) > i128::from(MAX_MONEY) {
+            return Err(ParametersBuilderError::InvalidSubsidySchedule);
+        }
+        Ok(())
+    }
+
+    /// Returns NU7's activation height without constructing or cloning a network.
+    ///
+    /// Like [`NetworkUpgrade::activation_height`], this is the height of the first configured
+    /// upgrade from NU7 onward: a later upgrade activates NU7 implicitly when NU7 is omitted or
+    /// shares its height, because the activation list keeps one upgrade per height.
+    fn nu7_activation_height(&self) -> Option<Height> {
+        self.activation_heights
+            .iter()
+            .find_map(|(&height, &upgrade)| (upgrade >= NetworkUpgrade::Nu7).then_some(height))
+    }
+
+    /// Keeps inherited ranges normalized before compatibility checks and serialization.
+    /// Called only before explicit funding streams lock the activation schedule.
+    fn update_funding_stream_end_height(&mut self) {
+        let nu7 = self.nu7_activation_height();
+        if let Some(streams) = self.funding_streams.last_mut() {
+            streams.set_end_height(post_nu7_funding_stream_end_height(
+                testnet::POST_NU6_1_FUNDING_STREAM_END_HEIGHT,
+                nu7,
+            ));
+        }
+    }
+
+    /// Checks that the `Crosslink` upgrade, on a network that has one, activates at the height the
+    /// Crosslink parameters start from.
+    fn check_crosslink_activation(&self) -> Result<(), ParametersBuilderError> {
+        let upgrade_height = self
+            .activation_heights
+            .iter()
+            .find(|(_, upgrade)| **upgrade == NetworkUpgrade::Crosslink)
+            .map(|(height, _)| height.0);
+
+        match (upgrade_height, self.crosslink.bootstrap.activation_height()) {
+            (Some(upgrade), Some(bootstrap)) if upgrade != bootstrap.max(1) => {
+                Err(ParametersBuilderError::InvalidCrosslinkActivation)
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Converts the builder to a [`Parameters`] struct
     fn finish(self) -> Parameters {
         let Self {
@@ -1069,12 +1141,13 @@ impl ParametersBuilder {
             target_difficulty_limit,
             disable_pow,
             should_allow_unshielded_coinbase_spends,
+            initial_nsm_value_balance,
+            nsm_reissuance_height,
             pre_blossom_halving_interval,
             post_blossom_halving_interval,
             lockbox_disbursements,
             checkpoints,
             temporary_orchard_disabling_soft_fork_height,
-            minimum_difficulty_start_height,
             crosslink,
         } = self;
         Parameters {
@@ -1088,13 +1161,16 @@ impl ParametersBuilder {
             target_difficulty_limit,
             disable_pow,
             should_allow_unshielded_coinbase_spends,
+            initial_nsm_value_balance,
+            nsm_reissuance_height,
+            calculated_reissuance_height: None,
             pre_blossom_halving_interval,
             post_blossom_halving_interval,
             lockbox_disbursements,
             checkpoints,
             temporary_orchard_disabling_soft_fork_height,
-            minimum_difficulty_start_height,
             crosslink,
+            node_policies: NodePolicies::default(),
         }
     }
 
@@ -1103,14 +1179,24 @@ impl ParametersBuilder {
         Network::new_configured_testnet(self.clone().finish())
     }
 
-    /// Checks funding streams and converts the builder to a configured [`Network::Testnet`]
+    /// Checks subsidy, funding stream, and checkpoint parameters and builds a configured Testnet.
+    ///
+    /// Scheduled issuance through [`Height::MAX`] must not exceed [`MAX_MONEY`]. The scheduled
+    /// genesis subsidy is excluded. Reissuance also requires a post-NU7 halving interval no
+    /// greater than [`LN2_SCALED`],
+    /// so its integer coefficient is nonzero.
+    /// Effective funding stream ranges must not overlap, and non-deferred recipients must use
+    /// P2SH or P2PKH addresses.
     pub fn to_network(self) -> Result<Network, ParametersBuilderError> {
-        let network = self.to_network_unchecked();
+        self.check_crosslink_activation()?;
+        self.check_nsm_reissuance_height()?;
+        let mut network = self.to_network_unchecked();
+        self.validate_halving_interval(&network)?;
 
         // Final check that the configured funding streams will be valid for these Testnet parameters.
+        check_funding_streams(&self.funding_streams)?;
         for fs in &self.funding_streams {
-            // Check that the funding streams are valid for the configured Testnet parameters.
-            check_funding_stream_address_period(fs, &network);
+            check_funding_stream_address_period(fs, &network)?;
         }
 
         // Final check that the configured checkpoints are valid for this network.
@@ -1120,6 +1206,8 @@ impl ParametersBuilder {
         if network.checkpoint_list().max_height() < network.mandatory_checkpoint_height() {
             return Err(ParametersBuilderError::InsufficientCheckpointCoverage);
         }
+
+        Parameters::calculate_reissuance_height(&mut network)?;
 
         Ok(network)
     }
@@ -1137,14 +1225,21 @@ impl ParametersBuilder {
             target_difficulty_limit,
             disable_pow,
             should_allow_unshielded_coinbase_spends,
+            initial_nsm_value_balance: _,
+            nsm_reissuance_height,
             pre_blossom_halving_interval,
             post_blossom_halving_interval,
             lockbox_disbursements,
             checkpoints: _,
-            temporary_orchard_disabling_soft_fork_height: _,
-            minimum_difficulty_start_height,
+            temporary_orchard_disabling_soft_fork_height,
             crosslink,
         } = Self::default();
+
+        let nsm_parameters_match = self
+            .initial_nsm_value_balance
+            .map_or(TESTNET_INITIAL_NSM_VALUE_BALANCE, u64::from)
+            == TESTNET_INITIAL_NSM_VALUE_BALANCE
+            && self.nsm_reissuance_height == nsm_reissuance_height;
 
         self.activation_heights == activation_heights
             && self.network_magic == network_magic
@@ -1155,11 +1250,13 @@ impl ParametersBuilder {
             && self.disable_pow == disable_pow
             && self.should_allow_unshielded_coinbase_spends
                 == should_allow_unshielded_coinbase_spends
+            && nsm_parameters_match
             && self.pre_blossom_halving_interval == pre_blossom_halving_interval
             && self.post_blossom_halving_interval == post_blossom_halving_interval
             && self.lockbox_disbursements == lockbox_disbursements
-            && self.minimum_difficulty_start_height == minimum_difficulty_start_height
             && self.crosslink == crosslink
+            && self.temporary_orchard_disabling_soft_fork_height
+                == temporary_orchard_disabling_soft_fork_height
     }
 }
 
@@ -1181,6 +1278,11 @@ pub struct RegtestParameters {
     pub should_allow_unshielded_coinbase_spends: Option<bool>,
     /// Crosslink consensus parameters; [`PROTOTYPE_PARAMETERS`] if unset.
     pub crosslink: Option<ZcashCrosslinkParameters>,
+    /// The NSM value balance seeded at NU7 activation under the halving-preserving issuance ZIP.
+    pub initial_nsm_value_balance: Option<Amount<NonNegative>>,
+    /// The height from which the halving-preserving issuance ZIP reissues the NSM value balance.
+    /// If unset, ZIP 237 derives the height; short custom schedules may have no crossing.
+    pub nsm_reissuance_height: Option<Height>,
 }
 
 impl From<ConfiguredActivationHeights> for RegtestParameters {
@@ -1216,6 +1318,12 @@ pub struct Parameters {
     /// Whether to allow transactions with transparent outputs to spend coinbase outputs,
     /// similar to `fCoinbaseMustBeShielded` in zcashd.
     should_allow_unshielded_coinbase_spends: bool,
+    /// The NSM value balance seeded at NU7 activation under the halving-preserving issuance ZIP
+    initial_nsm_value_balance: Option<Amount<NonNegative>>,
+    /// An explicit override for the calculated ZIP 237 reissuance height.
+    nsm_reissuance_height: Option<Height>,
+    /// The immutable scheduled-issuance crossover, calculated once when parameters are built.
+    calculated_reissuance_height: Option<Height>,
     /// Pre-Blossom halving interval for this network
     pre_blossom_halving_interval: HeightDiff,
     /// Post-Blossom halving interval for this network
@@ -1226,20 +1334,26 @@ pub struct Parameters {
     checkpoints: Arc<CheckpointList>,
     /// Height at which the soft-fork to temporarily disable Orchard in transactions activates
     temporary_orchard_disabling_soft_fork_height: Option<Height>,
-    /// Height from which a block may declare the minimum difficulty after a long enough time gap
-    /// (ZIPs 205 and 208), or `None` if no block ever may
-    minimum_difficulty_start_height: Option<Height>,
     /// Crosslink consensus parameters for this network
     crosslink: ZcashCrosslinkParameters,
+    /// Local network peer and sync policies.
+    node_policies: NodePolicies,
 }
+
+/// Build directly from the uncached builder so initialization never re-enters this cache.
+static DEFAULT_TESTNET_PARAMETERS: LazyLock<Parameters> = LazyLock::new(|| {
+    Parameters {
+        network_name: "Testnet".to_string(),
+        ..Parameters::build().finish()
+    }
+    .with_calculated_reissuance_height()
+    .expect("the hard-coded public Testnet subsidy schedule is valid")
+});
 
 impl Default for Parameters {
     /// Returns an instance of the default public testnet [`Parameters`].
     fn default() -> Self {
-        Self {
-            network_name: "Testnet".to_string(),
-            ..Self::build().finish()
-        }
+        DEFAULT_TESTNET_PARAMETERS.clone()
     }
 }
 
@@ -1252,6 +1366,8 @@ impl Parameters {
     /// Accepts a [`ConfiguredActivationHeights`].
     ///
     /// Creates an instance of [`Parameters`] with `Regtest` values.
+    /// Returns an error for overlapping effective funding stream ranges or unsupported
+    /// non-deferred recipient addresses, as on configured Testnets.
     pub fn new_regtest(
         RegtestParameters {
             activation_heights,
@@ -1261,8 +1377,11 @@ impl Parameters {
             extend_funding_stream_addresses_as_required,
             should_allow_unshielded_coinbase_spends,
             crosslink,
+            initial_nsm_value_balance,
+            nsm_reissuance_height,
         }: RegtestParameters,
     ) -> Result<Self, ParametersBuilderError> {
+        let crosslink = crosslink.unwrap_or(PROTOTYPE_PARAMETERS);
         let mut parameters = Self::build()
             .with_genesis_hash(REGTEST_GENESIS_HASH)?
             // This value is chosen to match zcashd, see: <https://github.com/zcash/zcash/blob/master/src/chainparams.cpp#L654>
@@ -1282,22 +1401,35 @@ impl Parameters {
             .with_funding_streams(funding_streams.unwrap_or_default())
             .with_lockbox_disbursements(lockbox_disbursements.unwrap_or_default())
             .with_checkpoints(checkpoints.unwrap_or_default())?
-            .with_crosslink_parameters(crosslink.unwrap_or(PROTOTYPE_PARAMETERS))?;
+            .with_crosslink_parameters(crosslink)?;
+        parameters.check_crosslink_activation()?;
 
         if Some(true) == extend_funding_stream_addresses_as_required {
-            parameters = parameters.extend_funding_streams();
+            parameters = parameters.extend_funding_streams()?;
+        }
+        if let Some(initial_nsm_value_balance) = initial_nsm_value_balance {
+            parameters = parameters.with_initial_nsm_value_balance(initial_nsm_value_balance);
         }
 
-        Ok(Self {
+        if let Some(nsm_reissuance_height) = nsm_reissuance_height {
+            parameters = parameters.with_nsm_reissuance_height(nsm_reissuance_height);
+        }
+
+        parameters.check_nsm_reissuance_height()?;
+        check_funding_streams(&parameters.funding_streams)?;
+
+        Self {
             network_name: "Regtest".to_string(),
             network_magic: magics::REGTEST,
+            node_policies: NodePolicies::regtest(),
             ..parameters.finish()
-        })
+        }
+        .with_calculated_reissuance_height()
     }
 
     /// Returns true if the instance of [`Parameters`] represents the default public Testnet.
     pub fn is_default_testnet(&self) -> bool {
-        self == &Self::default()
+        self == &*DEFAULT_TESTNET_PARAMETERS
     }
 
     /// Returns true if the instance of [`Parameters`] represents Regtest.
@@ -1320,14 +1452,20 @@ impl Parameters {
             disable_pow,
             // Configurable on Regtest
             should_allow_unshielded_coinbase_spends: _,
+            // Configurable on Regtest
+            initial_nsm_value_balance: _,
+            // Configurable on Regtest
+            nsm_reissuance_height: _,
+            calculated_reissuance_height: _,
             pre_blossom_halving_interval,
             post_blossom_halving_interval,
             lockbox_disbursements: _,
             checkpoints: _,
             temporary_orchard_disabling_soft_fork_height: _,
-            minimum_difficulty_start_height,
             // Configurable on Regtest: the test-format harness supplies BFT instead of bootstrapping it
             crosslink: _,
+            // Node policies, which don't identify a network
+            node_policies: _,
         } = Self::new_regtest(Default::default()).expect("default regtest parameters are valid");
 
         self.network_name == network_name
@@ -1338,7 +1476,6 @@ impl Parameters {
             && self.disable_pow == disable_pow
             && self.pre_blossom_halving_interval == pre_blossom_halving_interval
             && self.post_blossom_halving_interval == post_blossom_halving_interval
-            && self.minimum_difficulty_start_height == minimum_difficulty_start_height
     }
 
     /// Returns the network name
@@ -1386,12 +1523,6 @@ impl Parameters {
         self.disable_pow
     }
 
-    /// Returns the height from which a block may declare the minimum difficulty after a long
-    /// enough time gap, or `None` if no block ever may
-    pub fn minimum_difficulty_start_height(&self) -> Option<Height> {
-        self.minimum_difficulty_start_height
-    }
-
     /// Returns the Crosslink consensus parameters for this network
     pub fn crosslink_parameters(&self) -> ZcashCrosslinkParameters {
         self.crosslink
@@ -1401,6 +1532,80 @@ impl Parameters {
     /// that spend coinbase outputs.
     pub fn should_allow_unshielded_coinbase_spends(&self) -> bool {
         self.should_allow_unshielded_coinbase_spends
+    }
+
+    /// Returns `INITIAL_NSM_VALUE_BALANCE` for this network: the NSM value balance seeded at NU7
+    /// activation under the halving-preserving issuance ZIP.
+    ///
+    /// Omitted settings use the public Testnet seed for public Testnet magic, otherwise zero.
+    pub fn initial_nsm_value_balance(&self) -> Amount<NonNegative> {
+        self.initial_nsm_value_balance.unwrap_or_else(|| {
+            if self.network_magic == magics::TESTNET {
+                Amount::try_from(TESTNET_INITIAL_NSM_VALUE_BALANCE)
+                    .expect("the measured Testnet seed is a valid amount")
+            } else {
+                Amount::zero()
+            }
+        })
+    }
+
+    /// Returns the explicit seed override, preserving omission during configuration round trips.
+    pub fn configured_initial_nsm_value_balance(&self) -> Option<Amount<NonNegative>> {
+        self.initial_nsm_value_balance
+    }
+
+    fn with_calculated_reissuance_height(self) -> Result<Self, ParametersBuilderError> {
+        // A later upgrade activates NU7 implicitly, see `ParametersBuilder::nu7_activation_height`.
+        if self.nsm_reissuance_height.is_some()
+            || !self
+                .activation_heights
+                .values()
+                .any(|upgrade| *upgrade >= NetworkUpgrade::Nu7)
+        {
+            return Ok(self);
+        }
+        let mut network = Network::Testnet(Arc::new(self));
+        Self::calculate_reissuance_height(&mut network)?;
+        let Network::Testnet(parameters) = network else {
+            unreachable!("this method just constructed a Testnet")
+        };
+        Ok(Arc::unwrap_or_clone(parameters))
+    }
+
+    fn calculate_reissuance_height(network: &mut Network) -> Result<(), ParametersBuilderError> {
+        let Network::Testnet(parameters) = network else {
+            unreachable!("only Testnet parameter construction calls this method")
+        };
+        if parameters.nsm_reissuance_height.is_some() {
+            return Ok(());
+        }
+        let height = nsm_reissuance_crossing_height(network)
+            .map_err(|_| ParametersBuilderError::InvalidSubsidySchedule)?;
+        let Network::Testnet(parameters) = network else {
+            unreachable!("calculating the height does not change the network variant")
+        };
+        Arc::get_mut(parameters)
+            .expect("parameter construction has not shared its Arc")
+            .calculated_reissuance_height = height;
+        Ok(())
+    }
+
+    /// Returns `DEPLOYMENT_BLOCK_HEIGHT` for this network: the height from which the
+    /// halving-preserving issuance ZIP reissues the NSM value balance.
+    ///
+    /// Uses the explicit testing override when supplied, otherwise the calculated ZIP 237
+    /// crossover. No NU7 activation or no crossing before the fourth halving returns `None`.
+    pub fn nsm_reissuance_height(&self) -> Option<Height> {
+        self.nsm_reissuance_height
+            .or(self.calculated_reissuance_height)
+    }
+
+    /// Returns the explicitly configured NSM reissuance height, excluding the calculated ZIP 237
+    /// crossover.
+    ///
+    /// Configuration serialization uses this to preserve an omitted height on round trips.
+    pub fn configured_nsm_reissuance_height(&self) -> Option<Height> {
+        self.nsm_reissuance_height
     }
 
     /// Returns the pre-Blossom halving interval for this network
@@ -1479,14 +1684,19 @@ impl Network {
     }
 
     /// The first height whose block subsidy carries a staking share (see
-    /// [`super::subsidy::pos_subsidy`]): the Crosslink activation height `h2`, genesis when BFT
-    /// is supplied from outside, and `None` on Mainnet, where Crosslink is not activated and the
-    /// historical miner subsidy must keep validating.
+    /// [`super::subsidy::pos_subsidy`]): the height at which BFT finality starts, or the height of the
+    /// Crosslink upgrade when BFT is supplied from outside. `None` on a network without that upgrade,
+    /// where the whole subsidy after the funding streams is the miner's.
     pub fn pos_issuance_start_height(&self) -> Option<Height> {
-        if let Self::Mainnet = self {
-            return None;
-        }
-        Some(Height(self.crosslink_parameters().bootstrap.activation_height().unwrap_or(0)))
+        let upgrade = NetworkUpgrade::Crosslink.activation_height(self)?;
+        let finality = self.crosslink_parameters().bootstrap.finality_height().unwrap_or(0);
+        Some(upgrade.max(Height(finality)))
+    }
+
+    /// Whether the Crosslink upgrade is active at `height`. Below it, the chain's rules are those of
+    /// the Zcash upgrades alone.
+    pub fn crosslink_is_active(&self, height: Height) -> bool {
+        NetworkUpgrade::current(self, height) >= NetworkUpgrade::Crosslink
     }
 
     /// Returns slow start interval for this network

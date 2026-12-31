@@ -180,10 +180,13 @@ The vocabulary today:
 | | In `assets/`, unused: Source Serif 4, Gohu 11 and 14, Tiny5, 3x3 Mono, Public Pixel | None yet. |
 | Colour | `src/gui/style.rs`: red, green, blue, gold, each with a dark | Loss, gain, action, reward. |
 | | Greys, as literals in `ui.rs` | Surfaces and text. Not yet named. |
-| | `TEXT_SELECTION`: translucent blue | Highlights selected words in wrapped entry without hiding them. |
+| | `TEXT_SELECTION`: blue, behind the text | What is selected in a text box. |
+| | `CARET`: a thin upright line, blinking at rest | Where typing goes in a text box. Not drawn while there is a selection, which typing replaces. |
 | Text size | `TEXT_SMALL` 12, `TEXT_BODY` 14, `TEXT_HEADING` 18, `TEXT_HERO` 36, in `style.rs` | What is read second; body, buttons and list titles; a dialog's title; the balance. The block map's own labels (10 px on the height strips, the zoom-scaled block text) are drawn apart from these. |
 | Control size | `BUTTON_H` 32, `ACTION_D` 40, `TAB_H`, `HISTORY_ROW_H` 64, `ROSTER_ROW_H` 36, `SCROLLBAR_W` | A labelled button; a round action under the balance; a list row. |
 | | `SEED_PHRASE_LINES` 4 | Readable seed entry with room for all 24 words, wrapping at word boundaries. |
+| | `REASON_LINES` 2 | Room kept under a pasted address's paste button for why the address is refused, so a reason appears without moving the dialog. |
+| Menu | The operating system's own, opened by a right click or the Menu key; Windows only today | What can be done to the text in a text box, with each shortcut beside it. |
 | Size grip | `GRIP_DOT`, `GRIP`, `GRIP_LIT`: a triangle of six dots in a box's bottom right corner, in line with its scroll bars, brighter under the pointer | Resizes a floating box from that corner: the block inspector. |
 | Progress line | `PROGRESS_H`, `PROGRESS_TRACK`, `PROGRESS_FILL`: a thin dark line filling with light grey, not blue | How far a long job has come, under the words that name the job: the node's sync, in the network box. |
 | Pane width | `LEFT_PANE_W` 400, `RIGHT_PANE_W` 380, each with a `_MIN`, and `CENTRE_MIN_W` | Each side pane is as wide as its content needs; the block map takes what is left and gives up room first. |

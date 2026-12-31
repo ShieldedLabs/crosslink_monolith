@@ -52,6 +52,8 @@ def observations(text):
         previous = at
     if not ended:
         raise ValueError("missing final End timestamp")
+    if not text.endswith("\n"):
+        raise ValueError("unterminated End row")
     return ("NodeTrace" if node else "TraceValidation"), ",\n".join(rows)
 
 

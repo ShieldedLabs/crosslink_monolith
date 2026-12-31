@@ -30,10 +30,10 @@ def row(number, stake):
 
 
 def corpus():
-    statement = (ROOT / "lean/tests/vectors/packed-1024.public").read_bytes()
-    proof = (ROOT / "engine/tests/vectors/flat-1024.proof").read_bytes()
+    statement = (ROOT / "verification/fixtures/flat-1024.public").read_bytes()
+    proof = (ROOT / "verification/fixtures/flat-1024.proof").read_bytes()
     digests = dict(line.split()[::-1] for line in
-                   (ROOT / "engine/measurements/blake3/full.sha256").read_text().splitlines())
+                   (ROOT / "verification/fixtures/full.sha256").read_text().splitlines())
     for name, data in [("h10.public", statement), ("h10.proof", proof)]:
         if digests[name] != hashlib.sha256(data).hexdigest():
             raise ValueError("Unexpected reference fixture " + name)

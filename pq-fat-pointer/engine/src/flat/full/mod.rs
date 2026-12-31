@@ -31,6 +31,7 @@ pub const LIMIT: usize = compact::FULL_LIMIT;
 struct Advice<'p> {
     prefix: &'p [u8],
     tape: verifier::Read,
+    ctx: Instance,
 }
 struct Pair<'p> {
     statements: [Statement; 2],
@@ -54,58 +55,143 @@ fn parameters(public: [&[u8]; 2]) -> (Digest, Digest) {
 }
 
 fn advice<'p>(st: &Statement, packet: &'p [u8]) -> Result<Advice<'p>> {
-    let body = v5::body(packet)?;
-    let (ctx, tail) = v5::parse(st, body)?;
-    Ok(Advice {
-        prefix: &body[..body.len() - tail.len()],
-        tape: v5::read_equations(&ctx, tail)?,
-    })
+    let (prefix, ctx, tape) = v5::verified_advice(st, packet)?;
+    Ok(Advice { prefix, tape, ctx })
 }
 
 impl Pair<'_> {
-    fn child(&self, i: usize, b: &Builder, s: &mut Session<'_, '_>) -> Result<()> {
+    fn child(
+        &self,
+        i: usize,
+        b: &Builder,
+        s: &mut Session<'_, '_>,
+        parallel: bool,
+        output: Option<Vec<proof::Slots<'_>>>,
+    ) -> Result<()> {
         let st = &self.statements[i];
         let child = self.advice.as_ref().map(|v| &v[i]);
         let prefix = child.map(|a| a.prefix);
-        let input = roster::admit(b, st, prefix, s)?;
-        let n = input.paths.len();
-        let bytes = wire::ROW * usize::from(st.context.seats) + wire::HINT * n;
-        let mut reader = Reader::new(b, child.map(|a| &a.tape), input.seed, bytes);
-        let ctx = equations::Layout(n);
-        let opening = equations::begin(&mut reader, &ctx);
-        s.flush(b)?;
-        signature::check(
-            b,
-            s,
-            &opening.links,
-            words(&st.context.vote.identity()),
-            &input.paths,
-        )?;
-        equations::finish(&mut reader, &ctx, opening)?;
-        reader.finish()?;
-        s.flush(b)?;
+        let key = words(&st.context.vote.identity());
+        let begin = |session: &mut Session<'_, '_>| -> Result<_> {
+            let input = roster::admit(b, st, prefix, session)?;
+            let n = input.paths.len();
+            let bytes = wire::ROW * usize::from(st.context.seats) + wire::HINT * n;
+            // A cached row assignment is usable only with the exact
+            // seed, key and inputs produced by this child's circuit.
+            if let Some(a) = child.filter(|_| parallel) {
+                ensure!(
+                    a.ctx.key == key
+                        && hash::constant(b, &a.ctx.seed.0).map(W::value)
+                            == input.seed.map(W::value),
+                    "unexpected assignment seed or key"
+                );
+                ensure!(
+                    a.ctx.paths.len() == n
+                        && a.ctx.paths.iter().zip(&input.paths).all(|(expected, got)| {
+                            expected.pk == got.pk.map(|w| w.value().c0)
+                                && expected.finalizer
+                                    == got.finalizer.map(|w| w.value().c0)
+                                && expected.p == got.p.map(|w| w.value().c0)
+                                && expected.salt == got.salt.map(|w| w.value().c0)
+                                && expected.digest == got.digest.map(|w| w.value().c0)
+                                && expected.messages
+                                    == got.messages.map(|p| p.map(|w| w.value().c0))
+                                && expected.root == got.root.map(|w| w.value().c0)
+                        }),
+                    "unexpected signer input"
+                );
+            }
+            let mut reader = Reader::new(b, child.map(|a| &a.tape), input.seed, bytes);
+            let ctx = equations::Layout(n);
+            let opening = equations::begin(&mut reader, &ctx);
+            session.flush(b)?;
+            let plan = signature::Plan::new(b, &opening.links, key, &input.paths)?;
+            let finish = move |session: &mut Session<'_, '_>| {
+                equations::finish(&mut reader, &ctx, opening)?;
+                reader.finish()?;
+                session.flush(b)
+            };
+            Ok((plan, n, finish))
+        };
 
-        Ok(())
+        if !parallel {
+            let (plan, _, finish) = begin(s)?;
+            plan.finish(b, s, None)?;
+            return finish(s);
+        }
+
+        // The assignment worker owns only numeric data. It cannot alter
+        // the tape, the session, or the order of the committed wires.
+        let a = child.ok_or_else(|| anyhow::anyhow!("missing signer advice"))?;
+        ensure!(
+            a.ctx.paths.len() == roster::counts(st)?.1,
+            "unexpected signer cache length"
+        );
+        let mut assignment = None;
+        let (plan, tail) = rayon::in_place_scope(|scope| {
+            scope.spawn(|_| assignment = Some(signature::preview(a, output)));
+            let (plan, n, finish) = begin(s)?;
+            let tail = b.tail(3 * n, || finish(s))?;
+            Ok::<_, anyhow::Error>((plan, tail))
+        })?;
+        let assigned = assignment.expect("assignment worker joined")?;
+        plan.finish(b, s, Some(assigned))?;
+        b.append_tail(tail)
     }
 }
 
 impl proof::Program for Pair<'_> {
     fn synthesize(&self, b: &Builder, s: &mut Session<'_, '_>) -> Result<()> {
-        self.child(0, b, s)?;
-        self.child(1, b, s)
+        self.child(0, b, s, false, None)?;
+        self.child(1, b, s, false, None)
     }
 
-    // No transcript messages are exchanged in the shape and witness passes.
-    // The two builders do not share wire IDs. Only the high-output offsets
-    // persist across passes, so relocate those when appending the right child.
     fn prepare(&self, mode: arith::Mode) -> Result<arith::Data> {
+        self.prepare_with(mode, [None, None])
+    }
+
+    fn for_commit(&self) -> Result<(arith::Data, Option<proof::Staging>)> {
+        if cfg!(any(
+            all(target_os = "linux", target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        )) && low_memory() == 0
+            && self
+                .advice
+                .as_ref()
+                .is_some_and(|a| a.iter().all(|child| child.ctx.paths.len() == 1024))
+        {
+            let mut staging = proof::Staging::full()?;
+            let [a, b] = staging.rows();
+            let data = self.prepare_with(arith::Mode::Witness, [Some(a), Some(b)])?;
+            return Ok((data, Some(staging)));
+        }
+        Ok((self.prepare(arith::Mode::Witness)?, None))
+    }
+}
+
+impl Pair<'_> {
+    // No transcript messages are exchanged in the shape and witness passes.
+    // Each child records local wire indices. Forward right-hand claims into
+    // the second subrange of each lane when replaying its reductions.
+    fn prepare_with(
+        &self,
+        mode: arith::Mode,
+        outputs: [Option<Vec<proof::Slots<'_>>>; 2],
+    ) -> Result<arith::Data> {
         assert!(matches!(mode, arith::Mode::Witness | arith::Mode::Count));
-        let build = |i| -> Result<arith::Data> {
+        let build = |i, output| -> Result<arith::Data> {
             let b = Builder::new(mode);
-            self.child(i, &b, &mut Session::Prepare)?;
+            self.child(
+                i,
+                &b,
+                &mut Session::Prepare,
+                mode == arith::Mode::Witness,
+                output,
+            )?;
             b.finish()
         };
-        let (a, b) = rayon::join(|| build(0), || build(1));
+        let [left, right] = outputs;
+        let (a, b) = rayon::join(|| build(0, left), || build(1, right));
         let (mut left, right) = (a?, b?);
         ensure!(
             left.blocks.len() == 1 && right.blocks.len() == 1,
@@ -114,6 +200,13 @@ impl proof::Program for Pair<'_> {
         let shift = left.size.words;
         left.uppers
             .extend(right.uppers.into_iter().map(|i| i + shift));
+        if mode == arith::Mode::Witness {
+            left.steps.push(proof::Step::Next {
+                hash: 64 * left.size.calls,
+                words: shift,
+            });
+            left.steps.extend(right.steps);
+        }
         left.size.calls += right.size.calls;
         left.size.segments += right.size.segments;
         left.size.words += right.size.words;
@@ -131,20 +224,13 @@ impl proof::Program for Pair<'_> {
 /// relay inputs. The circuit independently enforces the normalized relation.
 pub fn prove(public: [&[u8]; 2], children: [&[u8]; 2]) -> Result<Vec<u8>> {
     let statements = statements(public)?;
-    ensure!(
-        compact::check_children::<v5::Native>(
-            5,
-            1,
-            &[1, 1, 0, 0],
-            public[0],
-            children[0],
-            public[1],
-            children[1]
-        ),
-        "invalid child proof"
-    );
-    let first = advice(&statements[0], children[0])?;
-    let second = advice(&statements[1], children[1])?;
+    // Same two v5 predicates as compact::check_children. Only a verified
+    // child can reach its advice parser. Preserve the caller's order even
+    // when the right-hand worker completes first.
+    // statements() checked both canonical encodings against public.
+    let checked = |i: usize| advice(&statements[i], children[i]);
+    let (left, right) = rayon::join(|| checked(0), || checked(1));
+    let (first, second) = (left?, right?);
     let pair = Pair {
         statements,
         advice: Some([first, second]),
@@ -204,6 +290,53 @@ mod tests {
     use proof::Program;
 
     #[test]
+    fn relay_checks_both_children_before_assigning_a_parent() -> Result<()> {
+        let (st, child) = equations::tests::pair()?;
+        let public = wire::encode(&st);
+        let mut changed = child.clone();
+        changed[v5::HEADER] ^= 1;
+        let short = &child[..child.len() - 1];
+        for bad in [changed.as_slice(), short, &[]] {
+            for packets in [[child.as_slice(), bad], [bad, child.as_slice()]] {
+                assert!(!compact::check_children::<v5::Native>(
+                    5,
+                    1,
+                    &[1, 1, 0, 0],
+                    &public,
+                    packets[0],
+                    &public,
+                    packets[1]
+                ));
+                let failure = prove([&public; 2], packets).unwrap_err();
+                assert_eq!(failure.to_string(), "invalid child proof");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn verified_advice_replays_exactly_the_equation_tape() -> Result<()> {
+        let (st, child) = equations::tests::pair()?;
+        let got = advice(&st, &child)?;
+        let data = v5::body(&child)?;
+        let (ctx, tail) = v5::parse(&st, data)?;
+        assert_eq!(got.prefix, &data[..data.len() - tail.len()]);
+        assert_eq!(got.ctx.key, ctx.key);
+        assert_eq!(got.ctx.seed, ctx.seed);
+        assert_eq!(got.ctx.paths, ctx.paths);
+        assert_eq!(got.tape, v5::read_equations(&ctx, tail)?);
+        let mut wrong = st.clone();
+        wrong.roster[0] ^= 1;
+        assert!(advice(&wrong, &child).is_err());
+        for i in [0, 8, v5::HEADER, child.len() - tail.len(), child.len() - 1] {
+            let mut altered = child.clone();
+            altered[i] ^= 1;
+            assert!(advice(&st, &altered).is_err(), "changed byte {i}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn complete_pair_without_child_data_at_verifier() -> Result<()> {
         let (st, child) = equations::tests::pair()?;
         let public = wire::encode(&st);
@@ -239,12 +372,35 @@ mod tests {
     #[test]
     fn independent_builders_reproduce_serial_offsets_and_values() -> Result<()> {
         let (st, packet) = equations::tests::pair()?;
+        compare_builders([st.clone(), st], [&packet; 2])
+    }
+
+    #[test]
+    #[ignore = "requires the pinned v5 fixture directory"]
+    fn independent_builders_match_for_mixed_signer_counts() -> Result<()> {
+        let home = std::path::PathBuf::from(std::env::var("CROSSLINK_FULL_FIXTURES")?);
+        let read = |name: &str| std::fs::read(home.join(name));
+        let public = [read("s8.public")?, read("s256.public")?];
+        let packets = [read("s8.v5")?, read("s256.v5")?];
+        for [i, j] in [[0, 1], [1, 0]] {
+            compare_builders(
+                statements([&public[i], &public[j]])?,
+                [&packets[i], &packets[j]],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn compare_builders(statements: [Statement; 2], packets: [&[u8]; 2]) -> Result<()> {
         let private = Pair {
-            statements: [st.clone(), st.clone()],
-            advice: Some([advice(&st, &packet)?, advice(&st, &packet)?]),
+            advice: Some([
+                advice(&statements[0], packets[0])?,
+                advice(&statements[1], packets[1])?,
+            ]),
+            statements: statements.clone(),
         };
         let public = Pair {
-            statements: [st.clone(), st],
+            statements,
             advice: None,
         };
         for (pair, mode) in [
@@ -265,9 +421,7 @@ mod tests {
                 assert_eq!(a.values, b.values);
                 assert_eq!(a.rows.len(), b.rows.len());
                 for (x, y) in a.rows.iter().zip(&b.rows) {
-                    assert_eq!(x.base, y.base);
-                    assert_eq!(x.ext, y.ext);
-                    assert_eq!(x.bits, y.bits);
+                    assert_eq!(x, y);
                 }
             }
         }
@@ -295,7 +449,7 @@ mod tests {
         let end = changed_prefix.len() - 1;
         changed_prefix[end] ^= 1;
         for i in 0..2 {
-            for test in 0..10 {
+            for test in 0..20 {
                 let mut pair = make()?;
                 let a = &mut pair.advice.as_mut().unwrap()[i];
                 let tape = &mut a.tape;
@@ -313,6 +467,16 @@ mod tests {
                     8 => {
                         tape.scalars.push(verifier::E::ZERO);
                     }
+                    9 => a.ctx.seed.0[0] ^= 1,
+                    10 => a.ctx.key[1] ^= 1,
+                    11 => a.ctx.paths[0].messages[1][1] ^= 1,
+                    12 => a.ctx.paths.clear(),
+                    13 => a.ctx.paths.push(a.ctx.paths[0]),
+                    14 => a.ctx.paths[0].finalizer[3] ^= 1,
+                    15 => a.ctx.paths[0].p[3] ^= 1 << 63,
+                    16 => a.ctx.paths[0].salt[2] ^= 1,
+                    17 => a.ctx.paths[0].root[1] ^= 1,
+                    18 => a.ctx.paths[0].pk[2] ^= 1,
                     _ => {
                         tape.scalars.pop();
                     }

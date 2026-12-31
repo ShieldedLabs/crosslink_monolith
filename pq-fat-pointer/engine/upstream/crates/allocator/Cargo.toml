@@ -1,0 +1,18 @@
+[package]
+name = "allocator"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+tikv-jemalloc-sys = { workspace = true, optional = true }
+tikv-jemallocator = { workspace = true, optional = true }
+
+[features]
+default = ["jemalloc"]
+jemalloc = ["dep:tikv-jemalloc-sys", "dep:tikv-jemallocator"]
+# For a library inside a host program: global-dynamic TLS, so it loads with dlopen, and no huge pages.
+library = ["jemalloc", "tikv-jemallocator/disable_initial_exec_tls"]

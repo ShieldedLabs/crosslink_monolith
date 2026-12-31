@@ -1,6 +1,6 @@
 """Join contextual staking results to the writer's tree, including losing branches."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 import re
 import sys
@@ -9,13 +9,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2] / "fork_choice/traces"))
 from participation import HASH, boolean, history
 
-KINDS = {
-    "CreateNewDelegationBond": "Create",
-    "BeginDelegationUnbonding": "Unbond",
-    "WithdrawDelegationBond": "Withdraw",
-    "RetargetDelegationBond": "Retarget",
-    "ConvertFinalizerRewardToDelegationBond": "Convert",
-}
+KINDS = {"Create", "Redelegate", "Unbond", "Withdraw", "ConvertFinalizerReward", "PublishHotKey"}
 
 
 def number(value, bits=32):
@@ -42,21 +36,17 @@ class Rules:
     cap: int
     staking: int
     issuance: int
-    split: int
-    txids: int
-    finality: int
     burns: tuple
 
     @classmethod
     def parse(cls, fields):
-        period, window, delay, cap, staking, issuance, *tail = fields
-        heights = [number(h) if h != "-" else 2**32 for h in tail[:-1]]
-        if len(heights) != 3:
-            raise ValueError("missing upgrade heights")
-        rules = cls(*map(number, (period, window, delay, cap, staking, issuance)), *heights,
-                    tuple((number(h, 64), identity(key)) for h, key in items(tail[-1])))
+        *numbers, burns = fields
+        if len(numbers) != 6:
+            raise ValueError("wrong number of staking parameters")
+        rules = cls(*map(number, numbers),
+                    tuple((number(h, 64), identity(key)) for h, key in items(burns)))
         if not (0 < rules.window <= rules.period and rules.window < rules.delay and rules.cap
-                and rules.staking <= rules.issuance and rules.split <= rules.txids <= rules.finality):
+                and rules.staking <= rules.issuance):
             raise ValueError("invalid staking parameters")
         return rules
 
@@ -67,7 +57,7 @@ class Bond:
     target: str
     created: int
     index: int
-    spent: str
+    tx: str
     status: str
 
 
@@ -81,13 +71,11 @@ class Balance:
     def parse(cls, fields):
         entries, amounts, pools = fields
         bonds, banks = {}, {}
-        for key, value, target, created, index, spent, status in items(entries):
-            if key in bonds or not re.fullmatch(r"A|B|[UW][1-9][0-9]*", status):
+        for key, value, target, created, index, tx, status in items(entries):
+            if key in bonds or not re.fullmatch(r"A|U[1-9][0-9]*", status):
                 raise ValueError("duplicate bond or invalid bond state")
-            if spent != "-":
-                identity(spent)
             bonds[identity(key)] = Bond(number(value, 64), identity(target), number(created),
-                                        number(index), spent, status)
+                                        number(index), identity(tx), status)
         for key, value in items(amounts):
             if key in banks:
                 raise ValueError("repeated bank")
@@ -112,12 +100,15 @@ class Action:
     spends: str
     candidate: str
     accepted: bool
+    conversion: tuple | None = None
 
     @classmethod
     def parse(cls, fields):
         block, parent, height, index, tx, kind, key, source, target, amount, spends, result, ok = fields
-        if kind not in KINDS or (source != "-") != (KINDS[kind] == "Retarget"):
+        if kind not in KINDS or (source != "-") != (kind == "Redelegate"):
             raise ValueError("unexpected staking action or source")
+        if kind == "PublishHotKey" and (amount != "0" or spends != "-"):
+            raise ValueError("hot-key publication must not transfer stake")
         if source != "-":
             identity(source)
         if spends != "-":
@@ -125,7 +116,7 @@ class Action:
         if result not in ("unread", "-"):
             number(result)
         return cls(identity(block), identity(parent), number(height), number(index), identity(tx),
-                   KINDS[kind], identity(key), source, identity(target), number(amount, 64),
+                   kind, identity(key), source, identity(target), number(amount, 64),
                    spends, result, boolean(ok))
 
 
@@ -159,9 +150,18 @@ class Block:
     def observe(self, rows):
         for index, tx in self.order:
             tag, *fields = next(rows).split()
+            authorization = None
+            if tag == "Conversion":
+                block, conversion_tx, names, expected, signed = fields
+                if (identity(block), identity(conversion_tx)) != (self.hash, tx):
+                    raise ValueError("conversion authorization identity mismatch")
+                authorization = (identity(names), identity(expected), boolean(signed))
+                tag, *fields = next(rows).split()
             if tag != "Action":
                 raise ValueError("missing contextual check")
-            a = Action.parse(fields)
+            a = replace(Action.parse(fields), conversion=authorization)
+            if (a.kind == "ConvertFinalizerReward") != (authorization is not None):
+                raise ValueError("missing or misplaced conversion authorization")
             if (a.block, a.parent, a.height, a.index, a.tx) != (self.hash, self.parent, self.height, index, tx):
                 raise ValueError("action does not match the submitted block")
             self.actions.append(a)
@@ -200,7 +200,7 @@ class Ledger:
                 self.cited[child] = cited
                 self.commits[child] = event
 
-        if not staking.startswith("Staking 1\n") or not staking.endswith("\n"):
+        if not staking.startswith("Staking 2\n") or not staking.endswith("\n"):
             raise ValueError("invalid or truncated staking trace")
         self.blocks = {}
         rows = iter(staking.splitlines()[1:])
@@ -244,7 +244,7 @@ class Ledger:
                 if len(matches) != 1 or a.accepted != (a.block in self.commits):
                     raise ValueError("unmatched unbond or withdrawal commit")
                 rows.append(dict(parent=path, cited=self.cited[a.parent], sigma=self.sigma,
-                                 unbonded=matches[0].height, active=a.height >= self.rules.finality,
+                                 unbonded=matches[0].height,
                                  read=a.candidate != "unread",
                                  candidate=[int(a.candidate)] if a.candidate.isdecimal() else [],
                                  accepted=a.accepted))

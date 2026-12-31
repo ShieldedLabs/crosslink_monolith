@@ -38,7 +38,7 @@ def prepare(dest: Path) -> None:
     (copy / FILE).write_bytes(changed)
     (copy / ".lake").mkdir()
     (copy / ".lake/packages").symlink_to((FORMAL / ".lake/packages").resolve(strict=True))
-    for folder in ("blincs", "engine", "lean", "native-blake3", "statement"):
+    for folder in ("blincs", "engine", "native-blake3", "statement"):
         (dest / folder).symlink_to((ROOT / folder).resolve(strict=True))
 
 

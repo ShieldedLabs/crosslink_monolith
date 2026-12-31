@@ -11,7 +11,7 @@ use bond_accel::{BankEarns, Dust, Model, Policy};
 /// even when a finalizer outside the top lines ties the N-th stake.
 #[test]
 fn paid_roster_is_the_integer_stake_ranking() {
-    let policy = Policy { roster_n: 1, ..Policy::FU1 };
+    let policy = Policy { roster_n: 1, ..Policy::NODE };
     for kinetic in [false, true] {
         for b in 21_833_330u64..21_833_340 {
             let opts = Options { commission_in_shares: true, kinetic_idle: kinetic, ..Options::new(40, Dust::Burn, BankRep::RosterShares) };
@@ -33,7 +33,7 @@ fn paid_roster_is_the_integer_stake_ranking() {
 /// money supply, and past it).
 #[test]
 fn f1_lone_dust_earner_does_not_overflow() {
-    let policy = Policy { bank_earns: BankEarns::Always, compound_period: Some(10_368), ..Policy::FU1 };
+    let policy = Policy { bank_earns: BankEarns::Always, compound_period: Some(10_368), ..Policy::NODE };
     let mut m = F1::new(policy);
     m.create(0, 1, 0);
     for _ in 0..10_368 {

@@ -6,31 +6,39 @@ Each case starts from what the node logs.
 ## Run each finalizer key in one place
 
 Every guard against signing a height twice relies on one rule: a finalizer key signs from one
-node, with one signing image (D28's record of what the key signed and may still sign). Two nodes
+node, with one signing image (tenderlink's record of what the key signed and may still sign). Two nodes
 with one key, or one key resumed from another node's image or an older copy of its own, can
 sign two values at a height, and a finalizer can be slashed for that. Nothing in the node can
-catch it (`ASSUME_ONE_IMAGE_PER_KEY` in `zebra-state/src/new_network/d28_image.rs`).
+catch it (`ASSUME_ONE_IMAGE_PER_KEY` in `zebra-state/src/new_network/signing_image.rs`).
 
-The signing image is two files in the seed's directory, `tenderlink_d28.img` and
-`tenderlink_d28.journal`. They are not secret, but they belong to the key: deleting or rebuilding
+The signing image is two files in the seed's directory, `tenderlink.img` and
+`tenderlink.journal`. They are not secret, but they belong to the key: deleting or rebuilding
 the state, as a resync does, keeps them, and the node refuses an image written for any other key.
-A running node holds `tenderlink_d28.lock` there locked, which refuses a second node on the same
+A running node holds `tenderlink.lock` there locked, which refuses a second node on the same
 image.
+
+A node that starts with slash fork rules other than the ones its image was signed under moves
+both files aside, to `tenderlink.aside.*` in the same directory. Their names say which heights the
+key signed at and under which rules, and the node signs nothing at a height where it could
+contradict them. `tenderlink.floor` beside them holds how many there are and the highest height the
+key signed at in any of them: while one is missing, the node signs nothing up to that height. All
+of these belong to the key as the image does: never delete them, rename them or put back an older
+copy.
 
 - Stop the old node before you start another with its seed. The seed's lock and the image's
   lock refuse a second node on the same machine; nothing can refuse one on another machine.
-- To move a node, move its seed, `tenderlink_d28.img` and `tenderlink_d28.journal` together,
-  and never start the old one again.
+- To move a node, move its seed, `tenderlink.img`, `tenderlink.journal`, `tenderlink.floor` and
+  every `tenderlink.aside.*` file together, and never start the old one again.
 - To rebuild a node as itself, use `import-chain --keep-identity` (see
   [CHAIN_PREFIX.md](CHAIN_PREFIX.md)). It runs on the seed and its signing image in place.
-- Never delete `tenderlink_d28.img` or `tenderlink_d28.journal` to make a node sign: that is how
-  a key signs a height twice. A node whose seed is missing refuses to make a new one while
-  either file is there: restore the seed from backup.
+- Never delete `tenderlink.img`, `tenderlink.journal`, `tenderlink.floor` or a
+  `tenderlink.aside.*` file to make a node sign: that is how a key signs a height twice. A node whose seed is missing refuses to make
+  a new one while any of them is there: restore the seed from backup.
 
 ## The node lost chain data but kept its signing image
 
 The node's signing image reaches a height its chain no longer does, as after its state was
-deleted to resync. D28 signs nothing until the node's decided chain reaches the height the
+deleted to resync. Tenderlink signs nothing until the node's decided chain reaches the height the
 image holds, and resumes from the image there. Meanwhile the node follows the others. To get
 there:
 
@@ -41,6 +49,29 @@ there:
 3. **If no peer holds those TFCs**, the node cannot get there by itself. On a network where it
    is the only finalizer, nothing is decided until it does, so the operator has to step in. Do
    not delete the signing image to make it sign: that is how a key signs a height twice.
+
+While it waits, the node logs `this finalizer does not vote: its signing image is of BFT height N`
+at the start and every ten minutes.
+
+## The seed was used on an earlier chain
+
+The node logs the line above, its chain is synced, and its seed ran a finalizer on an earlier chain
+with the same genesis block. A new chain starts at BFT height 0, so the finalizer does not vote until
+the chain reaches the height it signed on the old one. If finalizers holding 1/3 of the stake or more
+wait like this, the chain decides nothing and never gets there. When it does get there, tenderlink may
+stop with `restored tenderlink configuration disagrees with host chain` in the log. Restart the node
+once the chain has passed that height.
+
+**Do not delete the signing image, and never start a node on the seed without it.** The node would
+vote as a new key does, on heights that the key signed on the old chain. That is how a key signs a
+height twice.
+
+To vote sooner, set up a new finalizer with a new seed, as the list for finalizer operators in
+[MIGRATING.md](MIGRATING.md) says, and have the stake redelegated to it. This helps only while the
+other finalizers still decide heights: a height keeps the roster it started with. Move the old
+`secret.seed`, `tenderlink.img`, `tenderlink.journal`, `tenderlink.floor` and every `tenderlink.aside.*` file away together,
+leave no copy behind, and keep them. The old seed is the only key to the node wallet's coins and bonds, and to the old finalizer's
+rewards.
 
 ## A height stalls and will not recover by waiting
 
@@ -126,8 +157,8 @@ abandon.
 
 `import-chain` logs how the file went, and with `--exit` its status says so: 0 if every
 instruction did what the file expects, 1 if not or the file could not be read, 2 for a usage
-error. D28 does not start until the decided chain passes the last TFC the file loads
-(`import-chain: D28 does not start until the decided chain passes BFT height N, ...`). If the
+error. Tenderlink does not start until the decided chain passes the last TFC the file loads
+(`import-chain: tenderlink does not start until the decided chain passes BFT height N, ...`). If the
 file stops short of N, the node waits there as in the case above.
 
 1. **Read the errors.** `chain import: done ...; K of M instructions did not do what the file

@@ -11,15 +11,18 @@ use crate::wallet::init::WalletMigrationError;
 #[cfg(feature = "transparent-inputs")]
 use {
     crate::{error::SqliteClientError, wallet::encoding::decode_diversifier_index_be},
-    ::transparent::{
-        address::TransparentAddress,
-        keys::{IncomingViewingKey, NonHardenedChildIndex},
-    },
+    ::transparent::address::TransparentAddress,
     rusqlite::{OptionalExtension, named_params},
     std::collections::HashMap,
-    transparent::keys::TransparentKeyScope,
     zcash_client_backend::wallet::{Exposure, TransparentAddressMetadata},
-    zcash_keys::{address::Address, encoding::AddressCodec, keys::UnifiedFullViewingKey},
+    zcash_keys::{
+        address::{Address, TransparentReceiver},
+        encoding::AddressCodec,
+        keys::{
+            UnifiedFullViewingKey,
+            transparent::{IncomingViewingKey, NonHardenedChildIndex, TransparentKeyScope},
+        },
+    },
     zip32::{AccountId, Scope},
 };
 
@@ -160,7 +163,7 @@ fn get_transparent_receivers<P: consensus::Parameters>(
                 ))),
             })?;
 
-        if let Some(taddr) = ua.transparent() {
+        if let Some(taddr) = ua.transparent().and_then(TransparentReceiver::legacy) {
             let index = NonHardenedChildIndex::from_index(u32::try_from(di).map_err(|_| {
                 SqliteClientError::CorruptedData(
                     "Unable to get diversifier for transparent address.".to_owned(),
@@ -216,10 +219,10 @@ fn get_legacy_transparent_address<P: consensus::Parameters>(
 
     if let Some(uvk_str) = ufvk_str {
         let ufvk = UnifiedFullViewingKey::decode(params, &uvk_str)
-            .map_err(SqliteClientError::CorruptedData)?;
+            .map_err(|e| SqliteClientError::CorruptedData(e.to_string()))?;
 
         // Derive the default transparent address (if it wasn't already part of a derived UA).
-        ufvk.transparent()
+        ufvk.p2pkh()
             .map(|tfvk| {
                 tfvk.derive_external_ivk()
                     .map(|tivk| tivk.default_address())

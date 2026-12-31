@@ -253,11 +253,22 @@ impl crate::ReadStateService {
         let mut blocks = Vec::with_capacity(height.0 as usize + 1);
         for h in 0..=height.0 {
             let block = super::read::block(best_chain.as_ref(), &self.db, Height(h).into())
+                .map_err(|error| error.to_string())?
                 .ok_or_else(|| format!("no block at height {h}, below the best tip"))?;
+            if !block.holds_signatures() {
+                return Err(format!(
+                    "this node took the certificate of the block at height {h} on a proof and has no signatures for it, so it cannot export them"
+                ));
+            }
             blocks.push(block);
         }
-        let decisions = self.db.bft_chain().into_iter().map(BftDecision::from).collect();
-        ChainPrefix::new(blocks, decisions)
+        let decisions = self.db.bft_chain();
+        if let Some(height) = decisions.iter().position(|decision| !decision.holds_signatures()) {
+            return Err(format!(
+                "this node took the certificate of BFT height {height} or the one before on a proof and has no signatures for it, so it cannot export them"
+            ));
+        }
+        ChainPrefix::new(blocks, decisions.into_iter().map(BftDecision::from).collect())
     }
 }
 

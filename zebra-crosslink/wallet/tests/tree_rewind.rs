@@ -9,16 +9,14 @@
 
 use incrementalmerkletree::{Position, Retention};
 use orchard::tree::MerkleHashOrchard;
-use zcash_protocol::consensus::MAX_BLOCK_REORG_HEIGHT;
 
 const DEPTH: u8 = orchard::NOTE_COMMITMENT_TREE_DEPTH as u8;
 const SHARD_HEIGHT: u8 = 16;
 const V12_REWIND: u32 = 1024; // MAX_BLOCKS_TO_DOWNLOAD_AT_TIME, the rewind distance v12 shipped
 const V11_REWIND: u32 = 64;
 const BUGGY_CHECKPOINTS_N: usize = 100;
-// Mirrors wallet_main's REWIND_DISTANCE and CHECKPOINTS_N, which are function-local. Rooted
-// in the same MAX_BLOCK_REORG_HEIGHT the wallet derives from, so the two cannot drift apart.
-const REWIND_DISTANCE: u32 = MAX_BLOCK_REORG_HEIGHT + 1;
+// Mirrors wallet_main's REWIND_DISTANCE and CHECKPOINTS_N, which are function-local.
+const REWIND_DISTANCE: u32 = 100;
 const FIXED_CHECKPOINTS_N: usize = REWIND_DISTANCE as usize + 1;
 const LEAVES_PER_BLOCK: u64 = 2;
 
@@ -190,11 +188,11 @@ fn retention_must_exceed_rewind_by_one() {
     assert!(matches!(t.truncate_to_checkpoint(&(TIP - R)), Ok(true)));
 }
 
-// The shipped shape end to end: a rewind of the deepest reorg the node will accept, under
-// retention derived from that same bound, recovers the tree exactly. The truncate lands on
+// The shipped shape end to end: one rewind of REWIND_DISTANCE, under retention derived from it,
+// recovers the tree exactly. The truncate lands on
 // the oldest surviving checkpoint, so this also pins that the derivation has no slack left.
 #[test]
-fn fixed_retention_survives_the_deepest_reorg_rewind() {
+fn fixed_retention_survives_one_rewind() {
     // Long enough that pruning has actually begun before the reorg.
     const TIP: u32 = 4200;
     let mut t = build_chain(TIP, TIP, false, FIXED_CHECKPOINTS_N);

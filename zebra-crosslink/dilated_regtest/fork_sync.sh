@@ -5,14 +5,14 @@
 # FlyClient proofs (new_network/flyclient.rs) node 3 should take the long chain every time;
 # without them the first chain to arrive wins. Needs a built zebrad and curl.
 #
-#   dilated_regtest/fork_sync.sh [LONG=300] [SHORT=150]
+#   dilated_regtest/fork_sync.sh [LONG=2400] [SHORT=1200]
 #
 # Prints one line, `RESULT: long|short|none ...`, and exits 0 only for `long`.
 # ZEBRAD=<path> runs another build, to compare with one that has no FlyClient.
-# UPGRADE_AT=<height> activates a network upgrade there, inside both chains.
+# UPGRADE_AT=<height> is where Crosslink activates, inside both chains: a multiple of 150, 150 by default.
 # SLOT=<0..7> gives a run its own ports and output folder, so several can run at once.
 set -u
-LONG=${1:-300}; SHORT=${2:-150}; SLOT=${SLOT:-0}; RPC=$(( 2 + SLOT ))
+LONG=${1:-2400}; SHORT=${2:-1200}; SLOT=${SLOT:-0}; RPC=$(( 2 + SLOT ))
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/.." && pwd); OUT=$HERE/out; [ "$SLOT" = 0 ] || OUT=$HERE/out/slot$SLOT
 mkdir -p "$OUT"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WIN=1; ROOT_TOML=$(cd "$ROOT" && pwd -W); OUT_TOML=$(cd "$OUT" && pwd -W);; *) WIN=0; ROOT_TOML=$ROOT; OUT_TOML=$OUT;; esac
@@ -36,15 +36,15 @@ stop_nodes() {
 }
 trap 'stop_nodes; kill $WATCHDOG 2>/dev/null' EXIT
 
-ADDR1="\"[::ffff:127.0.0.1]:12${SLOT}01:-fCmrBqp:t8f7oazO_pKnFzFX6kb-CcibEpND6vj2uYyEIcYKjxg\""
-ADDR2="\"[::ffff:127.0.0.1]:12${SLOT}02:-fCmrBqp:kadD12IIrFqeXeftIyVA3mgLY4WovpjYK7dgWlVjR0g\""
+ADDR1="\"[::ffff:127.0.0.1]:12${SLOT}01:ibsdmsFQ:a_X7fW19cD-SRcKvYO6032rXALdcLx7LHvdp0CByW7I\""
+ADDR2="\"[::ffff:127.0.0.1]:12${SLOT}02:ibsdmsFQ:n3wA8tTe6ZQ0DUDUR1l6pfNCo3Qhl0HtpuuS4v3Ct_I\""
 SEED=("" "This is node one." "This is node two." "This is node three.")
 MINER=("" tmRB9AEVsxNAQsqtJPqJUje9KCaAijpS77z tmPFQuXDRqVx5H3nqTBWrh7Vj5UP4pCV5NJ tmPFQuXDRqVx5H3nqTBWrh7Vj5UP4pCV5NJ)
 PEERS=("" "" "" "$ADDR1, $ADDR2")
 
 start_node() {
   n=$1
-  sed "s|@ROOT@|$ROOT_TOML|g; s|@OUT@|$OUT_TOML|g; s|@SLOT@|$SLOT|g; s|@RPC@|$RPC|g; s|@UPGRADE@|${UPGRADE_AT:-55296}|g; s|@START@|$START|g; s|@N@|$n|g; s|@SEED@|${SEED[$n]}|g; s|@MINER@|${MINER[$n]}|g; s|@PEERS@|${PEERS[$n]}|g" "$HERE/fork_node.toml.in" > "$OUT/fork$n.toml"
+  sed "s|@ROOT@|$ROOT_TOML|g; s|@OUT@|$OUT_TOML|g; s|@SLOT@|$SLOT|g; s|@RPC@|$RPC|g; s|@UPGRADE@|${UPGRADE_AT:-150}|g; s|@START@|$START|g; s|@N@|$n|g; s|@SEED@|${SEED[$n]}|g; s|@MINER@|${MINER[$n]}|g; s|@PEERS@|${PEERS[$n]}|g" "$HERE/fork_node.toml.in" > "$OUT/fork$n.toml"
   # A throwaway seed, so the node does not open the wallet's first-run setup and wait on it.
   # It has a directory to itself because the node keeps its BFT log beside its seed.
   mkdir -p "$OUT/fork$n.id"; printf '%032d' "$n" > "$OUT/fork$n.id/secret.seed"

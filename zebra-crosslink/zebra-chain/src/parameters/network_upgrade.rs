@@ -3,7 +3,7 @@
 use NetworkUpgrade::*;
 
 use crate::block;
-use crate::parameters::{Network, Network::*};
+use crate::parameters::{is_crosslink_testnet, Network, Network::*};
 use crate::serialization::BytesInDisplayOrder;
 
 use std::collections::{BTreeMap, HashMap};
@@ -64,36 +64,14 @@ pub enum NetworkUpgrade {
     /// The Zcash protocol after the NU6.3 (Ironwood) upgrade.
     #[serde(rename = "NU6.3")]
     Nu6_3,
-    /// The Zcash protocol after the first Crosslink featurenet upgrade.
-    FeaturenetUpgrade1,
-    /// The Zcash protocol after the second Crosslink featurenet upgrade.
-    ///
-    /// Reserved for high-urgency consensus bug fixes, so it can be scheduled soon
-    /// without waiting on feature work.
-    FeaturenetUpgrade2,
-    /// The Zcash protocol after the third Crosslink featurenet upgrade.
-    ///
-    /// Carries non-urgent rule changes, starting with staking actions spending
-    /// the bond's version. FeaturenetUpgrade2's fixes switch on only at its own
-    /// height, so a network that schedules this upgrade should schedule
-    /// FeaturenetUpgrade2 at or below it.
-    FeaturenetUpgrade3,
-    /// The Zcash protocol after the fourth Crosslink featurenet upgrade.
-    ///
-    /// Carries no rule yet. Every rule that FeaturenetUpgrade3 switches on stays on from its own
-    /// height, so a network that schedules this upgrade should schedule FeaturenetUpgrade3 at or
-    /// below it.
-    FeaturenetUpgrade4,
-    /// The Zcash protocol after the fifth Crosslink featurenet upgrade.
-    ///
-    /// Moves the fat pointer out of ZIP 244's terminator in `hashBlockCommitments`, to a hash
-    /// beside ZIP 244's commitment. Schedule FeaturenetUpgrade4 at or below it.
-    FeaturenetUpgrade5,
-    /// Commit to separate branch-local PoW and BFT certificate histories.
-    FeaturenetUpgrade6,
     /// The Zcash protocol after the NU7 upgrade.
     #[serde(rename = "NU7")]
     Nu7,
+    /// The Zcash protocol after the NU8 upgrade.
+    #[serde(rename = "NU8")]
+    Nu8,
+    /// The Zcash protocol after the Crosslink upgrade, which adds staking and trailing finality.
+    Crosslink,
 
     #[cfg(zcash_unstable = "zfuture")]
     ZFuture,
@@ -143,6 +121,8 @@ pub(super) const MAINNET_ACTIVATION_HEIGHTS: &[(block::Height, NetworkUpgrade)] 
         (NU6_1, Nu6_1),
         (NU6_2, Nu6_2),
         (NU6_3, Nu6_3),
+        (NU7, Nu7),
+        (NU8, Nu8),
     ]
 };
 /// Testnet network upgrade activation heights.
@@ -155,52 +135,21 @@ pub(super) const MAINNET_ACTIVATION_HEIGHTS: &[(block::Height, NetworkUpgrade)] 
 /// Don't use this directly; use NetworkUpgrade::activation_list() so that
 /// we can switch to fake activation heights for some tests.
 ///
-/// Crosslink overrides the public testnet schedule: the Crosslink testnet activates
-/// straight into the newest upgrade at height 1 rather than replaying Zcash's history.
-/// Every earlier upgrade resolves to the same height through
-/// [`NetworkUpgrade::activation_height`].
+/// The Crosslink testnet activates every Zcash upgrade at height 1: the ones before NU8 resolve
+/// to its height through [`NetworkUpgrade::activation_height`]. Crosslink's own upgrade follows
+/// at the first height that may carry a staking action.
 ///
-/// The upgrade must be NU6.3 or later, because `Transaction::VCrosslink` only exists
-/// from NU6.3 onward. The wallet's hardcoded `TestNetwork` parameters in
-/// `zcash_protocol::consensus` must name the same upgrade, or every wallet transaction
-/// carries a branch ID the node rejects.
+/// The wallet's `TestNetwork` parameters in `zcash_protocol::consensus` must have the same
+/// heights, or its transactions carry a branch ID the node rejects.
 #[allow(unused)]
-pub(super) const TESTNET_ACTIVATION_HEIGHTS: &[(block::Height, NetworkUpgrade)] = {
-    use zcash_protocol::consensus::{
-        TESTNET_FEATURENET_UPGRADE_1_HEIGHT, TESTNET_FEATURENET_UPGRADE_2_HEIGHT,
-        TESTNET_FEATURENET_UPGRADE_3_HEIGHT, TESTNET_FEATURENET_UPGRADE_4_HEIGHT,
-        TESTNET_FEATURENET_UPGRADE_5_HEIGHT, TESTNET_FEATURENET_UPGRADE_6_HEIGHT,
-    };
-    // The scheduled upgrades, packed at the front of the array; `len` counts them.
-    const SCHEDULE: ([(block::Height, NetworkUpgrade); 8], usize) = {
-        let mut entries = [(block::Height(0), Genesis); 8];
-        entries[1] = (block::Height(1), Nu6_3);
-        entries[2] = (block::Height(TESTNET_FEATURENET_UPGRADE_1_HEIGHT), FeaturenetUpgrade1);
-        let mut len = 3;
-        if let Some(height) = TESTNET_FEATURENET_UPGRADE_2_HEIGHT {
-            entries[len] = (block::Height(height), FeaturenetUpgrade2);
-            len += 1;
-        }
-        if let Some(height) = TESTNET_FEATURENET_UPGRADE_3_HEIGHT {
-            entries[len] = (block::Height(height), FeaturenetUpgrade3);
-            len += 1;
-        }
-        if let Some(height) = TESTNET_FEATURENET_UPGRADE_4_HEIGHT {
-            entries[len] = (block::Height(height), FeaturenetUpgrade4);
-            len += 1;
-        }
-        if let Some(height) = TESTNET_FEATURENET_UPGRADE_5_HEIGHT {
-            entries[len] = (block::Height(height), FeaturenetUpgrade5);
-            len += 1;
-        }
-        if let Some(height) = TESTNET_FEATURENET_UPGRADE_6_HEIGHT {
-            entries[len] = (block::Height(height), FeaturenetUpgrade6);
-            len += 1;
-        }
-        (entries, len)
-    };
-    SCHEDULE.0.split_at(SCHEDULE.1).0
-};
+pub(super) const TESTNET_ACTIVATION_HEIGHTS: &[(block::Height, NetworkUpgrade)] = &[
+    (block::Height(0), Genesis),
+    (block::Height(1), Nu8),
+    (
+        block::Height(zcash_protocol::consensus::CROSSLINK_ACTIVATION_HEIGHT),
+        Crosslink,
+    ),
+];
 
 /// The Consensus Branch Id, used to bind transactions and blocks to a
 /// particular network upgrade.
@@ -295,24 +244,12 @@ pub(crate) const CONSENSUS_BRANCH_IDS: &[(NetworkUpgrade, ConsensusBranchId)] = 
     (Nu6_2, ConsensusBranchId(0x5437f330)),
     // The NU6.3 (Ironwood) consensus branch id, matching zcash_protocol's `BranchId::Nu6_3`.
     (Nu6_3, ConsensusBranchId(0x37a5165b)),
-    // Matches zcash_protocol's `BranchId::FeaturenetUpgrade1`.
-    (FeaturenetUpgrade1, ConsensusBranchId(0x46545531)),
-    // Matches zcash_protocol's `BranchId::FeaturenetUpgrade2`.
-    (FeaturenetUpgrade2, ConsensusBranchId(0x46545532)),
-    // Matches zcash_protocol's `BranchId::FeaturenetUpgrade3`.
-    (FeaturenetUpgrade3, ConsensusBranchId(0x464e5533)),
-    // Matches zcash_protocol's `BranchId::FeaturenetUpgrade4`.
-    (FeaturenetUpgrade4, ConsensusBranchId(0x464e5534)),
-    // Matches zcash_protocol's `BranchId::FeaturenetUpgrade5`.
-    (FeaturenetUpgrade5, ConsensusBranchId(0x464e5535)),
-    // Matches zcash_protocol's `BranchId::FeaturenetUpgrade6`.
-    (FeaturenetUpgrade6, ConsensusBranchId(0x464e5536)),
-    // TODO: set below to (Nu7, ConsensusBranchId(0x77190ad8)), once the same value is set in librustzcash
-    #[cfg(any(test, feature = "zebra-test"))]
-    (Nu7, ConsensusBranchId(0xfffffffe)),
-    // Distinct test placeholder so it never collides with the `Nu7` placeholder above
-    // (which is gated on `test`/`zebra-test`, independent of `zfuture`); a collision would break
-    // the `branch_id_bijective` test under `--cfg zcash_unstable="zfuture"`.
+    // ZIP 259, matching zcash_protocol's `BranchId::Nu7`.
+    (Nu7, ConsensusBranchId(0x77190ad9)),
+    // ZIP 280, matching zcash_protocol's `BranchId::Nu8`.
+    (Nu8, ConsensusBranchId(0x42e13092)),
+    // Drawn at random, matching zcash_protocol's `BranchId::Crosslink`.
+    (Crosslink, ConsensusBranchId(0xc9c6a952)),
     #[cfg(zcash_unstable = "zfuture")]
     (ZFuture, ConsensusBranchId(0xfffffffd)),
 ];
@@ -320,25 +257,64 @@ pub(crate) const CONSENSUS_BRANCH_IDS: &[(NetworkUpgrade, ConsensusBranchId)] = 
 /// The target block spacing before Blossom.
 const PRE_BLOSSOM_POW_TARGET_SPACING: i64 = 150;
 
-/// The target block spacing after Blossom activation.
-pub const POST_BLOSSOM_POW_TARGET_SPACING: u32 = 25;
+/// The target block spacing after Blossom activation, and before NU7.
+pub const POST_BLOSSOM_POW_TARGET_SPACING: u32 = 75;
 
-/// The averaging window for difficulty threshold arithmetic mean calculations.
+/// The target block spacing after NU7 activation.
+///
+/// `PostNU7PoWTargetSpacing` in [ZIP 218].
+///
+/// [ZIP 218]: https://zips.z.cash/zip-0218
+pub const POST_NU7_POW_TARGET_SPACING: u32 = 25;
+
+/// The ratio between the post-Blossom and post-NU7 target block spacings.
+///
+/// `NU7PoWTargetSpacingRatio` in [ZIP 218].
+///
+/// [ZIP 218]: https://zips.z.cash/zip-0218
+pub const NU7_POW_TARGET_SPACING_RATIO: u32 =
+    POST_BLOSSOM_POW_TARGET_SPACING / POST_NU7_POW_TARGET_SPACING;
+
+/// The averaging window for difficulty threshold arithmetic mean calculations, before NU7.
 ///
 /// `PoWAveragingWindow` in the Zcash specification.
+///
+/// Use [`NetworkUpgrade::averaging_window`] instead of this constant for consensus checks: from
+/// NU7 onward the window is [`POST_NU7_POW_AVERAGING_WINDOW`] ([ZIP 218]).
+///
+/// [ZIP 218]: https://zips.z.cash/zip-0218
 pub const POW_AVERAGING_WINDOW: usize = 17;
 
+/// The averaging window for difficulty threshold arithmetic mean calculations, from NU7 onward.
+///
+/// `PostNU7PoWAveragingWindow` in [ZIP 218]. It is six times the pre-NU7 window of 17, so with
+/// the target spacing cut to a third, the wall-clock smoothing window doubles from 1,275 to
+/// 2,550 seconds. ZIP 218 widens it deliberately: keeping the window at 17 blocks would have
+/// left a third of the wall-clock smoothing and tripled the difficulty noise.
+///
+/// [ZIP 218]: https://zips.z.cash/zip-0218
+pub const POST_NU7_POW_AVERAGING_WINDOW: usize = 102;
+
+/// The largest averaging window used by any network upgrade.
+///
+/// Used to size the buffers that hold difficulty adjustment context.
+pub const MAX_POW_AVERAGING_WINDOW: usize = POST_NU7_POW_AVERAGING_WINDOW;
+
 /// The multiplier used to derive the testnet minimum difficulty block time gap
-/// threshold.
+/// threshold before NU7.
 ///
 /// Based on <https://zips.z.cash/zip-0208#minimum-difficulty-blocks-on-the-test-network>
 const TESTNET_MINIMUM_DIFFICULTY_GAP_MULTIPLIER: i32 = 6;
 
-/// The default start height for the testnet minimum difficulty consensus rule; a configured
-/// testnet can move it or switch the rule off (`testnet::Parameters::minimum_difficulty_start_height`).
+/// The NU7 Testnet gap multiplier, preserving the 450-second threshold at 25-second spacing.
+///
+/// Specified by <https://github.com/zcash/zips/pull/1382>.
+const POST_NU7_TESTNET_MINIMUM_DIFFICULTY_GAP_MULTIPLIER: i32 = 18;
+
+/// The start height for the testnet minimum difficulty consensus rule.
 ///
 /// Based on <https://zips.z.cash/zip-0208#minimum-difficulty-blocks-on-the-test-network>
-pub(crate) const TESTNET_MINIMUM_DIFFICULTY_START_HEIGHT: block::Height = block::Height(299_188);
+const TESTNET_MINIMUM_DIFFICULTY_START_HEIGHT: block::Height = block::Height(299_188);
 
 /// The activation height for the block maximum time rule on Testnet.
 ///
@@ -480,14 +456,14 @@ impl NetworkUpgrade {
     pub fn target_spacing(&self) -> Duration {
         let spacing_seconds = match self {
             Genesis | BeforeOverwinter | Overwinter | Sapling => PRE_BLOSSOM_POW_TARGET_SPACING,
-            Blossom | Heartwood | Canopy | Nu5 | Nu6 | Nu6_1 | Nu6_2 | Nu6_3 | FeaturenetUpgrade1
-            | FeaturenetUpgrade2 | FeaturenetUpgrade3 | FeaturenetUpgrade4 | FeaturenetUpgrade5 | FeaturenetUpgrade6
-            | Nu7 => {
+            Blossom | Heartwood | Canopy | Nu5 | Nu6 | Nu6_1 | Nu6_2 | Nu6_3 => {
                 POST_BLOSSOM_POW_TARGET_SPACING.into()
             }
+            // ZIP 218 drops the target spacing to 25 seconds from NU7 onward.
+            Nu7 | Nu8 | Crosslink => POST_NU7_POW_TARGET_SPACING.into(),
 
             #[cfg(zcash_unstable = "zfuture")]
-            ZFuture => POST_BLOSSOM_POW_TARGET_SPACING.into(),
+            ZFuture => POST_NU7_POW_TARGET_SPACING.into(),
         };
 
         Duration::seconds(spacing_seconds)
@@ -510,6 +486,7 @@ impl NetworkUpgrade {
                 NetworkUpgrade::Blossom,
                 POST_BLOSSOM_POW_TARGET_SPACING.into(),
             ),
+            (NetworkUpgrade::Nu7, POST_NU7_POW_TARGET_SPACING.into()),
         ]
         .into_iter()
         .filter_map(move |(upgrade, spacing_seconds)| {
@@ -519,30 +496,68 @@ impl NetworkUpgrade {
         })
     }
 
+    /// Returns the total target block spacing of the blocks after `from` up to and including
+    /// `to`, charging each block the spacing at its own height. Negative when `to` is below `from`.
+    pub fn duration_between_heights(
+        network: &Network,
+        from: block::Height,
+        to: block::Height,
+    ) -> Duration {
+        let low = i64::from(from.0.min(to.0));
+        let high = i64::from(from.0.max(to.0));
+
+        let target_spacings: Vec<_> = NetworkUpgrade::target_spacings(network).collect();
+        let seconds: i64 = target_spacings
+            .iter()
+            .enumerate()
+            .map(|(index, (start_height, target_spacing))| {
+                // The heights in `low + 1..=high` that use this target spacing.
+                let first = i64::from(start_height.0).max(low + 1);
+                let last = target_spacings
+                    .get(index + 1)
+                    .map_or(high, |(next_height, _)| {
+                        (i64::from(next_height.0) - 1).min(high)
+                    });
+
+                (last - first + 1).max(0) * target_spacing.num_seconds()
+            })
+            .sum();
+
+        Duration::seconds(if to < from { -seconds } else { seconds })
+    }
+
     /// Returns the minimum difficulty block spacing for `network` and `height`.
-    /// Returns `None` if the testnet minimum difficulty consensus rule is not active.
+    /// Returns `None` if the testnet minimum difficulty consensus rule is not active,
+    /// as it never is on a Crosslink network.
+    ///
+    /// Uses six target spacings before NU7 and eighteen from NU7 onward, preserving the
+    /// 450-second threshold after Blossom.
     ///
     /// Based on <https://zips.z.cash/zip-0208#minimum-difficulty-blocks-on-the-test-network>
+    /// and the NU7 update in <https://github.com/zcash/zips/pull/1382>.
     pub fn minimum_difficulty_spacing_for_height(
         network: &Network,
         height: block::Height,
     ) -> Option<Duration> {
-        use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade as LrzNetworkUpgrade, Parameters as _};
-
-        let Network::Testnet(params) = network else {
-            return None;
-        };
-        if height < params.minimum_difficulty_start_height()? {
-            return None;
+        match (network, height) {
+            (Network::Testnet(_params), _) if is_crosslink_testnet => None,
+            // TODO: Move `TESTNET_MINIMUM_DIFFICULTY_START_HEIGHT` to a field on testnet::Parameters (#8364)
+            (Network::Testnet(_params), height)
+                if height < TESTNET_MINIMUM_DIFFICULTY_START_HEIGHT =>
+            {
+                None
+            }
+            (Network::Mainnet, _) => None,
+            (Network::Testnet(_params), _) => {
+                let network_upgrade = NetworkUpgrade::current(network, height);
+                let multiplier = if network_upgrade >= Nu7 {
+                    POST_NU7_TESTNET_MINIMUM_DIFFICULTY_GAP_MULTIPLIER
+                } else {
+                    TESTNET_MINIMUM_DIFFICULTY_GAP_MULTIPLIER
+                };
+                Some(network_upgrade.target_spacing() * multiplier)
+            }
         }
-        // Crosslink's Tail Confirmation checks carried headers against ThresholdBits from
-        // FeaturenetUpgrade2. An exemption earned by spacing timestamps would let a proposer
-        // forge every carried header at PoWLimit, so no block is exempt from then on.
-        if network.is_nu_active(LrzNetworkUpgrade::FeaturenetUpgrade2, BlockHeight::from(height.0)) {
-            return None;
-        }
-        let network_upgrade = NetworkUpgrade::current(network, height);
-        Some(network_upgrade.target_spacing() * TESTNET_MINIMUM_DIFFICULTY_GAP_MULTIPLIER)
     }
 
     /// Returns true if the gap between `block_time` and `previous_block_time` is
@@ -576,11 +591,31 @@ impl NetworkUpgrade {
         }
     }
 
+    /// Returns the difficulty averaging window for the network upgrade.
+    ///
+    /// `PoWAveragingWindow(height)` from the Zcash specification, as redefined by [ZIP 218].
+    ///
+    /// [ZIP 218]: https://zips.z.cash/zip-0218
+    pub fn averaging_window(&self) -> usize {
+        if self >= &NetworkUpgrade::Nu7 {
+            POST_NU7_POW_AVERAGING_WINDOW
+        } else {
+            POW_AVERAGING_WINDOW
+        }
+    }
+
+    /// Returns the difficulty averaging window for `network` and `height`.
+    ///
+    /// See [`NetworkUpgrade::averaging_window`] for details.
+    pub fn averaging_window_for_height(network: &Network, height: block::Height) -> usize {
+        NetworkUpgrade::current(network, height).averaging_window()
+    }
+
     /// Returns the averaging window timespan for the network upgrade.
     ///
     /// `AveragingWindowTimespan` from the Zcash specification.
     pub fn averaging_window_timespan(&self) -> Duration {
-        self.target_spacing() * POW_AVERAGING_WINDOW.try_into().expect("fits in i32")
+        self.target_spacing() * self.averaging_window().try_into().expect("fits in i32")
     }
 
     /// Returns the averaging window timespan for `network` and `height`.
@@ -612,26 +647,9 @@ impl From<zcash_protocol::consensus::NetworkUpgrade> for NetworkUpgrade {
             zcash_protocol::consensus::NetworkUpgrade::Nu6_1 => Self::Nu6_1,
             zcash_protocol::consensus::NetworkUpgrade::Nu6_2 => Self::Nu6_2,
             zcash_protocol::consensus::NetworkUpgrade::Nu6_3 => Self::Nu6_3,
-            zcash_protocol::consensus::NetworkUpgrade::FeaturenetUpgrade1 => {
-                Self::FeaturenetUpgrade1
-            }
-            zcash_protocol::consensus::NetworkUpgrade::FeaturenetUpgrade2 => {
-                Self::FeaturenetUpgrade2
-            }
-            zcash_protocol::consensus::NetworkUpgrade::FeaturenetUpgrade3 => {
-                Self::FeaturenetUpgrade3
-            }
-            zcash_protocol::consensus::NetworkUpgrade::FeaturenetUpgrade4 => {
-                Self::FeaturenetUpgrade4
-            }
-            zcash_protocol::consensus::NetworkUpgrade::FeaturenetUpgrade5 => {
-                Self::FeaturenetUpgrade5
-            }
-            zcash_protocol::consensus::NetworkUpgrade::FeaturenetUpgrade6 => {
-                Self::FeaturenetUpgrade6
-            }
-            #[cfg(zcash_unstable = "nu7")]
             zcash_protocol::consensus::NetworkUpgrade::Nu7 => Self::Nu7,
+            zcash_protocol::consensus::NetworkUpgrade::Nu8 => Self::Nu8,
+            zcash_protocol::consensus::NetworkUpgrade::Crosslink => Self::Crosslink,
             #[cfg(zcash_unstable = "zfuture")]
             zcash_protocol::consensus::NetworkUpgrade::ZFuture => Self::ZFuture,
         }

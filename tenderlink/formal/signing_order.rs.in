@@ -3,6 +3,8 @@
 use std::cell::Cell;
 type Id = [u8; 32];
 type Round = u64;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BftHeight64(pub u64);
 type Result<T> = std::result::Result<T, Error>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /* EXTRACT:ERROR */
@@ -23,7 +25,7 @@ mod observe {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Descriptor {
-    height: u64,
+    height: BftHeight64,
     round: Round,
     step: Step,
     intents: [Option<VoteContent>; 3],
@@ -204,11 +206,11 @@ fn step() -> Step {
         3 => Step::Precommit, _ => Step::Decided }
 }
 fn content() -> VoteContent {
-    VoteContent { height: kani::any(), round: kani::any(), kind: kind(),
+    VoteContent { height: BftHeight64(kani::any()), round: kani::any(), kind: kind(),
         id: kani::any(), signer: kani::any() }
 }
 fn descriptor(k: VoteKind) -> Descriptor {
-    let mut d = Descriptor { height: kani::any(), round: kani::any(), step: step(),
+    let mut d = Descriptor { height: BftHeight64(kani::any()), round: kani::any(), step: step(),
         intents: [None; 3], lock: kani::any(), evidence: kani::any() };
     if kani::any() { d.intents[k.index()] = Some(content()); }
     d

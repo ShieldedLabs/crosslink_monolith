@@ -1,8 +1,10 @@
 """FC-S020. Cross-check admissions, citation reads and their downstream consumers."""
 
 import argparse
+import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 HERE = Path(__file__).resolve().parent
@@ -11,16 +13,19 @@ DEPS = SPEC / "Citation.tla", SPEC / "Finality.tla"
 sys.path[:0] = [str(HERE.parent), str(HERE.parent / "wallet")]
 from checks import expect, scene, tla, tlc
 from observations import readings
-from replay import replay
+from replay import replay, snapshot_rows
 from roots import split_pointer
 from s2_ledger.traces.ledger import Ledger
-from wallet.check import check_capture, contract
+from wallet.check import check_capture
 import test_roots
 
-SIBLINGS = "distinct_citations_for_the_same_tfc_across_reorg_and_restart"
-WALLET = "wallet_views_across_reorg"
-FORK = "withdrawal_uses_its_own_parent"
-DELAY = "bft_restart_losing_a_decided_snapshot_takes_the_stored_decision_in_once_it_is_back"
+SCENES = (
+    "pointer_histories_across_reorg_and_restart",
+    "wallet_views_across_reorg",
+    "withdrawal_uses_its_own_parent",
+    "bft_restart_losing_a_decided_snapshot_takes_the_stored_decision_in_once_it_is_back",
+)
+SIBLINGS, WALLET, FORK, DELAY = SCENES
 INPUTS = ("CITATION_TRACE", "BFT_FINALITY_TRACE", "BFT_SNAPSHOT_TRACE")
 
 
@@ -65,26 +70,71 @@ def siblings(rows, roots):
             raise ValueError("wrong root after reorganization or restart")
     check([dict(b, pointer=a["pointer"])], "substitute another quorum on the same TFC", True)
     check([dict(b, owner=a["block"])], "substitute a sibling with the same height", True)
-    last = rows[-1]
-    if last["kind"] != "Boot" or last["pointer"] == "-":
+    restarted = [i for i, row in enumerate(rows) if row["kind"] == "Boot"]
+    if len(restarted) != 2 or rows[restarted[-1]]["pointer"] == "-":
         raise ValueError("missing non-null restart")
-    check([dict(last, pointer="-")], "erase a pointer on restart", True)
+    if not any(row["kind"] == "Commit" for row in rows[restarted[-1] + 1:]):
+        raise ValueError("missing post-restart PoW admission")
+    check([dict(rows[restarted[-1]], pointer="-")], "erase a pointer on restart", True)
 
 
-def nodes(capture=scene):
+def snapshot_reader_controls(data):
+    raw = data["BFT_SNAPSHOT_TRACE"]
+    restored = [row for row in snapshot_rows(raw) if row["event"] == "Restored"]
+    if len(restored) < 2 or restored[-2]["firstParent"] == restored[-1]["firstParent"]:
+        raise ValueError("need distinct consecutive restored snapshot identities")
+    lines = raw.splitlines(keepends=True)
+    at = restored[-1]["sequence"] - 1
+    for value in ("-", restored[-2]["firstParent"]):
+        fields = lines[at].split()
+        fields[4] = value
+        altered = "".join(lines[:at] + [" ".join(fields) + "\n"] + lines[at + 1:])
+        try:
+            readings(dict(data, BFT_SNAPSHOT_TRACE=altered))
+        except ValueError as error:
+            if "snapshot reader differs from the held TFC" not in str(error):
+                raise
+        else:
+            raise ValueError("accepted a missing or stale BFT chain accessor after restart")
+    print("Detected an omitted or stale BFT chain accessor at the restored tip.")
+
+
+def audited_siblings(name, *channels, capture_log):
+    from citations import citation_audit
+    from citations.history_audit import observations, run_audit
+    from citations.history_verify import REGTEST_GENESIS
+    parent = Path(os.environ.get("FORMAL_EVIDENCE_DIR", HERE.parents[2] / "zebra-crosslink/target"))
+    destination = Path(tempfile.mkdtemp(prefix="fc-s020-audit-", dir=parent)) / "audit"
+    run_audit(name, REGTEST_GENESIS, destination, citation_channels=channels)
+    on = destination / "on"
+    data = {channel: (on / channel).read_text(encoding="utf-8") for channel in channels}
+    readout = observations(on, "crosslink_" + name)
+    citation_audit.check_citations(data["CITATION_TRACE"], readout, REGTEST_GENESIS)
+    citation_audit.controls(data["CITATION_TRACE"], readout, REGTEST_GENESIS)
+    data["log"] = (on / "node.log").read_text(encoding="utf-8")
+    return data
+
+
+def nodes(capture=scene, selected_scene=None):
+    if selected_scene is not None and selected_scene not in SCENES:
+        raise ValueError("unknown citation scenario: " + selected_scene)
     for name, extra in ((SIBLINGS, ()), (WALLET, ("WALLET_TRACE", "FIN_TRACE")),
                         (FORK, ("STAKING_TRACE",)), (DELAY, ())):
-        data = capture(name, *INPUTS, *extra, capture_log=True)
+        if selected_scene is not None and name != selected_scene:
+            continue
+        options = {"run_id": "citations-wallet-rpc"} if name == WALLET else {}
+        data = capture(name, *INPUTS, *extra, capture_log=True, **options)
         rows, stakes, roots = readings(data)
         check(rows, name)
         if name == SIBLINGS:
+            snapshot_reader_controls(data)
             siblings(rows, roots)
             expect(replay(data["BFT_FINALITY_TRACE"], "L1"), "L1 on the winning branch")
         elif name == FORK:
             staking(data, stakes, rows)
         elif name == WALLET:
-            contract(data["WALLET_TRACE"], data["log"])
-            check_capture(data["WALLET_TRACE"], data["BFT_FINALITY_TRACE"], data["FIN_TRACE"])
+            check_capture(data["WALLET_TRACE"], data["BFT_FINALITY_TRACE"], data["FIN_TRACE"],
+                          workload=(data["log"], data["timing"]))
         elif sum(r["kind"] == "Boot" for r in rows) != 2 or roots.bft.tree.count != 2:
             raise ValueError("missing re-admission and delayed BFT replay")
 
@@ -109,10 +159,16 @@ if __name__ == "__main__":
     modes.add_argument("--model-only", action="store_true")
     modes.add_argument("--node-only", action="store_true")
     modes.add_argument("--controls-only", action="store_true")
+    parser.add_argument("--scene", choices=SCENES)
+    parser.add_argument("--audit", action="store_true", help="audit citation probes in the sibling restart scene")
     args = parser.parse_args()
+    if args.scene and not args.node_only:
+        parser.error("--scene requires --node-only")
+    if args.audit and (not args.node_only or args.scene != SIBLINGS):
+        parser.error("--audit requires the sibling restart scene")
     if not (args.controls_only or args.node_only):
         expect(tlc(HERE / "Reads.tla", HERE / "Reads.cfg", *DEPS), "block citations", states=80)
     if not (args.controls_only or args.model_only):
-        nodes()
+        nodes(capture=audited_siblings if args.audit else scene, selected_scene=args.scene)
     if not (args.model_only or args.node_only):
         controls()

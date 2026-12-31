@@ -1,4 +1,4 @@
-//! Diagnostic: total time inside each named `tracing` span of the leanVM
+//! Diagnostic: total time inside each named `tracing` span of the
 //! prover, enabled with `CROSSLINK_SPANS=1`. Nested spans count toward
 //! their own name only. Busy time is summed over all threads. With
 //! `CROSSLINK_SPANS=2` every span also prints its own busy time, its

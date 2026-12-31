@@ -1,0 +1,3 @@
+# device Apple M4 Max seed 20261223 cases 2000 kernel ntt_transpose
+kernel	executed	refused	fallback	failed	skipped
+ntt_transpose	1736	192	72	0	0

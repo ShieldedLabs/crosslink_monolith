@@ -48,6 +48,16 @@ ObservedWL1 ==
     LET r == Rows[row]
         v == r.during[1]
     IN CASE StatusRead(r) -> \E i \in 1..Len(r.during) : StatusOK(r, r.during[i])
+         [] r.kind = "VerboseTx" ->
+            \E i \in 1..Len(r.during) :
+                LET best == r.during[i].best
+                    b == ContainingBlock(best, r.blocks)
+                IN /\ b # "-"
+                   /\ r.txid = r.query
+                   /\ r.active
+                   /\ r.hash = b
+                   /\ r.position = Position(best, b)
+                   /\ r.depth = Confirmations(best, b)
          [] r.kind = "Header" ->
             /\ r.query = r.hash
             /\ r.position = Position(v.best, r.hash)

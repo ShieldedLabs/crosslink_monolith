@@ -5,6 +5,7 @@
 //! signatures. Others join two, four or eight proofs of equal subtrees. Only the root checks the quorum.
 
 use super::*;
+use certificate_list::bitmap_digest as bitmap;
 use native_blake3::Call;
 use pq_statement::compact::{Batch, Member};
 use pq_statement::{Context as Certificate, Statement};
@@ -58,15 +59,6 @@ fn hash_of(words: [u32; 8]) -> Hash {
         .as_flattened()
         .as_array()
         .unwrap()
-}
-
-/// The digest of the signer bitmap over the seats of `node`, a tree of the same shape as the roster's.
-fn bitmap(ctx: &Certificate, start: u16, width: u16) -> Hash {
-    if width == 1 {
-        return keccak256::hash(&u128::from(ctx.selected(start)).to_le_bytes());
-    }
-    let half = width / 2;
-    keccak256::hash(&[bitmap(ctx, start, half), bitmap(ctx, start + half, half)].concat())
 }
 
 /// The certificate's cells as the guest's root node and its chain line hold them.

@@ -1,0 +1,54 @@
+# Questions prompt independent intent review. The agent confirms the final
+# judgement after explaining assumptions and comparing the requirement.
+version = 1
+
+[[question]]
+id = "F1-competing-branch"
+property = "FC-S001"
+aspect = "intent"
+prompt = """
+A node has finalized B on G-A-B-C. It discovers G-A-X-Y-Z with more cumulative
+work. Both branches are valid PoW chains. Should the node switch its best chain?
+
+G -- A -- B -- C
+      \\-- X -- Y -- Z
+"""
+options = [
+    "Keep a best chain containing B while B remains locally finalized.",
+    "Switch immediately because the other branch has more work.",
+    "Switch if BFT stalls, keeping B as the locally finalized block.",
+    "Halt immediately, even if the current branch remains available.",
+]
+
+[[question]]
+id = "agreement-across-rounds"
+property = "TL-A001"
+aspect = "intent"
+prompt = """
+At one BFT height, two groups produce decision certificates for different blocks,
+one in round 1 and another in round 2. The roster stays fixed, faulty weight is
+at most one third, quorums require more than two thirds and correct signers retain
+their voting history. Can both certificates be valid?
+"""
+options = [
+    "They must identify the same block, even across rounds.",
+    "Different blocks are allowed if the signer sets differ.",
+    "Different blocks are allowed because the rounds differ.",
+    "They must match only when both certificates reach the same node.",
+]
+
+[[question]]
+id = "seed-hung-handshake"
+property = "NET-S001"
+aspect = "intent"
+prompt = """
+A node observes its configured seed disconnect. It sends a fresh handshake, but
+receives no response and has no live authenticated session. What should happen
+when the retry deadline arrives?
+"""
+options = [
+    "Dispatch the first packet of another fresh handshake within the deadline.",
+    "Wait indefinitely for the previous handshake to finish.",
+    "Stop trying after one timeout.",
+    "Consider the seed connected because the handshake was dispatched.",
+]

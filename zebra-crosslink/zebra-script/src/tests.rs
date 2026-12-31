@@ -13,6 +13,10 @@ use zebra_test::prelude::*;
 
 use crate::{p2sh_sigop_count, Sigops};
 
+mod interpreter;
+mod pq;
+mod v7;
+
 lazy_static::lazy_static! {
     pub static ref SCRIPT_PUBKEY: Vec<u8> = <Vec<u8>>::from_hex("76a914f47cac1e6fec195c055994e8064ffccce0044dd788ac")
         .unwrap();
@@ -29,7 +33,7 @@ fn verify_valid_script(nu: NetworkUpgrade, tx: &[u8], amount: u64, pubkey: &[u8]
     let input_index = 0;
 
     let previous_output = Arc::new(vec![output]);
-    let verifier = super::CachedFfiTransaction::new(transaction, previous_output, nu)
+    let verifier = super::CachedFfiTransaction::new_legacy(transaction, previous_output, nu)
         .expect("network upgrade should be valid for tx");
     verifier.is_valid(input_index)?;
 
@@ -54,7 +58,7 @@ fn count_legacy_sigops() -> Result<()> {
 
     let tx = SCRIPT_TX.zcash_deserialize_into::<Arc<zebra_chain::transaction::Transaction>>()?;
 
-    assert_eq!(tx.sigops()?, 1);
+    assert_eq!(tx.sigops(), 1);
 
     Ok(())
 }
@@ -72,7 +76,7 @@ fn fail_invalid_script() -> Result<()> {
         lock_script: transparent::Script::new(&SCRIPT_PUBKEY.clone()[..]),
     };
     let input_index = 0;
-    let verifier = super::CachedFfiTransaction::new(
+    let verifier = super::CachedFfiTransaction::new_legacy(
         transaction,
         Arc::new(vec![output]),
         NetworkUpgrade::Blossom,
@@ -98,7 +102,7 @@ fn reuse_script_verifier_pass_pass() -> Result<()> {
         lock_script: transparent::Script::new(&SCRIPT_PUBKEY.clone()),
     };
 
-    let verifier = super::CachedFfiTransaction::new(
+    let verifier = super::CachedFfiTransaction::new_legacy(
         transaction,
         Arc::new(vec![output]),
         NetworkUpgrade::Blossom,
@@ -126,7 +130,7 @@ fn reuse_script_verifier_pass_fail() -> Result<()> {
     let transaction =
         SCRIPT_TX.zcash_deserialize_into::<Arc<zebra_chain::transaction::Transaction>>()?;
 
-    let verifier = super::CachedFfiTransaction::new(
+    let verifier = super::CachedFfiTransaction::new_legacy(
         transaction,
         Arc::new(vec![output]),
         NetworkUpgrade::Blossom,
@@ -156,7 +160,7 @@ fn reuse_script_verifier_fail_pass() -> Result<()> {
     let transaction =
         SCRIPT_TX.zcash_deserialize_into::<Arc<zebra_chain::transaction::Transaction>>()?;
 
-    let verifier = super::CachedFfiTransaction::new(
+    let verifier = super::CachedFfiTransaction::new_legacy(
         transaction,
         Arc::new(vec![output]),
         NetworkUpgrade::Blossom,
@@ -186,7 +190,7 @@ fn reuse_script_verifier_fail_fail() -> Result<()> {
     let transaction =
         SCRIPT_TX.zcash_deserialize_into::<Arc<zebra_chain::transaction::Transaction>>()?;
 
-    let verifier = super::CachedFfiTransaction::new(
+    let verifier = super::CachedFfiTransaction::new_legacy(
         transaction,
         Arc::new(vec![output]),
         NetworkUpgrade::Blossom,
@@ -219,7 +223,7 @@ fn p2sh() -> Result<()> {
     let previous_output =
         Output::zcash_deserialize(&hex::decode(serialized_output).unwrap().to_vec()[..]).unwrap();
 
-    let verifier = super::CachedFfiTransaction::new(
+    let verifier = super::CachedFfiTransaction::new_legacy(
         Arc::new(tx),
         Arc::new(vec![previous_output]),
         NetworkUpgrade::Nu5,
@@ -246,14 +250,12 @@ fn build_and_verify_v5_p2pkh(
     sig_hash_type_byte: u8,
 ) -> std::result::Result<(), crate::Error> {
     use ripemd::{Digest as _, Ripemd160};
-    use secp256k1::{Message, Secp256k1, SecretKey};
+    use secp256k1::{Message, SecretKey};
     use sha2::Sha256;
 
-    let secp = Secp256k1::new();
-
     // Deterministic keypair (32 bytes, nonzero)
-    let secret_key = SecretKey::from_slice(&[0xcd; 32]).expect("valid secret key");
-    let public_key = secp256k1::PublicKey::from_secret_key(&secp, &secret_key);
+    let secret_key = SecretKey::from_secret_bytes([0xcd; 32]).expect("valid secret key");
+    let public_key = secp256k1::PublicKey::from_secret_key(&secret_key);
     let pubkey_bytes = public_key.serialize(); // 33 bytes, compressed
 
     // Derive P2PKH lock script: OP_DUP OP_HASH160 <20-byte-hash> OP_EQUALVERIFY OP_CHECKSIG
@@ -277,11 +279,9 @@ fn build_and_verify_v5_p2pkh(
     // Build a V5 transaction with a placeholder unlock script.
     // For v5/ZIP-244, the sighash does NOT depend on the unlock script contents,
     // so we can compute the sighash with a placeholder, sign, then rebuild.
-    let placeholder_tx = Transaction::V5 {
-        network_upgrade: NetworkUpgrade::Nu5,
-        lock_time: LockTime::unlocked(),
-        expiry_height: block::Height(0),
-        inputs: vec![transparent::Input::PrevOut {
+    let placeholder_tx = Transaction::test_v5(
+        NetworkUpgrade::Nu5,
+        vec![transparent::Input::PrevOut {
             outpoint: transparent::OutPoint {
                 hash: transaction::Hash([0u8; 32]),
                 index: 0,
@@ -289,23 +289,28 @@ fn build_and_verify_v5_p2pkh(
             unlock_script: transparent::Script::new(&[]),
             sequence: u32::MAX,
         }],
-        outputs: vec![transparent::Output {
+        vec![transparent::Output {
             value: 9000_0000u64.try_into().expect("valid amount"),
             lock_script: transparent::Script::new(&[0x00]), // OP_FALSE (burn)
         }],
-        sapling_shielded_data: None,
-        orchard_shielded_data: None,
-    };
+        LockTime::unlocked(),
+        block::Height(0),
+    );
 
     // Compute the sighash for the canonical hash type
     let all_previous_outputs = Arc::new(vec![previous_output.clone()]);
-    let sighasher = SigHasher::new(&placeholder_tx, NetworkUpgrade::Nu5, all_previous_outputs)
-        .expect("sighasher creation should succeed");
+    let sighasher = SigHasher::new(
+        &placeholder_tx,
+        NetworkUpgrade::Nu5,
+        all_previous_outputs,
+        Arc::new(Vec::new()),
+    )
+    .expect("sighasher creation should succeed");
     let sighash = sighasher.sighash(canonical_hash_type, Some((0, lock_script_bytes.clone())));
 
     // Sign the sighash with the private key
     let msg = Message::from_digest(*sighash.as_ref());
-    let signature = secp.sign_ecdsa(&msg, &secret_key);
+    let signature = secp256k1::ecdsa::sign(msg, &secret_key);
     let der_sig = signature.serialize_der();
 
     // Build the unlock script: <sig_len> <DER_sig || hash_type_byte> <pubkey_len> <pubkey>
@@ -320,11 +325,9 @@ fn build_and_verify_v5_p2pkh(
     unlock_script_bytes.extend_from_slice(&pubkey_bytes);
 
     // Rebuild the V5 transaction with the real unlock script
-    let final_tx = Transaction::V5 {
-        network_upgrade: NetworkUpgrade::Nu5,
-        lock_time: LockTime::unlocked(),
-        expiry_height: block::Height(0),
-        inputs: vec![transparent::Input::PrevOut {
+    let final_tx = Transaction::test_v5(
+        NetworkUpgrade::Nu5,
+        vec![transparent::Input::PrevOut {
             outpoint: transparent::OutPoint {
                 hash: transaction::Hash([0u8; 32]),
                 index: 0,
@@ -332,15 +335,15 @@ fn build_and_verify_v5_p2pkh(
             unlock_script: transparent::Script::new(&unlock_script_bytes),
             sequence: u32::MAX,
         }],
-        outputs: vec![transparent::Output {
+        vec![transparent::Output {
             value: 9000_0000u64.try_into().expect("valid amount"),
             lock_script: transparent::Script::new(&[0x00]),
         }],
-        sapling_shielded_data: None,
-        orchard_shielded_data: None,
-    };
+        LockTime::unlocked(),
+        block::Height(0),
+    );
 
-    let verifier = super::CachedFfiTransaction::new(
+    let verifier = super::CachedFfiTransaction::new_legacy(
         Arc::new(final_tx),
         Arc::new(vec![previous_output]),
         NetworkUpgrade::Nu5,
@@ -436,9 +439,8 @@ fn sighash_divergence_v5_p2pkh_malformed_0x84_wrong_canonical_type_rejected() {
 
 /// Build a V5 transaction with two transparent inputs and one transparent output,
 /// sign the input at `signed_input_index` with SIGHASH_SINGLE (or
-/// SIGHASH_SINGLE|ANYONECANPAY when `anyone_can_pay` is set) using whatever
-/// digest Zebra computes for that input, and run that input through the script
-/// verifier.
+/// SIGHASH_SINGLE|ANYONECANPAY when `anyone_can_pay` is set), and run that input
+/// through the script verifier.
 ///
 /// This reproduces the ZIP-244 §S.2a "no corresponding output" scenario from
 /// GHSA-cwfq-rfcr-8hmp: the transaction has fewer transparent outputs than
@@ -451,14 +453,13 @@ fn build_and_verify_v5_p2pkh_single_with_missing_output(
     anyone_can_pay: bool,
 ) -> std::result::Result<(), crate::Error> {
     use ripemd::{Digest as _, Ripemd160};
-    use secp256k1::{Message, Secp256k1, SecretKey};
+    use secp256k1::{Message, SecretKey};
     use sha2::Sha256;
 
     assert!(signed_input_index < 2, "test fixture only has two inputs");
 
-    let secp = Secp256k1::new();
-    let secret_key = SecretKey::from_slice(&[0xcd; 32]).expect("valid secret key");
-    let public_key = secp256k1::PublicKey::from_secret_key(&secp, &secret_key);
+    let secret_key = SecretKey::from_secret_bytes([0xcd; 32]).expect("valid secret key");
+    let public_key = secp256k1::PublicKey::from_secret_key(&secret_key);
     let pubkey_bytes = public_key.serialize();
 
     // Standard P2PKH lock script reused for every prevout.
@@ -478,34 +479,34 @@ fn build_and_verify_v5_p2pkh_single_with_missing_output(
 
     // Two inputs, one output: any input at index >= 1 has no corresponding
     // output for SIGHASH_SINGLE.
-    let make_tx = |unlock_scripts: [Vec<u8>; 2]| Transaction::V5 {
-        network_upgrade: NetworkUpgrade::Nu5,
-        lock_time: LockTime::unlocked(),
-        expiry_height: block::Height(0),
-        inputs: vec![
-            transparent::Input::PrevOut {
-                outpoint: transparent::OutPoint {
-                    hash: transaction::Hash([0u8; 32]),
-                    index: 0,
+    let make_tx = |unlock_scripts: [Vec<u8>; 2]| {
+        Transaction::test_v5(
+            NetworkUpgrade::Nu5,
+            vec![
+                transparent::Input::PrevOut {
+                    outpoint: transparent::OutPoint {
+                        hash: transaction::Hash([0u8; 32]),
+                        index: 0,
+                    },
+                    unlock_script: transparent::Script::new(&unlock_scripts[0]),
+                    sequence: u32::MAX,
                 },
-                unlock_script: transparent::Script::new(&unlock_scripts[0]),
-                sequence: u32::MAX,
-            },
-            transparent::Input::PrevOut {
-                outpoint: transparent::OutPoint {
-                    hash: transaction::Hash([1u8; 32]),
-                    index: 0,
+                transparent::Input::PrevOut {
+                    outpoint: transparent::OutPoint {
+                        hash: transaction::Hash([1u8; 32]),
+                        index: 0,
+                    },
+                    unlock_script: transparent::Script::new(&unlock_scripts[1]),
+                    sequence: u32::MAX,
                 },
-                unlock_script: transparent::Script::new(&unlock_scripts[1]),
-                sequence: u32::MAX,
-            },
-        ],
-        outputs: vec![transparent::Output {
-            value: 1_5000_0000u64.try_into().expect("valid amount"),
-            lock_script: transparent::Script::new(&[0x00]),
-        }],
-        sapling_shielded_data: None,
-        orchard_shielded_data: None,
+            ],
+            vec![transparent::Output {
+                value: 1_5000_0000u64.try_into().expect("valid amount"),
+                lock_script: transparent::Script::new(&[0x00]),
+            }],
+            LockTime::unlocked(),
+            block::Height(0),
+        )
     };
 
     let placeholder_tx = make_tx([Vec::new(), Vec::new()]);
@@ -521,15 +522,23 @@ fn build_and_verify_v5_p2pkh_single_with_missing_output(
         &placeholder_tx,
         NetworkUpgrade::Nu5,
         all_previous_outputs.clone(),
+        Arc::new(Vec::new()),
     )
     .expect("sighasher creation should succeed");
+    // There is no digest for an input without a corresponding output: Zebra panics if the script
+    // verifier asks for one.
+    let signed_hash_type = if signed_input_index < placeholder_tx.outputs().len() {
+        canonical_hash_type
+    } else {
+        HashType::ALL
+    };
     let sighash = sighasher.sighash(
-        canonical_hash_type,
+        signed_hash_type,
         Some((signed_input_index, lock_script_bytes.clone())),
     );
 
     let msg = Message::from_digest(*sighash.as_ref());
-    let signature = secp.sign_ecdsa(&msg, &secret_key);
+    let signature = secp256k1::ecdsa::sign(msg, &secret_key);
     let der_sig = signature.serialize_der();
 
     let mut signed_unlock = Vec::new();
@@ -545,7 +554,7 @@ fn build_and_verify_v5_p2pkh_single_with_missing_output(
 
     let final_tx = make_tx(unlock_scripts);
 
-    let verifier = super::CachedFfiTransaction::new(
+    let verifier = super::CachedFfiTransaction::new_legacy(
         Arc::new(final_tx),
         all_previous_outputs,
         NetworkUpgrade::Nu5,
@@ -611,12 +620,11 @@ fn sighash_divergence_v5_sighash_single_with_corresponding_output_accepted() {
 /// and Zebra accepts.
 fn build_and_verify_v4_p2pkh(sig_hash_type_byte: u8) -> std::result::Result<(), crate::Error> {
     use ripemd::{Digest as _, Ripemd160};
-    use secp256k1::{Message, Secp256k1, SecretKey};
+    use secp256k1::{Message, SecretKey};
     use sha2::Sha256;
 
-    let secp = Secp256k1::new();
-    let secret_key = SecretKey::from_slice(&[0xcd; 32]).expect("valid secret key");
-    let public_key = secp256k1::PublicKey::from_secret_key(&secp, &secret_key);
+    let secret_key = SecretKey::from_secret_bytes([0xcd; 32]).expect("valid secret key");
+    let public_key = secp256k1::PublicKey::from_secret_key(&secret_key);
     let pubkey_bytes = public_key.serialize();
 
     let sha_hash = Sha256::digest(pubkey_bytes);
@@ -632,8 +640,8 @@ fn build_and_verify_v4_p2pkh(sig_hash_type_byte: u8) -> std::result::Result<(), 
         lock_script: lock_script.clone(),
     };
 
-    let placeholder_tx = Transaction::V4 {
-        inputs: vec![transparent::Input::PrevOut {
+    let placeholder_tx = Transaction::test_v4(
+        vec![transparent::Input::PrevOut {
             outpoint: transparent::OutPoint {
                 hash: transaction::Hash([0u8; 32]),
                 index: 0,
@@ -641,21 +649,20 @@ fn build_and_verify_v4_p2pkh(sig_hash_type_byte: u8) -> std::result::Result<(), 
             unlock_script: transparent::Script::new(&[]),
             sequence: u32::MAX,
         }],
-        outputs: vec![transparent::Output {
+        vec![transparent::Output {
             value: 9000_0000u64.try_into().expect("valid amount"),
             lock_script: transparent::Script::new(&[0x00]),
         }],
-        lock_time: LockTime::unlocked(),
-        expiry_height: block::Height(0),
-        joinsplit_data: None,
-        sapling_shielded_data: None,
-    };
+        LockTime::unlocked(),
+        block::Height(0),
+    );
 
     let all_previous_outputs = Arc::new(vec![previous_output.clone()]);
     let sighasher = SigHasher::new(
         &placeholder_tx,
         NetworkUpgrade::Canopy,
         all_previous_outputs,
+        Arc::new(Vec::new()),
     )
     .expect("sighasher creation should succeed");
 
@@ -664,7 +671,7 @@ fn build_and_verify_v4_p2pkh(sig_hash_type_byte: u8) -> std::result::Result<(), 
         sighasher.sighash_v4_raw(sig_hash_type_byte, Some((0, lock_script_bytes.clone())));
 
     let msg = Message::from_digest(*sighash.as_ref());
-    let signature = secp.sign_ecdsa(&msg, &secret_key);
+    let signature = secp256k1::ecdsa::sign(msg, &secret_key);
     let der_sig = signature.serialize_der();
 
     let mut unlock_script_bytes = Vec::new();
@@ -675,8 +682,8 @@ fn build_and_verify_v4_p2pkh(sig_hash_type_byte: u8) -> std::result::Result<(), 
     unlock_script_bytes.push(pubkey_bytes.len() as u8);
     unlock_script_bytes.extend_from_slice(&pubkey_bytes);
 
-    let final_tx = Transaction::V4 {
-        inputs: vec![transparent::Input::PrevOut {
+    let final_tx = Transaction::test_v4(
+        vec![transparent::Input::PrevOut {
             outpoint: transparent::OutPoint {
                 hash: transaction::Hash([0u8; 32]),
                 index: 0,
@@ -684,17 +691,15 @@ fn build_and_verify_v4_p2pkh(sig_hash_type_byte: u8) -> std::result::Result<(), 
             unlock_script: transparent::Script::new(&unlock_script_bytes),
             sequence: u32::MAX,
         }],
-        outputs: vec![transparent::Output {
+        vec![transparent::Output {
             value: 9000_0000u64.try_into().expect("valid amount"),
             lock_script: transparent::Script::new(&[0x00]),
         }],
-        lock_time: LockTime::unlocked(),
-        expiry_height: block::Height(0),
-        joinsplit_data: None,
-        sapling_shielded_data: None,
-    };
+        LockTime::unlocked(),
+        block::Height(0),
+    );
 
-    let verifier = super::CachedFfiTransaction::new(
+    let verifier = super::CachedFfiTransaction::new_legacy(
         Arc::new(final_tx),
         Arc::new(vec![previous_output]),
         NetworkUpgrade::Canopy,
@@ -736,8 +741,8 @@ fn sighash_divergence_v4_raw_canonical_matches_typed() {
         lock_script: lock_script.clone(),
     };
 
-    let tx = Transaction::V4 {
-        inputs: vec![transparent::Input::PrevOut {
+    let tx = Transaction::test_v4(
+        vec![transparent::Input::PrevOut {
             outpoint: transparent::OutPoint {
                 hash: transaction::Hash([0u8; 32]),
                 index: 0,
@@ -745,18 +750,21 @@ fn sighash_divergence_v4_raw_canonical_matches_typed() {
             unlock_script: transparent::Script::new(&[]),
             sequence: u32::MAX,
         }],
-        outputs: vec![transparent::Output {
+        vec![transparent::Output {
             value: 9000_0000u64.try_into().expect("valid amount"),
             lock_script: transparent::Script::new(&[0x00]),
         }],
-        lock_time: LockTime::unlocked(),
-        expiry_height: block::Height(0),
-        joinsplit_data: None,
-        sapling_shielded_data: None,
-    };
+        LockTime::unlocked(),
+        block::Height(0),
+    );
 
-    let sighasher = SigHasher::new(&tx, NetworkUpgrade::Canopy, Arc::new(vec![previous_output]))
-        .expect("sighasher creation should succeed");
+    let sighasher = SigHasher::new(
+        &tx,
+        NetworkUpgrade::Canopy,
+        Arc::new(vec![previous_output]),
+        Arc::new(Vec::new()),
+    )
+    .expect("sighasher creation should succeed");
 
     let script_code = lock_script.as_raw_bytes().to_vec();
 
@@ -884,28 +892,26 @@ fn count_coinbase_legacy_sigops_includes_coinbase_script() -> Result<()> {
         .activation_height(&network)
         .expect("NU5 has a Mainnet activation height");
 
-    let tx = Transaction::V5 {
-        network_upgrade: NetworkUpgrade::Nu5,
-        inputs: vec![transparent::Input::Coinbase {
+    let tx = Transaction::test_v5(
+        NetworkUpgrade::Nu5,
+        vec![transparent::Input::Coinbase {
             height,
             data: miner_data,
             sequence: 0xffff_ffff,
         }],
-        outputs: vec![transparent::Output {
+        vec![transparent::Output {
             value: output_amount,
             lock_script: dummy_output_script,
         }],
-        lock_time: LockTime::unlocked(),
-        expiry_height: Height(0),
-        sapling_shielded_data: None,
-        orchard_shielded_data: None,
-    };
+        LockTime::unlocked(),
+        Height(0),
+    );
     let _ = network;
 
     // Before the fix, Zebra's `Sigops` impl skipped the coinbase input and returned 0 for a
     // coinbase with no OP_CHECKSIG in its outputs. After the fix, every OP_CHECKSIG in the coinbase
     // `scriptSig` must be counted.
-    let sigops = tx.sigops().expect("sigop count is finite");
+    let sigops = tx.sigops();
     assert_eq!(
         sigops, 80,
         "coinbase scriptSig OP_CHECKSIG bytes must be counted against \
@@ -970,15 +976,13 @@ fn p2sh_sigop_count_counts_redeem_script() -> Result<()> {
         lock_script,
     };
 
-    let tx = Transaction::V5 {
-        network_upgrade: NetworkUpgrade::Nu5,
-        inputs: vec![input],
-        outputs: vec![spent_output.clone()],
-        lock_time: LockTime::unlocked(),
-        expiry_height: Height(0),
-        sapling_shielded_data: None,
-        orchard_shielded_data: None,
-    };
+    let tx = Transaction::test_v5(
+        NetworkUpgrade::Nu5,
+        vec![input],
+        vec![spent_output.clone()],
+        LockTime::unlocked(),
+        Height(0),
+    );
 
     assert_eq!(
         p2sh_sigop_count(&tx, std::slice::from_ref(&spent_output)),
@@ -989,7 +993,7 @@ fn p2sh_sigop_count_counts_redeem_script() -> Result<()> {
 
     // The `CachedFfiTransaction::p2sh_sigops()` method must delegate to the same counter, so the
     // block-verifier path yields the same count.
-    let cached = super::CachedFfiTransaction::new(
+    let cached = super::CachedFfiTransaction::new_legacy(
         Arc::new(tx),
         Arc::new(vec![spent_output]),
         NetworkUpgrade::Nu5,
@@ -1051,15 +1055,13 @@ fn p2sh_sigop_count_matches_zcashd_when_redeem_script_contains_disabled_opcode()
         lock_script,
     };
 
-    let tx = Transaction::V5 {
-        network_upgrade: NetworkUpgrade::Nu5,
-        inputs: vec![input],
-        outputs: vec![spent_output.clone()],
-        lock_time: LockTime::unlocked(),
-        expiry_height: Height(0),
-        sapling_shielded_data: None,
-        orchard_shielded_data: None,
-    };
+    let tx = Transaction::test_v5(
+        NetworkUpgrade::Nu5,
+        vec![input],
+        vec![spent_output.clone()],
+        LockTime::unlocked(),
+        Height(0),
+    );
 
     // zcashd's GetP2SHSigOpCount() returns 1000 here; Zebra's pure-Rust counter
     // short-circuits at the leading 0xab and returns 0. Failing this assertion is the
@@ -1073,7 +1075,7 @@ fn p2sh_sigop_count_matches_zcashd_when_redeem_script_contains_disabled_opcode()
     );
 
     // Same expectation through the block-verifier entry point.
-    let cached = super::CachedFfiTransaction::new(
+    let cached = super::CachedFfiTransaction::new_legacy(
         Arc::new(tx),
         Arc::new(vec![spent_output]),
         NetworkUpgrade::Nu5,
@@ -1107,22 +1109,20 @@ fn p2sh_sigop_count_is_zero_for_non_p2sh_and_coinbase() -> Result<()> {
         .expect("NU5 has a Mainnet activation height");
     let dummy_output_script = transparent::Script::new(&[0x51]);
     let output_amount = zebra_chain::amount::Amount::try_from(1_000_000)?;
-    let coinbase_tx = Transaction::V5 {
-        network_upgrade: NetworkUpgrade::Nu5,
-        inputs: vec![transparent::Input::Coinbase {
+    let coinbase_tx = Transaction::test_v5(
+        NetworkUpgrade::Nu5,
+        vec![transparent::Input::Coinbase {
             height: nu5_height,
             data: vec![OP_CHECKSIG; 80],
             sequence: 0xffff_ffff,
         }],
-        outputs: vec![transparent::Output {
+        vec![transparent::Output {
             value: output_amount,
             lock_script: dummy_output_script.clone(),
         }],
-        lock_time: LockTime::unlocked(),
-        expiry_height: Height(0),
-        sapling_shielded_data: None,
-        orchard_shielded_data: None,
-    };
+        LockTime::unlocked(),
+        Height(0),
+    );
     let _ = &network;
 
     // Coinbase inputs have no spent output; zcashd passes an empty vector.
@@ -1147,15 +1147,13 @@ fn p2sh_sigop_count_is_zero_for_non_p2sh_and_coinbase() -> Result<()> {
         value: zebra_chain::amount::Amount::try_from(1_000_000)?,
         lock_script: p2pkh_lock,
     };
-    let tx = Transaction::V5 {
-        network_upgrade: NetworkUpgrade::Nu5,
-        inputs: vec![input],
-        outputs: vec![],
-        lock_time: LockTime::unlocked(),
-        expiry_height: Height(0),
-        sapling_shielded_data: None,
-        orchard_shielded_data: None,
-    };
+    let tx = Transaction::test_v5(
+        NetworkUpgrade::Nu5,
+        vec![input],
+        vec![],
+        LockTime::unlocked(),
+        Height(0),
+    );
     assert_eq!(p2sh_sigop_count(&tx, &[spent_output]), 0);
 
     Ok(())
@@ -1197,22 +1195,20 @@ fn block_sigop_total_includes_coinbase_and_p2sh() -> Result<()> {
         .expect("NU5 has a Mainnet activation height");
     let dummy_output_script = transparent::Script::new(&[0x51]); // OP_TRUE
     let output_amount = zebra_chain::amount::Amount::try_from(1_000_000)?;
-    let coinbase_tx = Transaction::V5 {
-        network_upgrade: NetworkUpgrade::Nu5,
-        inputs: vec![transparent::Input::Coinbase {
+    let coinbase_tx = Transaction::test_v5(
+        NetworkUpgrade::Nu5,
+        vec![transparent::Input::Coinbase {
             height: nu5_height,
             data: vec![OP_CHECKSIG; 80],
             sequence: 0xffff_ffff,
         }],
-        outputs: vec![transparent::Output {
+        vec![transparent::Output {
             value: output_amount,
             lock_script: dummy_output_script,
         }],
-        lock_time: LockTime::unlocked(),
-        expiry_height: Height(0),
-        sapling_shielded_data: None,
-        orchard_shielded_data: None,
-    };
+        LockTime::unlocked(),
+        Height(0),
+    );
     let _ = &network;
 
     // Surface B: each non-coinbase transaction has one P2SH input whose
@@ -1242,15 +1238,13 @@ fn block_sigop_total_includes_coinbase_and_p2sh() -> Result<()> {
         value: zebra_chain::amount::Amount::try_from(1_000_000)?,
         lock_script,
     };
-    let p2sh_tx_template = Transaction::V5 {
-        network_upgrade: NetworkUpgrade::Nu5,
-        inputs: vec![p2sh_input],
-        outputs: vec![],
-        lock_time: LockTime::unlocked(),
-        expiry_height: Height(0),
-        sapling_shielded_data: None,
-        orchard_shielded_data: None,
-    };
+    let p2sh_tx_template = Transaction::test_v5(
+        NetworkUpgrade::Nu5,
+        vec![p2sh_input],
+        vec![],
+        LockTime::unlocked(),
+        Height(0),
+    );
 
     // 1334 P2SH spends * 15 sigops = 20010 P2SH sigops.
     // Plus 80 coinbase legacy sigops = 20090 total, > MAX_BLOCK_SIGOPS.
@@ -1259,8 +1253,8 @@ fn block_sigop_total_includes_coinbase_and_p2sh() -> Result<()> {
     const N_P2SH_TXS: u32 = 1334;
     let spent_outputs = std::slice::from_ref(&p2sh_spent_output);
 
-    let coinbase_legacy = coinbase_tx.sigops().expect("sigop count is finite");
-    let p2sh_legacy = p2sh_tx_template.sigops().expect("sigop count is finite");
+    let coinbase_legacy = coinbase_tx.sigops();
+    let p2sh_legacy = p2sh_tx_template.sigops();
     let p2sh_per_tx = p2sh_sigop_count(&p2sh_tx_template, spent_outputs);
     assert_eq!(coinbase_legacy, 80, "coinbase legacy sigops (Surface A)");
     assert_eq!(p2sh_per_tx, 15, "per-tx P2SH sigops (Surface B)");
@@ -1305,9 +1299,12 @@ fn is_valid_rejects_mismatched_previous_outputs_length() {
     };
     let mismatched_outputs = Arc::new(vec![output.clone(), output]);
 
-    let verifier =
-        super::CachedFfiTransaction::new(transaction, mismatched_outputs, NetworkUpgrade::Blossom)
-            .expect("constructor accepts mismatched-length outputs");
+    let verifier = super::CachedFfiTransaction::new_legacy(
+        transaction,
+        mismatched_outputs,
+        NetworkUpgrade::Blossom,
+    )
+    .expect("constructor accepts mismatched-length outputs");
 
     let err = verifier
         .is_valid(0)
@@ -1330,9 +1327,12 @@ fn is_valid_rejects_out_of_range_input_index() {
     };
     let previous_outputs = Arc::new(vec![output]);
 
-    let verifier =
-        super::CachedFfiTransaction::new(transaction, previous_outputs, NetworkUpgrade::Blossom)
-            .expect("matched-length construction succeeds");
+    let verifier = super::CachedFfiTransaction::new_legacy(
+        transaction,
+        previous_outputs,
+        NetworkUpgrade::Blossom,
+    )
+    .expect("matched-length construction succeeds");
 
     // SCRIPT_TX has one input at index 0; index 1 is out of range.
     let err = verifier
@@ -1370,27 +1370,18 @@ fn is_valid_rejects_out_of_range_input_index() {
 ///    SIGHASH_ALL digest from step 1 — accepting a spend that `zcashd`
 ///    rejects and splitting Zebra nodes from `zcashd` nodes.
 ///
-/// With the defense-in-depth fix in `zebra-script::calculate_sighash`, the
-/// callback now returns a per-call CSPRNG-derived sighash when the hash
-/// type would have been rejected, so the second signature fails to verify
-/// and `is_valid` returns an error — matching `zcashd`.
-///
-/// The bypass requires release-grade C++ optimizations in `libzcash_script`
-/// (so the stack buffer is not zero-initialized and the prior digest
-/// lingers between callbacks). The workspace `Cargo.toml` forces
-/// `[profile.dev.package.libzcash_script]` to `opt-level = 3` in all
-/// profiles so that `cargo test` exercises the vulnerable code path and
-/// this regression test catches any re-introduction of the bug in both
-/// dev and release builds.
+/// Zebra now uses the Rust `zcash_script` interpreter, where a `None` sighash
+/// fails only that signature check, so the second signature fails to verify and
+/// `is_valid` returns an error, matching `zcashd`. This test keeps that spend
+/// rejected.
 #[test]
 fn stale_sighash_buffer_v5_two_checksig_rejected() {
-    use secp256k1::{Message, Secp256k1, SecretKey};
+    use secp256k1::{Message, SecretKey};
 
     let _init_guard = zebra_test::init();
 
-    let secp = Secp256k1::new();
-    let secret_key = SecretKey::from_slice(&[0xcd; 32]).expect("valid secret key");
-    let public_key = secp256k1::PublicKey::from_secret_key(&secp, &secret_key);
+    let secret_key = SecretKey::from_secret_bytes([0xcd; 32]).expect("valid secret key");
+    let public_key = secp256k1::PublicKey::from_secret_key(&secret_key);
     let pubkey_bytes = public_key.serialize();
 
     // scriptPubKey: <0x21> <pubkey 33 bytes> OP_CHECKSIGVERIFY
@@ -1413,11 +1404,9 @@ fn stale_sighash_buffer_v5_two_checksig_rejected() {
     // Placeholder V5 tx used to compute the sighash; the V5 (ZIP 244) sighash
     // does not depend on the unlock script contents, so we can sign, then
     // rebuild the transaction with the real unlock script.
-    let placeholder_tx = Transaction::V5 {
-        network_upgrade: NetworkUpgrade::Nu5,
-        lock_time: LockTime::unlocked(),
-        expiry_height: block::Height(0),
-        inputs: vec![transparent::Input::PrevOut {
+    let placeholder_tx = Transaction::test_v5(
+        NetworkUpgrade::Nu5,
+        vec![transparent::Input::PrevOut {
             outpoint: transparent::OutPoint {
                 hash: transaction::Hash([0u8; 32]),
                 index: 0,
@@ -1425,23 +1414,28 @@ fn stale_sighash_buffer_v5_two_checksig_rejected() {
             unlock_script: transparent::Script::new(&[]),
             sequence: u32::MAX,
         }],
-        outputs: vec![transparent::Output {
+        vec![transparent::Output {
             value: 9000_0000u64.try_into().expect("valid amount"),
             lock_script: transparent::Script::new(&[0x00]),
         }],
-        sapling_shielded_data: None,
-        orchard_shielded_data: None,
-    };
+        LockTime::unlocked(),
+        block::Height(0),
+    );
 
     let all_previous_outputs = Arc::new(vec![previous_output.clone()]);
-    let sighasher = SigHasher::new(&placeholder_tx, NetworkUpgrade::Nu5, all_previous_outputs)
-        .expect("sighasher creation should succeed");
+    let sighasher = SigHasher::new(
+        &placeholder_tx,
+        NetworkUpgrade::Nu5,
+        all_previous_outputs,
+        Arc::new(Vec::new()),
+    )
+    .expect("sighasher creation should succeed");
 
     // Canonical SIGHASH_ALL digest — this is the digest the attacker needs
     // the stale C++ buffer to still hold when the second CHECKSIG runs.
     let sighash = sighasher.sighash(HashType::ALL, Some((0, lock_script_bytes.clone())));
     let msg = Message::from_digest(*sighash.as_ref());
-    let signature = secp.sign_ecdsa(&msg, &secret_key);
+    let signature = secp256k1::ecdsa::sign(msg, &secret_key);
     let der_sig = signature.serialize_der();
 
     // scriptSig pushes:
@@ -1458,11 +1452,9 @@ fn stale_sighash_buffer_v5_two_checksig_rejected() {
     unlock_script_bytes.extend_from_slice(&der_sig);
     unlock_script_bytes.push(0x01);
 
-    let final_tx = Transaction::V5 {
-        network_upgrade: NetworkUpgrade::Nu5,
-        lock_time: LockTime::unlocked(),
-        expiry_height: block::Height(0),
-        inputs: vec![transparent::Input::PrevOut {
+    let final_tx = Transaction::test_v5(
+        NetworkUpgrade::Nu5,
+        vec![transparent::Input::PrevOut {
             outpoint: transparent::OutPoint {
                 hash: transaction::Hash([0u8; 32]),
                 index: 0,
@@ -1470,15 +1462,15 @@ fn stale_sighash_buffer_v5_two_checksig_rejected() {
             unlock_script: transparent::Script::new(&unlock_script_bytes),
             sequence: u32::MAX,
         }],
-        outputs: vec![transparent::Output {
+        vec![transparent::Output {
             value: 9000_0000u64.try_into().expect("valid amount"),
             lock_script: transparent::Script::new(&[0x00]),
         }],
-        sapling_shielded_data: None,
-        orchard_shielded_data: None,
-    };
+        LockTime::unlocked(),
+        block::Height(0),
+    );
 
-    let verifier = super::CachedFfiTransaction::new(
+    let verifier = super::CachedFfiTransaction::new_legacy(
         Arc::new(final_tx),
         Arc::new(vec![previous_output]),
         NetworkUpgrade::Nu5,
@@ -1513,9 +1505,9 @@ fn p2sh_sigop_count_uses_accurate_multisig_mode() -> Result<()> {
     lock.extend_from_slice(&[0u8; 20]);
     lock.push(0x87u8);
 
-    let tx = Transaction::V5 {
-        network_upgrade: NetworkUpgrade::Nu5,
-        inputs: vec![transparent::Input::PrevOut {
+    let tx = Transaction::test_v5(
+        NetworkUpgrade::Nu5,
+        vec![transparent::Input::PrevOut {
             outpoint: transparent::OutPoint {
                 hash: transaction::Hash([0u8; 32]),
                 index: 0,
@@ -1523,15 +1515,13 @@ fn p2sh_sigop_count_uses_accurate_multisig_mode() -> Result<()> {
             unlock_script: transparent::Script::new(&unlock),
             sequence: u32::MAX,
         }],
-        outputs: vec![transparent::Output {
+        vec![transparent::Output {
             value: zebra_chain::amount::Amount::try_from(1_000_000)?,
             lock_script: transparent::Script::new(&[0x51]),
         }],
-        lock_time: LockTime::unlocked(),
-        expiry_height: Height(0),
-        sapling_shielded_data: None,
-        orchard_shielded_data: None,
-    };
+        LockTime::unlocked(),
+        Height(0),
+    );
     let spent = transparent::Output {
         value: zebra_chain::amount::Amount::try_from(1_000_000)?,
         lock_script: transparent::Script::new(&lock),
@@ -1606,18 +1596,16 @@ fn poc_p2sh_accurate_multisig_should_count_one_not_twenty() -> Result<()> {
         lock_script,
     };
 
-    let tx = Transaction::V5 {
-        network_upgrade: NetworkUpgrade::Nu5,
-        inputs: vec![input],
-        outputs: vec![transparent::Output {
+    let tx = Transaction::test_v5(
+        NetworkUpgrade::Nu5,
+        vec![input],
+        vec![transparent::Output {
             value: zebra_chain::amount::Amount::try_from(1_000_000)?,
             lock_script: transparent::Script::new(&[0x51]), // OP_TRUE dummy output
         }],
-        lock_time: LockTime::unlocked(),
-        expiry_height: Height(0),
-        sapling_shielded_data: None,
-        orchard_shielded_data: None,
-    };
+        LockTime::unlocked(),
+        Height(0),
+    );
 
     let zebra_count = p2sh_sigop_count(&tx, std::slice::from_ref(&spent_output));
 
@@ -1660,18 +1648,16 @@ fn poc_p2sh_1001_accurate_multisigs_should_stay_below_block_sigop_limit() -> Res
 
     let spent_outputs = vec![spent_output; SPENDS];
 
-    let tx = Transaction::V5 {
-        network_upgrade: NetworkUpgrade::Nu5,
+    let tx = Transaction::test_v5(
+        NetworkUpgrade::Nu5,
         inputs,
-        outputs: vec![transparent::Output {
+        vec![transparent::Output {
             value: zebra_chain::amount::Amount::try_from(1_000_000)?,
             lock_script: transparent::Script::new(&[0x51]), // OP_TRUE dummy output
         }],
-        lock_time: LockTime::unlocked(),
-        expiry_height: Height(0),
-        sapling_shielded_data: None,
-        orchard_shielded_data: None,
-    };
+        LockTime::unlocked(),
+        Height(0),
+    );
 
     let zebra_count = p2sh_sigop_count(&tx, &spent_outputs);
     let zcashd_accurate_count = SPENDS as u32;

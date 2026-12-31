@@ -34,21 +34,31 @@
 #![doc(html_logo_url = "https://zfnd.org/wp-content/uploads/2022/03/zebra-icon.png")]
 #![doc(html_root_url = "https://docs.rs/zebra_consensus")]
 
+// Fuzzing switch: expose `block::check::equihash_solution_is_valid` to the
+// equihash fuzz harness. Private in normal builds; public only under `fuzzing`.
+#[cfg(not(feature = "fuzzing"))]
 mod block;
+#[cfg(feature = "fuzzing")]
+pub mod block;
 mod checkpoint;
 mod primitives;
 mod script;
 
 pub mod config;
 pub mod error;
+pub mod metrics;
 pub mod router;
 pub mod sync_verify;
 pub mod transaction;
 
-#[cfg(any(test, feature = "proptest-impl"))]
-pub use block::check::difficulty_is_valid;
+pub use block::check::{
+    coinbase_is_first, difficulty_is_valid, difficulty_threshold_is_valid,
+    equihash_solution_is_valid, merkle_root_validity,
+};
 
-pub use block::{subsidy::funding_stream_address, Request, VerifyBlockError, MAX_BLOCK_SIGOPS};
+pub use block::{
+    check::body_matches_header, Request, ShieldedActionCounts, VerifyBlockError, MAX_BLOCK_SIGOPS,
+};
 pub use checkpoint::{VerifyCheckpointError, MAX_CHECKPOINT_BYTE_COUNT, MAX_CHECKPOINT_HEIGHT_GAP};
 pub use config::Config;
 pub use error::BlockError;

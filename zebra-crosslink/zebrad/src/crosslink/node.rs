@@ -85,7 +85,7 @@ impl NodeCalls {
 }
 
 /// What the Crosslink code in zebrad needs from the running node: its services, the slashfork
-/// rules and finalizer secret from the config, and the network. Cheap to clone.
+/// rules from the config, and the network. Cheap to clone.
 #[derive(Clone, Debug)]
 pub struct NodeHandle {
     /// The node's services.
@@ -93,12 +93,16 @@ pub struct NodeHandle {
     /// The canonical (merged with the shipped rules) slashfork list, `state.slashforks` after
     /// config load.
     pub slashforks: Vec<SlashForkConfig>,
-    /// `state.explicit_bft_key_secret`, decoded.
-    pub bft_key_secret: Option<[u8; 32]>,
     /// The network's Crosslink consensus parameters.
     pub params: ZcashCrosslinkParameters,
     /// The network, for the staking share of the block subsidy (`pos_subsidy`) in replays.
     pub network: zebra_chain::parameters::Network,
+    /// Where the `export_bft_evidence` RPC writes, beside the node's state
+    /// (`crosslink::evidence::evidence_dir`); its evidence log is there too.
+    pub evidence_dir: std::path::PathBuf,
+    /// The node's finalizer hot keys, set once it derives them; their watch holds the
+    /// equivocation evidence its tenderlink engine keeps.
+    pub finalizer_hot_keys: std::sync::Arc<std::sync::OnceLock<tenderlink::engine::HotKeys>>,
 }
 
 /// Starts what the node runs for Crosslink besides consensus: the test driver and a chain

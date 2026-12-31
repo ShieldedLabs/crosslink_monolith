@@ -11,7 +11,7 @@ SPEC = HERE.parent / "spec/ImageValidation.tla"
 sys.path.insert(0, str(HERE.parent))
 from checks import ROOT, cargo, expect, tla, tlc
 
-TEST = "new_network::d28_image::tests::durable_store_reopens_from_the_files"
+TEST = "new_network::signing_image::tests::durable_store_reopens_from_the_files"
 # Classify the input fixtures independently of the observed return value.
 # The third field describes the expected bytes *after* journal recovery.
 FIXTURES = {

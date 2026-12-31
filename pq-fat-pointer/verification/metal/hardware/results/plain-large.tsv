@@ -1,0 +1,13 @@
+# device Apple M4 Max seed 20261222 cases 0 kernel none
+kernel	executed	refused	fallback	failed	skipped
+chain	1	0	0	0	0
+dense_rows	1	0	0	0	0
+histograms	1	0	0	0	0
+ntt_pass3	1	0	0	0	0
+ntt_transpose	1	0	0	0	0
+reduce_sums	1	0	0	0	0
+transpose	2	0	0	0	0
+note	large: 4,488 dense rows	1
+note	large: chain over 2^22 leaves of 448 bytes and twelve parent levels	1
+note	large: first rounds of 8,976 planes	1
+note	large: ntt 2^22 x 56 from layer 1 with a 54-lane transpose	1

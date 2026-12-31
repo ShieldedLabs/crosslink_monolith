@@ -1,0 +1,404 @@
+{
+  "model": {
+    "RustChecked/Funs.lean": "b3c7dc4649a36a64fefcff6e1b2dc3b9487228496240a34dee545a81cf347f9c",
+    "RustChecked/Types.lean": "5d1e085c0627f343dc3ad6acbe65a08f50a3702c382632cefe4d4d7f41f272f5",
+    "RustCheckedClaims/Funs.lean": "ae80ddb08fb085d930d94beddc05cc9b419f46281bd0fe2eae60c8faa25d6d77",
+    "RustCheckedClaims/Types.lean": "ece95c63bc19b79297c6e6bdcb271b244c8502b93ae429f957a480bbe4e2f838",
+    "RustCheckedDomain/Funs.lean": "674ff71f8afa17b38b217e3277e974b1867b5217a8f63536968887a0652afc2d",
+    "RustCheckedDomain/Types.lean": "582f8f7ed3420cb4ed9ca44e7d610e68ea71e1bc4291a69f4569d92bde640382",
+    "RustCheckedFold/Funs.lean": "92bfeea128a8e01a9902b87c31b3edf998c5b1554034a730f144c4677c466c5b",
+    "RustCheckedFold/Types.lean": "36bd00b76f028e826dbcc70e462dcec47f7f9284f314c3e52d64dd8a4e5bda16",
+    "RustCheckedReads/Funs.lean": "72a78dd1526de7e2486f99b90782e60bf58953a31a7cc5592e1ee3e1f56c88f5",
+    "RustCheckedReads/Types.lean": "32fdaf4afbb1a432bb8455384fa81b4fb07d3b3ab60eb2386e9bc271ee62621a",
+    "RustCheckedRows/Funs.lean": "b8ea6ce519a71b76db824b82f65bcbcc2fb2505c35313d6240944fd8757c21f0",
+    "RustCheckedRows/Types.lean": "351b68466f376d5675e942d4bd81aa844521af79b1c9dec52830cec80794f661",
+    "RustCheckedVectors/Funs.lean": "868f658f619ec5e9a86a12ac96c64010afabfb9d7c4fb8cd5dfcd33c3353d165",
+    "RustCheckedVectors/Types.lean": "2de39c8650041e1bd7eee88d2057b92410baccb95e68877f24bacabde76b004e"
+  },
+  "passes": {
+    "RustChecked": {
+      "aeneas": [
+        "-backend",
+        "lean",
+        "-namespace",
+        "RustChecked",
+        "-loops-to-rec",
+        "-warnings-as-errors",
+        "-abort-on-error",
+        "-no-progress-bar",
+        "-split-files",
+        "-all-computable"
+      ],
+      "charon": [
+        "--sysroot",
+        "default",
+        "--preset=aeneas",
+        "--start-from",
+        "crate::checked"
+      ],
+      "inputs": {
+        "checked.rs": "f6abbf51af963ad309da043181be50c0ff55d94b459d2f15d4c9a8e8b615e548",
+        "lib.rs": "afb3eff6fc723bfa9e76c70795c776fdc0b5126483aa7b4dcf31b7d22d9a1e40"
+      },
+      "llbc": "129b0fa8e109de877be85ecb6ef3cb8130a2d722804a0af2751c8cc7467c6406",
+      "raw": {
+        "Funs.lean": "b3c7dc4649a36a64fefcff6e1b2dc3b9487228496240a34dee545a81cf347f9c",
+        "Types.lean": "5d1e085c0627f343dc3ad6acbe65a08f50a3702c382632cefe4d4d7f41f272f5"
+      },
+      "rust": [
+        "--crate-type",
+        "lib",
+        "--crate-name",
+        "rust_checked",
+        "--edition",
+        "2024",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "-C",
+        "opt-level=3",
+        "-C",
+        "overflow-checks=yes",
+        "lib.rs"
+      ]
+    },
+    "RustCheckedClaims": {
+      "aeneas": [
+        "-backend",
+        "lean",
+        "-namespace",
+        "RustCheckedClaims",
+        "-loops-to-rec",
+        "-warnings-as-errors",
+        "-abort-on-error",
+        "-no-progress-bar",
+        "-split-files",
+        "-all-computable"
+      ],
+      "charon": [
+        "--sysroot",
+        "default",
+        "--preset=aeneas",
+        "--start-from",
+        "crate::checked_claims",
+        "--opaque",
+        "crate::field",
+        "--opaque",
+        "crate::checked_domain",
+        "--opaque",
+        "crate::checked_vectors"
+      ],
+      "inputs": {
+        "checked_claims.rs": "78b3b9414ae4295e50f97a4a2d013dcede166b004ff28316d01cd884187f1d47",
+        "checked_domain.rs": "4e309a0500e5e14d450ebb5ddef4d4e2035978d22352f453229e32ab1b075107",
+        "checked_vectors.rs": "f3b681fafeec079f9ff5cc0ff27de5178eda97f555edf3272cba5695c6ad82a0",
+        "field.rs": "bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6",
+        "lib.rs": "36a2151820c974bf706fbc5aa1532aab2125153b4524aa82bb63928c5518c0d9"
+      },
+      "llbc": "f2ef9094712a6b2b61bd38a82dcf5966314f30249165b79e407be1a51402a644",
+      "raw": {
+        "Funs.lean": "ae80ddb08fb085d930d94beddc05cc9b419f46281bd0fe2eae60c8faa25d6d77",
+        "FunsExternal_Template.lean": "8dafee91e05a0155e57593c803f01cd6ebd56a6bdcd3041fee1aa7577a9440cc",
+        "Types.lean": "ece95c63bc19b79297c6e6bdcb271b244c8502b93ae429f957a480bbe4e2f838",
+        "TypesExternal_Template.lean": "480fd1327232defca59e82b115cb7454fab1b44972151f4a82a9057494b728cb"
+      },
+      "rust": [
+        "--crate-type",
+        "lib",
+        "--crate-name",
+        "rust_checked_claims",
+        "--edition",
+        "2024",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "-C",
+        "opt-level=3",
+        "-C",
+        "overflow-checks=yes",
+        "lib.rs"
+      ]
+    },
+    "RustCheckedDomain": {
+      "aeneas": [
+        "-backend",
+        "lean",
+        "-namespace",
+        "RustCheckedDomain",
+        "-loops-to-rec",
+        "-warnings-as-errors",
+        "-abort-on-error",
+        "-no-progress-bar",
+        "-split-files",
+        "-all-computable"
+      ],
+      "charon": [
+        "--sysroot",
+        "default",
+        "--preset=aeneas",
+        "--start-from",
+        "crate::checked_domain"
+      ],
+      "inputs": {
+        "checked_domain.rs": "4e309a0500e5e14d450ebb5ddef4d4e2035978d22352f453229e32ab1b075107",
+        "field.rs": "bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6",
+        "lib.rs": "6655b5a3d4abfe4d25315723228dcc96ee5f3fda6835f2aa2ba060939708f800"
+      },
+      "llbc": "a583aa7ad8bfcb5de7eafdc1302eefa47225fabbd32556edc979e20e82b8cf6b",
+      "raw": {
+        "Funs.lean": "674ff71f8afa17b38b217e3277e974b1867b5217a8f63536968887a0652afc2d",
+        "FunsExternal_Template.lean": "f3e5b06b837db363ae4c2ae55cbb618abe704b3912b3542ca57a8f58e6b39aa6",
+        "Types.lean": "582f8f7ed3420cb4ed9ca44e7d610e68ea71e1bc4291a69f4569d92bde640382"
+      },
+      "rust": [
+        "--crate-type",
+        "lib",
+        "--crate-name",
+        "rust_checked_domain",
+        "--edition",
+        "2024",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "-C",
+        "opt-level=3",
+        "-C",
+        "overflow-checks=yes",
+        "lib.rs"
+      ]
+    },
+    "RustCheckedFold": {
+      "aeneas": [
+        "-backend",
+        "lean",
+        "-namespace",
+        "RustCheckedFold",
+        "-loops-to-rec",
+        "-warnings-as-errors",
+        "-abort-on-error",
+        "-no-progress-bar",
+        "-split-files",
+        "-all-computable"
+      ],
+      "charon": [
+        "--sysroot",
+        "default",
+        "--preset=aeneas",
+        "--start-from",
+        "crate::checked_fold",
+        "--opaque",
+        "crate::field",
+        "--include",
+        "crate::field::K"
+      ],
+      "inputs": {
+        "checked_fold.rs": "20b4db699d7ccaef2f3f7fec46d4bfcd67b9b1f8c63d8af41bb14575ac36e3f5",
+        "field.rs": "bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6",
+        "lib.rs": "05c556e0c8cd50f7f4747f9947c7d48a53edad6f2e76cc26a86b843ced37446b"
+      },
+      "llbc": "13508965ca2b1035d2f52af3045a98baab6ace254330d792a841c0de0908eaf3",
+      "raw": {
+        "Funs.lean": "92bfeea128a8e01a9902b87c31b3edf998c5b1554034a730f144c4677c466c5b",
+        "FunsExternal_Template.lean": "6edaf2fd15ee6fc75cd1728e99230d388ad25324f14485d896042cc0f8d2699d",
+        "Types.lean": "36bd00b76f028e826dbcc70e462dcec47f7f9284f314c3e52d64dd8a4e5bda16",
+        "TypesExternal_Template.lean": "48f52dfe9c3d49d15d9bb4811016968aab716734aee91fa30e299ff6c9760b24"
+      },
+      "rust": [
+        "--crate-type",
+        "lib",
+        "--crate-name",
+        "rust_checked_fold",
+        "--edition",
+        "2024",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "-C",
+        "opt-level=3",
+        "-C",
+        "overflow-checks=yes",
+        "lib.rs"
+      ]
+    },
+    "RustCheckedReads": {
+      "aeneas": [
+        "-backend",
+        "lean",
+        "-namespace",
+        "RustCheckedReads",
+        "-loops-to-rec",
+        "-warnings-as-errors",
+        "-abort-on-error",
+        "-no-progress-bar",
+        "-split-files",
+        "-all-computable"
+      ],
+      "charon": [
+        "--sysroot",
+        "default",
+        "--preset=aeneas",
+        "--start-from",
+        "crate::checked_reads",
+        "--opaque",
+        "crate::field",
+        "--include",
+        "crate::field::E",
+        "--opaque",
+        "crate::transcript"
+      ],
+      "inputs": {
+        "checked_reads.rs": "501de553fead097c39a553e4e2a0f9b41cb897bb3d76e94dc57505bcaddbd41d",
+        "field.rs": "bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6",
+        "lib.rs": "66762e0d5ff37d0d99b1f147e92375622941c4c49567eedccd169350abcd6da0",
+        "transcript.rs": "11e0b1b561a35e69166ddedec7be9d98207aaae676071bf1cfada622d3ad4c62"
+      },
+      "llbc": "a72ec606d9e3c8efb06478a383b3f1df55fa916622e78557fda65b37d180e52e",
+      "raw": {
+        "Funs.lean": "72a78dd1526de7e2486f99b90782e60bf58953a31a7cc5592e1ee3e1f56c88f5",
+        "FunsExternal_Template.lean": "ad5e09e62a740cc299cd16fd7203eb8e12139da60e7bcbb48c7381212a544c06",
+        "Types.lean": "32fdaf4afbb1a432bb8455384fa81b4fb07d3b3ab60eb2386e9bc271ee62621a",
+        "TypesExternal_Template.lean": "c3c9d1e57052a9a54bf961c67be8cb990a4aac01a7ed454fbd1e1d842aa80aaf"
+      },
+      "rust": [
+        "--crate-type",
+        "lib",
+        "--crate-name",
+        "rust_checked_reads",
+        "--edition",
+        "2024",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "-C",
+        "opt-level=3",
+        "-C",
+        "overflow-checks=yes",
+        "lib.rs"
+      ]
+    },
+    "RustCheckedRows": {
+      "aeneas": [
+        "-backend",
+        "lean",
+        "-namespace",
+        "RustCheckedRows",
+        "-loops-to-rec",
+        "-warnings-as-errors",
+        "-abort-on-error",
+        "-no-progress-bar",
+        "-split-files",
+        "-all-computable"
+      ],
+      "charon": [
+        "--sysroot",
+        "default",
+        "--preset=aeneas",
+        "--start-from",
+        "crate::checked_rows",
+        "--opaque",
+        "crate::field"
+      ],
+      "inputs": {
+        "checked_rows.rs": "bb94b649e4a01ddd173ef23d010fbc693d77f11909134e6e38ad93b289e728a1",
+        "field.rs": "bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6",
+        "lib.rs": "c462337db5711063111291b577351af1e2f07de30fdd907f2ed8172ec042e725"
+      },
+      "llbc": "008b56af8d7fef2119b0e227d4b95b80310eaa12acbf89523aecc2a198595bd5",
+      "raw": {
+        "Funs.lean": "b8ea6ce519a71b76db824b82f65bcbcc2fb2505c35313d6240944fd8757c21f0",
+        "FunsExternal_Template.lean": "9f5a6bdf811b12bbf3129182b53513be0266ece5a460e25b26216d9fefec7ea6",
+        "Types.lean": "351b68466f376d5675e942d4bd81aa844521af79b1c9dec52830cec80794f661",
+        "TypesExternal_Template.lean": "ad9d1203e24d092af9c7adfd17f73d9943d2b066e5a3b5717ab153918823f599"
+      },
+      "rust": [
+        "--crate-type",
+        "lib",
+        "--crate-name",
+        "rust_checked_rows",
+        "--edition",
+        "2024",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "-C",
+        "opt-level=3",
+        "-C",
+        "overflow-checks=yes",
+        "lib.rs"
+      ]
+    },
+    "RustCheckedVectors": {
+      "aeneas": [
+        "-backend",
+        "lean",
+        "-namespace",
+        "RustCheckedVectors",
+        "-loops-to-rec",
+        "-warnings-as-errors",
+        "-abort-on-error",
+        "-no-progress-bar",
+        "-split-files",
+        "-all-computable"
+      ],
+      "charon": [
+        "--sysroot",
+        "default",
+        "--preset=aeneas",
+        "--start-from",
+        "crate::checked_vectors",
+        "--opaque",
+        "crate::field"
+      ],
+      "inputs": {
+        "checked_vectors.rs": "f3b681fafeec079f9ff5cc0ff27de5178eda97f555edf3272cba5695c6ad82a0",
+        "field.rs": "bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6",
+        "lib.rs": "c981bbb4da855b461208c4589059eaea16511b1831afe1655dd353a43437473e"
+      },
+      "llbc": "8e8999bc266c4226582e692e5992ab1bffdbc4d8a8218c67aed81eda71b49655",
+      "raw": {
+        "Funs.lean": "868f658f619ec5e9a86a12ac96c64010afabfb9d7c4fb8cd5dfcd33c3353d165",
+        "FunsExternal_Template.lean": "a799380b9f48080bd97c6cb69413e18148687e61c725846a5cd064b104850471",
+        "Types.lean": "2de39c8650041e1bd7eee88d2057b92410baccb95e68877f24bacabde76b004e",
+        "TypesExternal_Template.lean": "4c8e1fc210c5de208cb26a00941e6180d9b348f67503c838442fc900be843f05"
+      },
+      "rust": [
+        "--crate-type",
+        "lib",
+        "--crate-name",
+        "rust_checked_vectors",
+        "--edition",
+        "2024",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "-C",
+        "opt-level=3",
+        "-C",
+        "overflow-checks=yes",
+        "lib.rs"
+      ]
+    }
+  },
+  "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
+  "projector_sha256": "24b533230045067c4d4c64affc1123398c9f831eda34300716d17533138c196a",
+  "reviewed_bridges": {
+    "RustCheckedClaims/FunsExternal.lean": "8e320e190b7e66f972659ae05b85225ab70033ef87489e25e69e5b03d0f4904c",
+    "RustCheckedClaims/TypesExternal.lean": "07d2fab71a487f3102f040dadb05a8b654c5826b5fe4231920a8b343b36f79f6",
+    "RustCheckedDomain/FunsExternal.lean": "42f2704e5218dcb28a028abada76f3788c076226ab27dc8277e037464d45e4c7",
+    "RustCheckedFold/FunsExternal.lean": "9a6001905815744b85ed698a90107c1c73c6efe4e9bfcadcc7351d329fe50bb3",
+    "RustCheckedFold/TypesExternal.lean": "fa8411a99ef46875e97859d5d7f1742cac4f496708048fb70c6b8448d1b0843e",
+    "RustCheckedReads/FunsExternal.lean": "45ddf097db708dfb4adf500fad7d7f86b9d829a88d9d1fc0b509949e590e13e5",
+    "RustCheckedReads/TypesExternal.lean": "43da4d95c7cff5b6b5f9ce01996ba0c5f776f976adae61b1d0907b9770273b87",
+    "RustCheckedRows/FunsExternal.lean": "a4d8c5a6738171973e52b38f49712ab4c6a0fe2c345e0674e7ae108470f9c9d3",
+    "RustCheckedRows/TypesExternal.lean": "9693bf3bd55789bfd407348ba9866cf710ffe91d90b3c66d5b3a913677394da8",
+    "RustCheckedVectors/FunsExternal.lean": "0b044b7b7a4e7742e0247f51cab111bb75b489086724a9068c59c6f0ac2a29f0",
+    "RustCheckedVectors/TypesExternal.lean": "ca9f43aecafd712e30ecc165e5b0b2967435589ddfb10ef95e937ffc81242377"
+  },
+  "scope": "Checked standalone WHIR generic controller, query weights, row folds, batch, quadratic reads, query sampling, domain weights, point assembly, typed claims and residual checks",
+  "sources": {
+    "field.rs": "bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6",
+    "transcript.rs": "21868fbef3e48ba2a8e8f742e4fe993b4088e4292dcb95facc91fca078ae4809",
+    "whir.rs": "9a2a1e068ae560c7e8a02f6f2f998caabeaee0fc2e865edc25487f4599deb90e",
+    "whir/checked.rs": "f6abbf51af963ad309da043181be50c0ff55d94b459d2f15d4c9a8e8b615e548",
+    "whir/checked_claims.rs": "78b3b9414ae4295e50f97a4a2d013dcede166b004ff28316d01cd884187f1d47",
+    "whir/checked_domain.rs": "4e309a0500e5e14d450ebb5ddef4d4e2035978d22352f453229e32ab1b075107",
+    "whir/checked_fold.rs": "20b4db699d7ccaef2f3f7fec46d4bfcd67b9b1f8c63d8af41bb14575ac36e3f5",
+    "whir/checked_host.rs": "a640a29492ef905fa9d2fe2686d8933b20e476d8c0d67939f63df3ea2eb8f815",
+    "whir/checked_reads.rs": "501de553fead097c39a553e4e2a0f9b41cb897bb3d76e94dc57505bcaddbd41d",
+    "whir/checked_rows.rs": "bb94b649e4a01ddd173ef23d010fbc693d77f11909134e6e38ad93b289e728a1",
+    "whir/checked_vectors.rs": "f3b681fafeec079f9ff5cc0ff27de5178eda97f555edf3272cba5695c6ad82a0"
+  }
+}

@@ -1,0 +1,21 @@
+Native arithmetic stock evidence
+
+Lean 4.35.0, rustc 923c95cdf5ba65cea505aa2ea829f578e1506ed8,
+Charon 454586e9b770231e66d2062993e632dfc06463e2 and Aeneas 5a392f4.
+
+The portable scalar, portable F192, host scalar, NEON, XMM, YMM, mixed
+product and combined algebra checks passed local audits and official
+leanchecker --fresh replay. The below-256 scaling and the active-row selector
+also passed fresh stock Lean replay.
+
+SHA-256 of the portable replay logs and independently replayed bundles
+c9d9f8acce66e21301ab80f3b3751cec98c8e1c961fe29846318ef004b2f8b5c  arith36-stock.log
+bc76c6f81fde3d7fb2d8078f4d4bfa7aed9fe6cbc97ec5a914bfa532b9b62377  host.log
+aacc3ef2996791d12461e11d51131b4d97f937adf4e5e8fbe9baf74b1a86d0f7  neon.log
+99c7f954a0258285816367115b00ac16ea516bc06758d476eac1307db247b4a2  ymm.log
+76116bada1c81f53a58a110b9759eee1ff4bc2561f8efa1a05044d0e55d5706e  xmm.log
+a86a94bbbeab89c5484529bee6449c7c9adf41943de37b6d69be8165a1717ba9  mixed.log
+c6b470b5b97180202a219b1bda4060ea6dac424b85f4ff4e9f47f9324e79190e  bundle.log
+774d6838a0da26e0e31d835e57d88247d8f40497c108697f386dc0aa00487adb  scaler.log
+774d6838a0da26e0e31d835e57d88247d8f40497c108697f386dc0aa00487adb  scaler.log
+12c883467fe4768e1bd9dbaf2a89833c8d684c35216000fc42a7cdc3ad54f72b  active.log

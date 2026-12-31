@@ -29,7 +29,6 @@ use zebra_state::{BftCutoff, BftDecision, ChainPrefix, ChainPrefixItem};
 use crate::crosslink::node::NodeHandle;
 use crate::crosslink::test_format::{self, tf_read_instr, TFCAndFatPointerToItWrap, ReadOptions, TFInstr, TestInstr, TF};
 use zebra_chain::block::Block;
-use zebra_chain::serialization::ZcashDeserialize;
 
 /// The test file for `prefix`, with the TFCs `cutoff` selects.
 pub fn prefix_tf(params: &ZcashCrosslinkParameters, prefix: &ChainPrefix, cutoff: BftCutoff) -> TF {
@@ -168,14 +167,14 @@ pub fn last_tfc_height(bytes: &[u8], instrs: &[TFInstr]) -> Option<BftHeight> {
     instrs.iter().filter_map(|instr| test_format::read_load_pos(bytes, instr)).map(|(block, ..)| block.height).max()
 }
 
-/// Has `import` load once the node is running, and D28 start only above its last TFC. Call before
+/// Has `import` load once the node is running, and tenderlink start only above its last TFC. Call before
 /// the node starts.
 pub fn schedule_import(import: ChainImport) {
     hold_signing_for(&import);
     *CHAIN_IMPORT.lock().unwrap() = Some(import);
 }
 
-/// Has D28 start only above `import`'s last TFC. [`schedule_import`]'s half for D28; a test that
+/// Has tenderlink start only above `import`'s last TFC. [`schedule_import`]'s half for tenderlink; a test that
 /// runs the file itself calls it alone.
 /// Call before the node starts.
 pub fn hold_signing_for(import: &ChainImport) {
@@ -197,7 +196,7 @@ pub fn instrs_through_height(bytes: &[u8], instrs: &[TFInstr], height: u32) -> u
                 Some(TestInstr::LoadPoW(block)) => block.coinbase_height(),
                 Some(TestInstr::RecvPoW { claim: Some(claim), .. }) => Some(zebra_chain::block::Height(claim.height)),
                 Some(TestInstr::RecvPoW { block, .. }) => {
-                    Block::zcash_deserialize(&block[..]).ok().and_then(|block| block.coinbase_height())
+                    Block::zcash_deserialize_with_signatures(&block[..]).ok().and_then(|block| block.coinbase_height())
                 }
                 _ => None,
             };
@@ -275,7 +274,7 @@ async fn load_import(handle: NodeHandle, import: ChainImport) -> bool {
     crate::crosslink::test_timing::RECORD.store(false, Relaxed);
 
     let instrs = &tf.instrs[..import.run_n];
-    let options = ReadOptions { trusted_before: if import.trusted { instrs.len() } else { 0 }, race: false, importing_prefix: true };
+    let options = ReadOptions { trusted_before: if import.trusted { instrs.len() } else { 0 }, race: false, importing_prefix: true, ..ReadOptions::UNTRUSTED };
     info!(
         "chain import: loading {} instructions from {}{}{}",
         instrs.len(),

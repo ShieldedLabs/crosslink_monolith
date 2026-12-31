@@ -7,7 +7,9 @@ use crate::{
     block,
     fmt::{HexDebug, SummaryDebug},
     history_tree::HistoryTree,
-    parameters::{NetworkUpgrade::*, GENESIS_PREVIOUS_BLOCK_HASH},
+    parameters::{
+        subsidy::scheduled_block_subsidy, NetworkUpgrade::*, GENESIS_PREVIOUS_BLOCK_HASH,
+    },
     primitives::zcash_history::BlockCommitmentTreeRoots,
     serialization::{self, BytesInDisplayOrder},
     transaction::arbitrary::MAX_ARBITRARY_ITEMS,
@@ -15,7 +17,10 @@ use crate::{
     work::{difficulty::CompactDifficulty, equihash},
 };
 
-use super::*;
+use super::{
+    fat_pointer_history::{History, Layer},
+    *,
+};
 
 /// The chain length for most zebra-chain proptests.
 ///
@@ -393,6 +398,8 @@ impl Block {
     /// Returns a strategy for creating vectors of blocks with increasing height.
     ///
     /// Each vector is `count` blocks long.
+    /// Coinbase outputs are bounded by the scheduled subsidy; fees and NSM reissuance
+    /// are left unclaimed.
     ///
     /// `check_transparent_coinbase_spend` is used to check if
     /// transparent coinbase UTXOs are valid, before using them in blocks.
@@ -452,8 +459,26 @@ impl Block {
 
                 let mut new_transactions = Vec::new();
                 for (tx_index_in_block, transaction) in block.transactions.drain(..).enumerate() {
+                    let mut transaction = (*transaction).clone();
+                    if transaction.is_coinbase() {
+                        if NetworkUpgrade::current(&current.network, *height) >= NetworkUpgrade::Nu5
+                        {
+                            transaction.set_expiry_height(*height);
+                        }
+
+                        // Arbitrary output values must not mint more than scheduled issuance.
+                        // Generated shielded bundles have zero value balance; leave fees unclaimed.
+                        let mut remaining_subsidy =
+                            scheduled_block_subsidy(*height, &current.network)
+                                .expect("generated heights have a valid scheduled subsidy");
+                        transaction.for_each_value_mut(|value| {
+                            *value = (*value).min(remaining_subsidy);
+                            remaining_subsidy = (remaining_subsidy - *value)
+                                .expect("output is bounded by the remaining subsidy");
+                        });
+                    }
                     if let Some(transaction) = fix_generated_transaction(
-                        (*transaction).clone(),
+                        transaction,
                         tx_index_in_block,
                         *height,
                         &mut chain_value_pools,
@@ -470,14 +495,22 @@ impl Block {
                         //       using `NoteCommitmentTrees::update_trees_parallel()`
                         if generate_valid_commitments && *height != Height(0) {
                             for sapling_note_commitment in transaction.sapling_note_commitments() {
-                                sapling_tree.append(*sapling_note_commitment).unwrap();
+                                sapling_tree.append(sapling_note_commitment).unwrap();
                             }
                             for orchard_note_commitment in transaction.orchard_note_commitments() {
-                                orchard_tree.append(*orchard_note_commitment).unwrap();
+                                use halo2::pasta::group::ff::PrimeField;
+                                let cm =
+                                    pallas::Base::from_repr(orchard_note_commitment.to_bytes())
+                                        .expect("valid orchard note commitment");
+                                orchard_tree.append(cm).unwrap();
                             }
                             for ironwood_note_commitment in transaction.ironwood_note_commitments()
                             {
-                                ironwood_tree.append(*ironwood_note_commitment).unwrap();
+                                use halo2::pasta::group::ff::PrimeField;
+                                let cm =
+                                    pallas::Base::from_repr(ironwood_note_commitment.to_bytes())
+                                        .expect("valid ironwood note commitment");
+                                ironwood_tree.append(cm).unwrap();
                             }
                         }
                         new_transactions.push(Arc::new(transaction));
@@ -489,6 +522,11 @@ impl Block {
 
                 // fix commitment (must be done after finishing changing the block)
                 if generate_valid_commitments {
+                    // The history tree commits to the block hash, so the merkle root must
+                    // already match the fixed transactions.
+                    Arc::make_mut(&mut block.header).merkle_root =
+                        block.transactions.iter().collect();
+
                     let current_height = block.coinbase_height().unwrap();
                     let heartwood_height = NetworkUpgrade::Heartwood
                         .activation_height(&current.network)
@@ -523,7 +561,14 @@ impl Block {
                                     ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
                                         &history_tree_root,
                                         &auth_data_root,
-                                        &[0; 32],
+                                        // Every generated block cites nothing.
+                                        &if current.network.crosslink_is_active(current_height) {
+                                            fat_pointer_history::crosslink(
+                                                &History::new(Layer::Pow).root(),
+                                            )
+                                        } else {
+                                            [0; 32]
+                                        },
                                     );
                                 let block_header = Arc::make_mut(&mut block.header);
                                 block_header.commitment_bytes =
@@ -601,32 +646,10 @@ where
         + 'static,
 {
     // Coinbase transactions must not contain Sapling spends (GHSA-rgwx-8r98-p34c).
-    // The arbitrary `Transaction` strategy generates these independently, so clear
-    // any generated Sapling shielded data on coinbase transactions before the chain
-    // builder commits them. The deserialization rejection path is still exercised
-    // by the `transaction_roundtrip` proptest and the GHSA-rgwx-8r98-p34c reproduction
-    // vector in `zebra-chain`.
-    if transaction.is_coinbase() {
-        match &mut transaction {
-            Transaction::V4 {
-                sapling_shielded_data,
-                ..
-            } => *sapling_shielded_data = None,
-            Transaction::V5 {
-                sapling_shielded_data,
-                ..
-            } => *sapling_shielded_data = None,
-            Transaction::V6 {
-                sapling_shielded_data,
-                ..
-            }
-            | Transaction::VCrosslink {
-                sapling_shielded_data,
-                ..
-            } => *sapling_shielded_data = None,
-            Transaction::V1 { .. } | Transaction::V2 { .. } | Transaction::V3 { .. } => {}
-        }
-    }
+    // The arbitrary `Transaction` strategies generate transparent-only transactions, so there
+    // is no generated Sapling shielded data to clear here. The deserialization rejection path
+    // is still exercised by the `transaction_roundtrip` proptest and the GHSA-rgwx-8r98-p34c
+    // reproduction vector in `zebra-chain`.
 
     let mut spend_restriction = transaction.coinbase_spend_restriction(&Network::Mainnet, height);
     let mut new_inputs = Vec::new();
@@ -659,7 +682,7 @@ where
     }
 
     // delete invalid inputs
-    *transaction.inputs_mut() = new_inputs;
+    transaction = transaction.with_transparent_inputs(new_inputs);
 
     let (_remaining_transaction_value, new_chain_value_pools) = transaction
         .fix_chain_value_pools(*chain_value_pools, &spent_outputs)
@@ -731,7 +754,7 @@ where
             )
             .is_ok()
         {
-            *transaction.outputs_mut() = Vec::new();
+            *transaction = transaction.clone().with_transparent_outputs(vec![]);
             *spend_restriction = delete_transparent_outputs;
 
             return Some(*candidate_outpoint);
@@ -812,33 +835,31 @@ impl Arbitrary for Header {
     type Strategy = BoxedStrategy<Self>;
 }
 
-/// Any fat pointer: any vote bytes and up to three signatures of any bytes. The orphan rule
-/// keeps this from being an `Arbitrary` impl, since both the trait and the type are foreign.
+/// Any fat pointer: any vote bytes, and up to three signatures of any bytes at any of a
+/// certificate's seats. The orphan rule keeps this from being an `Arbitrary` impl, since both the
+/// trait and the type are foreign.
 pub fn any_fat_pointer() -> BoxedStrategy<FatPointerToTFC> {
     (
         any::<[u8; 32]>(),
         any::<[u8; 12]>(),
-        proptest::collection::vec(any::<([u8; 32], [u8; 32], [u8; 32])>(), 0..4),
+        proptest::collection::btree_map(any::<u8>(), any::<([u8; 32], [u8; 32])>(), 0..4),
     )
         .prop_map(|(hash, height_and_round, signatures)| {
-            let mut vote_for_block_without_finalizer_public_key = [0; 44];
+            let mut vote_for_block_without_finalizer_public_key = [0; zcash_primitives::bft::BFT_INFO_SIZE];
             vote_for_block_without_finalizer_public_key[..32].copy_from_slice(&hash);
             vote_for_block_without_finalizer_public_key[32..].copy_from_slice(&height_and_round);
+            let signed = signatures.into_iter().map(|(position, (low, high))| {
+                let mut vote_signature = [0; 64];
+                vote_signature[..32].copy_from_slice(&low);
+                vote_signature[32..].copy_from_slice(&high);
+                (usize::from(position) % zcash_primitives::bft::CERTIFICATE_SEATS, zcash_primitives::bft::scheme::TaggedSignature::ed25519(vote_signature))
+            });
+            // Positions taken modulo the seats can repeat or fall out of order: a map keeps one
+            // at each, in increasing order.
+            let signed = signed.collect::<std::collections::BTreeMap<_, _>>();
             FatPointerToTFC {
-                zk: None,
                 vote_for_block_without_finalizer_public_key,
-                signatures: signatures
-                    .into_iter()
-                    .map(|(pub_key, low, high)| {
-                        let mut vote_signature = [0; 64];
-                        vote_signature[..32].copy_from_slice(&low);
-                        vote_signature[32..].copy_from_slice(&high);
-                        FatPointerSignature {
-                            pub_key: PubKeyID(pub_key),
-                            vote_signature,
-                        }
-                    })
-                    .collect(),
+                certificate: Certificate::from_signers(signed).expect("increasing positions inside the bitmap"),
             }
         })
         .boxed()

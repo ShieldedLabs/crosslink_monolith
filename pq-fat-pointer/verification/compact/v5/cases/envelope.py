@@ -17,7 +17,7 @@ for n in (2, 8):
         require(int.from_bytes(flat[8:12], "little") + 12 == len(flat) <= 1048576, "length")
         size = int.from_bytes(packet[offset:offset + 4], "little")
         offset += 4
-        require(size == 149600, "full child front size")
+        require(size == 182368, "full child front size")
         require(packet[offset:offset + size] == flat[12:12 + size], "explicit reduction")
         # There are four projection values per 1,024-signer child at rate one.
         offset += size + 4 * 24

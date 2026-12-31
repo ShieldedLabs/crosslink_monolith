@@ -1,6 +1,6 @@
 //! Checks for nullifier uniqueness.
 
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use tracing::trace;
 use zebra_chain::transaction::Transaction;
@@ -39,19 +39,19 @@ pub(crate) fn no_duplicates_in_finalized_chain(
     finalized_state: &ZebraDb,
 ) -> Result<(), ValidateContextError> {
     for nullifier in semantically_verified.block.sprout_nullifiers() {
-        if finalized_state.contains_sprout_nullifier(nullifier) {
+        if finalized_state.contains_sprout_nullifier(&nullifier) {
             Err(nullifier.duplicate_nullifier_error(true))?;
         }
     }
 
     for nullifier in semantically_verified.block.sapling_nullifiers() {
-        if finalized_state.contains_sapling_nullifier(nullifier) {
+        if finalized_state.contains_sapling_nullifier(&nullifier) {
             Err(nullifier.duplicate_nullifier_error(true))?;
         }
     }
 
     for nullifier in semantically_verified.block.orchard_nullifiers() {
-        if finalized_state.contains_orchard_nullifier(nullifier) {
+        if finalized_state.contains_orchard_nullifier(&nullifier) {
             Err(nullifier.duplicate_nullifier_error(true))?;
         }
     }
@@ -105,34 +105,34 @@ where
 /// > even if they have the same bit pattern.
 ///
 /// <https://zips.z.cash/protocol/protocol.pdf#nullifierset>
-#[tracing::instrument(skip_all)]
+#[tracing::instrument(level = "trace", skip_all)]
 pub(crate) fn tx_no_duplicates_in_chain(
     finalized_chain: &ZebraDb,
     non_finalized_chain: Option<&Arc<Chain>>,
     transaction: &Arc<Transaction>,
 ) -> Result<(), ValidateContextError> {
+    // All the nullifier accessors yield owned nullifiers.
     find_duplicate_nullifier(
-        transaction.sprout_nullifiers().copied(),
+        transaction.sprout_nullifiers(),
         |nullifier| finalized_chain.contains_sprout_nullifier(&nullifier),
         non_finalized_chain
             .map(|chain| move |nullifier| chain.sprout_nullifiers.contains_key(&nullifier)),
     )?;
 
     find_duplicate_nullifier(
-        transaction.sapling_nullifiers().copied(),
+        transaction.sapling_nullifiers(),
         |nullifier| finalized_chain.contains_sapling_nullifier(&nullifier),
         non_finalized_chain
             .map(|chain| move |nullifier| chain.sapling_nullifiers.contains_key(&nullifier)),
     )?;
 
     find_duplicate_nullifier(
-        transaction.orchard_nullifiers().copied(),
+        transaction.orchard_nullifiers(),
         |nullifier| finalized_chain.contains_orchard_nullifier(&nullifier),
         non_finalized_chain
             .map(|chain| move |nullifier| chain.orchard_nullifiers.contains_key(&nullifier)),
     )?;
 
-    // `Transaction::ironwood_nullifiers` already yields owned `ironwood::Nullifier`s.
     find_duplicate_nullifier(
         transaction.ironwood_nullifiers(),
         |nullifier| finalized_chain.contains_ironwood_nullifier(&nullifier),
@@ -170,9 +170,9 @@ pub(crate) fn tx_no_duplicates_in_chain(
 /// different pools have nullifiers with same bit pattern, they won't be
 /// considered the same when determining uniqueness. This is enforced by the
 /// callers of this function.
-#[tracing::instrument(skip(chain_nullifiers, shielded_data_nullifiers))]
+#[tracing::instrument(level = "trace", skip(chain_nullifiers, shielded_data_nullifiers))]
 pub(crate) fn add_to_non_finalized_chain_unique<NullifierT>(
-    chain_nullifiers: &mut HashMap<NullifierT, SpendingTransactionId>,
+    chain_nullifiers: &mut imbl::HashMap<NullifierT, SpendingTransactionId>,
     shielded_data_nullifiers: impl IntoIterator<Item = NullifierT>,
     revealing_tx_id: SpendingTransactionId,
 ) -> Result<(), ValidateContextError>
@@ -217,12 +217,12 @@ where
 /// [`add_to_non_finalized_chain_unique`], so this shielded data should be the
 /// only shielded data that added this nullifier to this
 /// [`Chain`].
-#[tracing::instrument(skip(chain_nullifiers, shielded_data_nullifiers))]
+#[tracing::instrument(level = "trace", skip(chain_nullifiers, shielded_data_nullifiers))]
 pub(crate) fn remove_from_non_finalized_chain<NullifierT>(
-    chain_nullifiers: &mut HashMap<NullifierT, SpendingTransactionId>,
+    chain_nullifiers: &mut imbl::HashMap<NullifierT, SpendingTransactionId>,
     shielded_data_nullifiers: impl IntoIterator<Item = NullifierT>,
 ) where
-    NullifierT: std::fmt::Debug + Eq + std::hash::Hash,
+    NullifierT: Copy + std::fmt::Debug + Eq + std::hash::Hash,
 {
     for nullifier in shielded_data_nullifiers.into_iter() {
         trace!(?nullifier, "removing nullifier");

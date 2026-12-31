@@ -1,0 +1,245 @@
+{
+  "handwritten": {
+    "RustInstance/FunsExternal.lean": "9aefe9cc0ee8c3ff2d85e834df6ed725ed8786a1fce96fa3af85d7d998e47744",
+    "RustInstance/TypesExternal.lean": "e20e9a678cb6a22a85c9bb372e996b1d37e3b4629fb89d11c9d1ebcbf0bba7a3"
+  },
+  "model": {
+    "RustInstance/Funs.lean": "88c8cef4ffb72f287ab938b8026c80aa65097012fadd29e16e7da056ac078bd8",
+    "RustInstance/Types.lean": "8d4e6cf48fbc7be307731f2f309a73226c0a5e78879efc49ff3a789e5cf34145"
+  },
+  "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
+  "projector_sha256": "4eacfbb72b7957c0849e08fac6b0c41a20d620981eb20b31ac0fd3300e76a8f7",
+  "scope": "Pinned v5 instance constructor with explicit imported methods",
+  "translation": {
+    "aeneas": [
+      "-backend",
+      "lean",
+      "-namespace",
+      "RustInstance",
+      "-loops-to-rec",
+      "-warnings-as-errors",
+      "-abort-on-error",
+      "-no-progress-bar",
+      "-split-files",
+      "-all-computable"
+    ],
+    "charon": [
+      "--sysroot",
+      "default",
+      "--preset=aeneas",
+      "--start-from",
+      "crate::v5",
+      "--opaque",
+      "crate::typed",
+      "--start-from",
+      "crate::statement",
+      "--start-from",
+      "crate::compact",
+      "--start-from",
+      "crate::words",
+      "--opaque",
+      "crate::statement::derive",
+      "--opaque",
+      "crate::v5::decode",
+      "--opaque",
+      "crate::v5::paths",
+      "--include",
+      "crate::v5::decode::Fields",
+      "--include",
+      "crate::v5::paths::Error",
+      "--include",
+      "crate::typed::Error",
+      "--include",
+      "crate::typed::Message"
+    ],
+    "inputs": {
+      "compact.rs": {
+        "full": "b968533a990283b489d20cfcbabe3298dc7e857d8c90214d7f9f4d07c5a810f4",
+        "path": "statement/src/compact.rs",
+        "projection": "7b1b519b1f502cba4dfad51a1371d9bd76507ea969c860b60aea37e9745795df",
+        "retained": [
+          [
+            10,
+            12
+          ],
+          [
+            65,
+            83
+          ]
+        ]
+      },
+      "lib.rs": {
+        "full": "f1a0d761c70b0ab3a5a77715db57c800583918414f8da905d836cd503b26dd20",
+        "path": "engine/src/flat/mod.rs",
+        "projection": "f4f6166d20e4ce467338af7084cf6b01689aeca4bbecc1cbc14876a07eb3b555",
+        "retained": [
+          [
+            33,
+            33
+          ],
+          [
+            71,
+            71
+          ],
+          [
+            76,
+            78
+          ],
+          [
+            90,
+            94
+          ]
+        ]
+      },
+      "statement.rs": {
+        "full": "1b0681b4418cb36f1290aa8e2a75c8abd934fb6f1341bbaa01bd44fd45cee4db",
+        "path": "statement/src/lib.rs",
+        "projection": "74160532b9af06262950fae1c31d6b614ac693209c93e83e2f92f27ecada5bc6",
+        "retained": [
+          [
+            9,
+            13
+          ],
+          [
+            16,
+            22
+          ],
+          [
+            25,
+            29
+          ],
+          [
+            32,
+            35
+          ],
+          [
+            100,
+            119
+          ],
+          [
+            124,
+            124
+          ],
+          [
+            126,
+            145
+          ]
+        ]
+      },
+      "v5.rs": {
+        "full": "60fd3b1352356ad2b169c293a70e5034db857353c2957426f041845ed65fe7bf",
+        "path": "engine/src/flat/v5.rs",
+        "projection": "d2ed14fd5f3a0576d8a3a04528b910a3a3793c2f6c691f22d88d026c9d35775c",
+        "retained": [
+          [
+            5,
+            5
+          ],
+          [
+            7,
+            7
+          ],
+          [
+            10,
+            11
+          ],
+          [
+            23,
+            23
+          ],
+          [
+            38,
+            55
+          ],
+          [
+            57,
+            83
+          ],
+          [
+            208,
+            210
+          ],
+          [
+            212,
+            213
+          ],
+          [
+            219,
+            225
+          ],
+          [
+            230,
+            230
+          ]
+        ]
+      },
+      "v5/binding.rs": {
+        "full": "0c2d94b2dc29c2eba57e9377cc70c80db2606f9b67ee5159a9fcc67cee0a94c3",
+        "path": "engine/src/flat/v5/binding.rs",
+        "projection": "3824706d7c67b7de4cea0cdac259e1189ad0298980c62120f0839d62bc385d83",
+        "retained": [
+          [
+            5,
+            5
+          ],
+          [
+            7,
+            8
+          ],
+          [
+            11,
+            12
+          ],
+          [
+            14,
+            14
+          ]
+        ]
+      },
+      "v5/decode.rs": {
+        "full": "95e8bbacf29908ee0cfd44a0eaf9ab3a1cd84236adcc81082dfbbfabc5d94862",
+        "path": "engine/src/flat/v5/decode.rs",
+        "projection": "95e8bbacf29908ee0cfd44a0eaf9ab3a1cd84236adcc81082dfbbfabc5d94862",
+        "retained": [
+          [
+            1,
+            81
+          ]
+        ]
+      },
+      "v5/paths.rs": {
+        "full": "ae1452bb2ebcf8989119cd5ab71d726ba94d6e78afcfde8e79f4790e215eaeda",
+        "path": "engine/src/flat/v5/paths.rs",
+        "projection": "ae1452bb2ebcf8989119cd5ab71d726ba94d6e78afcfde8e79f4790e215eaeda",
+        "retained": [
+          [
+            1,
+            235
+          ]
+        ]
+      }
+    },
+    "llbc": "c9c605fbd9304ee2cf75cbba061f2ca92eb7458ab3b1a448714bbb447c38f2be",
+    "raw": {
+      "Funs.lean": "36168f6545618ae2ffe44e5e2f8748a21634af7b18f3ffcf21b488d29ab987fb",
+      "FunsExternal_Template.lean": "c273358afd6baceeffd38d4bea24ac6cd815d352824a3d3edb4b796537b05bf0",
+      "Types.lean": "2219d63bc3c022636196671a4ac778c760778399707b217c9670311aa8430b3d",
+      "TypesExternal_Template.lean": "7798f521c961c4c48c89ec6d004e617d3ec20a73e56f606ce7df1a776276a39b"
+    },
+    "rust": [
+      "--crate-type",
+      "lib",
+      "--crate-name",
+      "rust_instance",
+      "--edition",
+      "2024",
+      "--target",
+      "x86_64-unknown-linux-gnu",
+      "-C",
+      "opt-level=3",
+      "-C",
+      "overflow-checks=yes",
+      "lib.rs"
+    ]
+  }
+}

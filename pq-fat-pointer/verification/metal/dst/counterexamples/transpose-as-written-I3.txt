@@ -1,0 +1,19 @@
+# metal-dst counterexample: replay with `dst --replay FILE`
+path=transpose
+host=as-written
+steps=64
+invariant=I3
+choices=0,0,0,0,0,0,1
+# alloc witness stack at 0x20000
+# register witness stack
+# alloc codeword at 0x30000
+# register codeword
+# alloc transpose params at 0x40000
+# commit 0: ntt_transpose (will fail)
+# command 0 fails
+# VIOLATION I3: the encode consumes codeword[0], output of a failed command
+# release codeword
+# free codeword
+# release witness stack
+# free witness stack
+# outcome reported to the caller: Gpu

@@ -4,7 +4,10 @@
 //! application's configuration file and/or command-line options
 //! for specifying it.
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 use zebra_rpc::config::mining::{default_miner_address, MinerAddressType};
@@ -13,12 +16,8 @@ use crate::components::With;
 
 /// Namespace shared by the chain cache and the default durable seed location.
 // A build uses the same chain name for both locations.
-// pub(crate) const CHAIN_DIRECTORY: &str = "crosslink_nightly_20261102"; // @Nightly
-pub(crate) const CHAIN_DIRECTORY: &str = "crosslink_featurenet_20261001"; // @Featurenet
-
-/// An earlier name of this chain's cache, which `migrate-seed` renames to `CHAIN_DIRECTORY`.
-// pub(crate) const OLD_CHAIN_DIRECTORY: Option<&str> = None; // @Nightly
-pub(crate) const OLD_CHAIN_DIRECTORY: Option<&str> = Some("crosslink_featurenet_20260929_staking3d"); // @Featurenet
+pub(crate) const CHAIN_DIRECTORY: &str = "crosslink_nightly_20270103"; // @Nightly
+// pub(crate) const CHAIN_DIRECTORY: &str = "crosslink_featurenet_20261001"; // @Featurenet
 
 /// Centralized, case-insensitive suffix-based deny-list to ban setting config fields with
 /// environment variables if those config field names end with any of these suffixes.
@@ -40,6 +39,45 @@ fn is_sensitive_leaf_key(leaf_key: &str) -> bool {
     DENY_CONFIG_KEY_SUFFIX_LIST
         .iter()
         .any(|deny_suffix| key.ends_with(deny_suffix))
+}
+
+/// Removes a Testnet and its parameters from the config if their magic is one that Crosslink's own
+/// networks have had, and returns the names of the removed keys.
+///
+/// Such a table is an old release's copy of the network then built in. A node that kept it would
+/// have rules of its own, or refuse a key that has since been deleted. A custom network has a magic
+/// of its own, and Regtest has none in its config, so both keep their parameters.
+fn ignore_old_network_table(raw_config: &mut config::Config) -> Option<String> {
+    use config::ValueKind;
+
+    let ValueKind::Table(root) = &mut raw_config.cache.kind else {
+        return None;
+    };
+    let ValueKind::Table(network) = &mut root.get_mut("network")?.kind else {
+        return None;
+    };
+    // `zebrad generate` writes the parameters in place of the network's name.
+    let (table_key, table_name) = match &network.get("network")?.kind {
+        ValueKind::String(name) if name == "Testnet" => {
+            ("testnet_parameters", "network.network, network.testnet_parameters")
+        }
+        ValueKind::Table(_) => ("network", "network.network"),
+        _ => return None,
+    };
+    let ValueKind::Table(parameters) = &network.get(table_key)?.kind else {
+        return None;
+    };
+    let magic: Vec<u8> = parameters.get("network_magic")?.clone().try_deserialize().ok()?;
+    if !matches!(magic[..], [b'C', b'N', b'i', _] | [b'C', b'l', b'T', _]) {
+        return None;
+    }
+
+    let mut names: Vec<&str> = parameters.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    let keys = format!("{table_name} ({})", names.join(", "));
+    network.remove("network");
+    network.remove("testnet_parameters");
+    Some(keys)
 }
 
 /// Configuration for `zebrad`.
@@ -113,6 +151,13 @@ pub struct ZebradConfig {
     /// Off unless `multiplier` is 2 or more. Every node on the network must
     /// carry identical settings; see [`zebra_debug_time`].
     pub debug_time_dilation: zebra_debug_time::Config,
+}
+
+/// The state cache directory a node runs with, given the `state.cache_dir` it is configured
+/// with: this build's chain directory inside it. Loading a config applies it once, so a test
+/// that builds a config in memory and hands it to a node reads that node's state through this.
+pub fn chain_cache_dir(configured: &Path) -> PathBuf {
+    configured.join(CHAIN_DIRECTORY)
 }
 
 impl ZebradConfig {
@@ -199,11 +244,24 @@ impl ZebradConfig {
             config::Environment::default()
                 .separator("__")
                 .try_parsing(true)
+                // Only this key is split at commas.
+                .list_separator(",")
+                .with_list_parse_key("mempool.reject_shielded_pools")
                 .source(Some(filtered_env)),
         );
 
         // Build the configuration
-        let raw_config = builder.build()?;
+        let mut raw_config = builder.build()?;
+        let ignored_network_keys = ignore_old_network_table(&mut raw_config);
+        if raw_config.get_string("network.network").is_ok_and(|network| network == "Testnet")
+            && raw_config.get::<config::Value>("network.testnet_parameters").is_err()
+        {
+            return Err(config::ConfigError::Message(format!(
+                "the line `network = \"Testnet\"` in `[network]`, or the environment variable \
+                 {env_prefix}_NETWORK__NETWORK, selects the public Zcash testnet, which is not a Crosslink \
+                 network. Delete it, and this program runs the network it was built for, {CHAIN_DIRECTORY}"
+            )));
+        }
 
         // Deserialize into our struct, which will use defaults for any missing fields
         let mut config: Self = raw_config.clone().try_deserialize()?;
@@ -213,12 +271,19 @@ impl ZebradConfig {
         {
             let defaults = Self::crosslink_default();
 
-            match raw_config.get("network.network") {
-                Err(config::ConfigError::NotFound(_)) |
-                    Ok("Testnet") =>
-                    config.network.network = defaults.network.network,
-
-                _ => {}
+            if let Err(config::ConfigError::NotFound(_)) = raw_config.get::<config::Value>("network.network") {
+                config.network.network = defaults.network.network;
+            }
+            if let Some(keys) = ignored_network_keys {
+                let _ = zebra_logging::write_diagnostic(
+                    std::io::stderr(),
+                    tracing::Level::WARN,
+                    "config.old_network_ignored",
+                    &format!(
+                        "ignored these config keys and used the network this program was built for: {keys}. \
+                         Delete them from the config file or the environment"
+                    ),
+                );
             }
 
             if let Err(config::ConfigError::NotFound(_)) = raw_config.get_array("network.initial_testnet_peers") {
@@ -249,9 +314,7 @@ impl ZebradConfig {
         // to running with no config file.
         // Nightly builds keep their chain apart from the featurenet's: a build uses either every
         // @Nightly line or every @Featurenet line.
-        config.state
-            .cache_dir
-            .push(CHAIN_DIRECTORY);
+        config.state.cache_dir = chain_cache_dir(&config.state.cache_dir);
 
         config.resolve_slashforks();
 
@@ -280,21 +343,15 @@ impl ZebradConfig {
     /// Merges the configured slashforks with the ones shipped in the executable, validates
     /// them, and stores the canonical (sorted, deduplicated) list back, as well as the
     /// schedule in `state`, which every command that opens the state or runs BFT reads.
-    /// This is the one place the schedule is built, so the state service, BFT, `export-chain`
-    /// and `fixup-db-stake` cannot apply different rules.
+    /// This is the one place the schedule is built, so the state service, BFT and
+    /// `export-chain` cannot apply different rules.
     ///
     /// Building the schedule panics on conflicting/interleaving rules, so a bad config is
-    /// rejected at load time. `disable_shipped_slashforks` skips the built-in rules so a
-    /// testnet operator can specify the whole schedule manually.
+    /// rejected at load time.
     pub fn resolve_slashforks(&mut self) {
         use zebra_chain::parameters::SlashForkSchedule;
 
-        let user_slashforks = self.state.slashforks.clone();
-        let schedule = if self.state.disable_shipped_slashforks {
-            SlashForkSchedule::new_without_shipped(user_slashforks)
-        } else {
-            SlashForkSchedule::new(user_slashforks)
-        };
+        let schedule = SlashForkSchedule::new(self.state.slashforks.clone());
         self.state.slashforks = schedule.rules().to_vec();
         self.state.slashfork_schedule = std::sync::Arc::new(schedule);
     }
@@ -308,49 +365,52 @@ impl ZebradConfig {
 
         Self {
             state: zebra_state::config::Config {
-                // Nightly builds reach the nightly nodes and use the nightly network magic below: a
-                // build uses either every @Nightly line or every @Featurenet line.
-                network_initial_peers: vec![
-                    // "[::ffff:45.32.186.234]:12001:-fCmrBqp:dUhGUdCw0vhbhDOKINxDDkk93RHBRRuJuW2EY0zJHyU".to_owned(), // @Nightly
-                    // "[::ffff:64.177.122.73]:12001:-fCmrBqp:_DrOHtqUAEtbYadBv2Dt5OzNqbtT07tDZ9iyddSqFgw".to_owned(), // @Nightly
-                    "[::ffff:45.63.75.9]:12001:-fCmrBqp:-w4ArAa4esTUBjgig6xIQJ4N8DlwL5aufGMcDPGzPE4".to_owned(), // @Featurenet
-                    "[::ffff:70.34.220.94]:12001:-fCmrBqp:CgjQzIjxFknQOJfxKP4H5adl3uzGfAN1D0219Q3JSyw".to_owned(), // @Featurenet
-                    "[::ffff:64.177.44.176]:12001:-fCmrBqp:jY7963HX-GzMkOhi1c7kxmeKXC4juGhwY2l4NlQheBs".to_owned(), // @Featurenet
-                ],
+                // Configure pqIK3 bootstrap addresses after the seed nodes publish
+                // their new identities. Legacy Noise keys cannot be reused.
+                network_initial_peers: vec![],
                 ..Default::default()
             },
 
             network: zebra_network::config::Config {
                 initial_testnet_peers: {
                     let mut peers = indexmap::IndexSet::new();
-                    // peers.insert("45.32.186.234:8233".to_owned()); // @Nightly
-                    // peers.insert("64.177.122.73:8233".to_owned()); // @Nightly
-                    peers.insert("45.63.75.9:8233".to_owned()); // @Featurenet
-                    peers.insert("70.34.220.94:8233".to_owned()); // @Featurenet
-                    peers.insert("64.177.44.176:8233".to_owned()); // @Featurenet
+                    peers.insert("95.179.185.109:8233".to_owned()); // @Nightly
+                    peers.insert("45.76.22.55:8233".to_owned()); // @Nightly
+                    peers.insert("167.179.76.133:8233".to_owned()); // @Nightly
+                    // peers.insert("45.63.75.9:8233".to_owned()); // @Featurenet
+                    // peers.insert("70.34.220.94:8233".to_owned()); // @Featurenet
+                    // peers.insert("64.177.44.176:8233".to_owned()); // @Featurenet
                     peers
                 },
 
                 network: testnet::Parameters::build()
                     // .with_network_name("Crosslink_Nightly_0")
-                    // .with_network_magic(magics::CROSSLINK_NIGHTLYNET) // @Nightly
-                    .with_network_magic(magics::CROSSLINK_FEATURENET) // @Featurenet
+                    .with_network_magic(magics::CROSSLINK_NIGHTLYNET) // @Nightly
+                    // .with_network_magic(magics::CROSSLINK_FEATURENET) // @Featurenet
                     .expect("Crosslink testnet magic is not a reserved value")
                     .with_slow_start_interval(Height(0))
-                    // Tail Confirmation checks carried headers against ThresholdBits, which a
-                    // minimum-difficulty exemption would let a proposer meet at PoWLimit.
-                    .with_minimum_difficulty_start_height(None)
                     .with_genesis_hash("05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38")
                     .expect("Crosslink testnet genesis hash is well-formed")
                     .clear_checkpoints()
                     .expect("Crosslink genesis-only checkpoint list is valid")
                     .with_funding_streams(vec![testnet::ConfiguredFundingStreams {
                         height_range: Some(Height(1)..Height(99_999_999)),
-                        recipients: Some(vec![testnet::ConfiguredFundingStreamRecipient {
-                            receiver: FundingStreamReceiver::MajorGrants,
-                            numerator: 20,
-                            addresses: Some(vec!["t27tjLaUJZ53JKqWPkgd1XCTNWF636eLQRg".to_string()]),
-                        }]),
+                        recipients: Some(vec![
+                            // The shares are those of Mainnet's two lockboxes. Here each goes to a
+                            // Shielded Labs test address, so that developers can spend it. The
+                            // receiver only selects a stream that pays an address: the
+                            // organisation it names has no part in this network.
+                            testnet::ConfiguredFundingStreamRecipient {
+                                receiver: FundingStreamReceiver::Ecc,
+                                numerator: 12,
+                                addresses: Some(vec!["tmNGjc7LeMadZawmuUJhCPfWb3k19EvpMBy".to_string()]),
+                            },
+                            testnet::ConfiguredFundingStreamRecipient {
+                                receiver: FundingStreamReceiver::MajorGrants,
+                                numerator: 8,
+                                addresses: Some(vec!["tmB55gaBchs8a1EgEz65Gw333KLp9reCDCq".to_string()]),
+                            },
+                        ]),
                     }])
                 .to_network()
                 .expect("Crosslink testnet parameters are valid"),
@@ -388,5 +448,44 @@ impl With<MinerAddressType> for ZebradConfig {
         );
 
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::{chain_cache_dir, CHAIN_DIRECTORY};
+
+    fn pushed(configured: &Path) -> PathBuf {
+        let mut dir = configured.to_path_buf();
+        dir.push(CHAIN_DIRECTORY);
+        dir
+    }
+
+    /// The directory a node runs with is the configured one with the chain directory pushed on,
+    /// byte for byte, for the default cache directory and for one a user gives.
+    #[test]
+    fn chain_cache_dir_is_the_configured_dir_with_the_chain_directory() {
+        for configured in [
+            zebra_chain::common::default_cache_dir(),
+            PathBuf::from("/srv/zebra cache"),
+            PathBuf::from("relative/cache"),
+        ] {
+            let resolved = chain_cache_dir(&configured);
+            assert_eq!(resolved.as_os_str(), pushed(&configured).as_os_str());
+            assert_eq!(resolved.parent(), Some(configured.as_path()));
+        }
+    }
+
+    /// As `chain_cache_dir_is_the_configured_dir_with_the_chain_directory`, for a directory that
+    /// already ends in the chain directory: it is pushed on again, so a config is resolved once,
+    /// when it is loaded, and never twice.
+    #[test]
+    fn chain_cache_dir_is_the_configured_dir_with_the_chain_directory_control() {
+        let configured = chain_cache_dir(Path::new("/srv/zebra"));
+        let twice = chain_cache_dir(&configured);
+        assert_eq!(twice.as_os_str(), pushed(&configured).as_os_str());
+        assert_ne!(twice, configured);
     }
 }

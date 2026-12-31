@@ -1,0 +1,3 @@
+[toolchain]
+# 1.94.0, as zebra-crosslink: zcash_primitives depends on blake3-servil-core, which does not build on 1.90.
+channel = "1.94.0"

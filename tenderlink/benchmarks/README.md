@@ -1,6 +1,6 @@
-# D28 mock-chain performance runner
+# Tenderlink mock-chain performance runner
 
-`d28_perf.py` runs the Tenderlink-only Rust mock BFT chain sequentially in fresh
+`perf.py` runs the Tenderlink-only Rust mock BFT chain sequentially in fresh
 Linux rootless network namespaces. It uses Python's standard library and existing
 `unshare`, `ip`, and `tc`; it never installs tools, uses sudo, changes host network
 settings, or falls back to an unisolated run. This is a shared-host kernel-netem
@@ -9,21 +9,21 @@ loopback experiment, **not a WAN prediction** or a dedicated-machine benchmark.
 From the repository root:
 
 ```sh
-cargo build --manifest-path tenderlink/Cargo.toml --release --features bench --bin d28_bench
-python3 tenderlink/benchmarks/d28_perf.py selftest
+cargo build --manifest-path tenderlink/Cargo.toml --release --features bench --bin tenderlink_bench
+python3 tenderlink/benchmarks/perf.py selftest
 # Optional real netns checks using synthetic IPv6 UDP, not the Rust benchmark:
-python3 tenderlink/benchmarks/d28_perf.py selftest --netns
+python3 tenderlink/benchmarks/perf.py selftest --netns
 
 # Small smoke run; every --out must name a NEW directory.
-python3 tenderlink/benchmarks/d28_perf.py run --out tenderlink/benchmarks/smoke-001 \
+python3 tenderlink/benchmarks/perf.py run --out tenderlink/benchmarks/smoke-001 \
   --case clean --nodes 4 --heights 10 --warmup 2 --headers 32 --seed 100
 
 # Five cases, sequential, each repeated three times; no automatic N/body sweep.
-python3 tenderlink/benchmarks/d28_perf.py matrix --out tenderlink/benchmarks/matrix-001 \
+python3 tenderlink/benchmarks/perf.py matrix --out tenderlink/benchmarks/matrix-001 \
   --nodes 4 --heights 12 --warmup 2 --headers 512 --repetitions 3 --seed 100 \
   --chatter-secs 1 --host-note 'Shared host; unrelated work was not excluded.'
 
-python3 tenderlink/benchmarks/d28_perf.py summary tenderlink/benchmarks/matrix-001
+python3 tenderlink/benchmarks/perf.py summary tenderlink/benchmarks/matrix-001
 ```
 
 `run` accepts `--delay-ms`, `--jitter-ms`, `--loss-pct`, and **`--rate-mbit`**
@@ -168,13 +168,13 @@ Raw local evidence (each includes manifests, original reports and counters):
 - `/var/tmp/d28-component-allloss-20261126-1546`
 
 The corresponding code passed 275 release tests (five existing ignored tests;
-unbounded legacy `single_rt` excluded), 14 runner selftests including real netns
+unbounded `single_rt` excluded), 14 runner selftests including real netns
 checks, and the optimized CLI build. No PoW/ledger formats or rules were changed.
 
 ## Distributed component runner on Fly
 
-`d28_bench --distributed CONFIG.json --json REPORT.json` runs **one actual D28
-validator per process**. `d28_fly.py` coordinates separate machines through a
+`tenderlink_bench --distributed CONFIG.json --json REPORT.json` runs **one actual tenderlink
+validator per process**. `fly.py` coordinates separate machines through a
 private IPv6 network. It never provisions machines or changes host networking.
 Use temporary machines, test identities only, no public service/IP, and collect
 artifacts before deleting the temporary app. All output directories must be new.
@@ -183,19 +183,19 @@ Build and test from the repository root:
 
 ```sh
 cargo build --locked --release --features bench \
-  --manifest-path tenderlink/Cargo.toml --bin d28_bench
-python3 tenderlink/benchmarks/d28_fly.py selftest \
-  --binary tenderlink/target/release/d28_bench
+  --manifest-path tenderlink/Cargo.toml --bin tenderlink_bench
+python3 tenderlink/benchmarks/fly.py selftest \
+  --binary tenderlink/target/release/tenderlink_bench
 ```
 
-Install the same binary and `d28_fly.py` at `/app/` on every machine, plus Python
-3. Generate one private token with `d28_fly.py token --out TOKEN` and install it
-as `/run/d28-token` with mode 0600 on each machine. No production keys are used.
+Install the same binary and `fly.py` at `/app/` on every machine, plus Python
+3. Generate one private token with `fly.py token --out TOKEN` and install it
+as `/run/tenderlink-token` with mode 0600 on each machine. No production keys are used.
 Start a worker on each machine except node 0:
 
 ```sh
-python3 /app/d28_fly.py worker --bind "[$PRIVATE_IPV6]:9200" \
-  --binary /app/d28_bench --token-file /run/d28-token \
+python3 /app/fly.py worker --bind "[$PRIVATE_IPV6]:9200" \
+  --binary /app/tenderlink_bench --token-file /run/tenderlink-token \
   --root /data/worker-001 --lifetime-secs 7200
 ```
 
@@ -206,8 +206,8 @@ ULA IPv6 or loopback addresses are accepted. Run the campaign **on node 0**, not
 on the laptop, to avoid putting the laptop's network hop in the ACK barrier:
 
 ```sh
-python3 /app/d28_fly.py campaign --roster /data/roster.json \
-  --binary /app/d28_bench --token-file /run/d28-token --out /data/sweep-001 \
+python3 /app/fly.py campaign --roster /data/roster.json \
+  --binary /app/tenderlink_bench --token-file /run/tenderlink-token --out /data/sweep-001 \
   --headers 32,128,512,2048 --profiles baseline,fast \
   --repetitions 3 --heights 20 --warmup 3 --seed 428 --chatter-secs 1
 ```
@@ -227,7 +227,7 @@ Sizes and paired profiles are randomized within each repetition.
 Reprocess a downloaded campaign without changing its original `summary.json`:
 
 ```sh
-python3 tenderlink/benchmarks/d28_fly.py summary /path/to/campaign
+python3 tenderlink/benchmarks/fly.py summary /path/to/campaign
 ```
 
 The Python `summarize(path, quiet=True)` API returns a JSON-ready analysis with
@@ -244,7 +244,7 @@ headers do not represent valid PoW work. Reports record actual serialized sizes,
 including the previous certificate; the full-roster parent must fit the cap.
 
 The controller carries **only readiness, decision metadata and ACKs**. Every node
-obtains and validates its own block and certificate through D28/STP. Both trusted
+obtains and validates its own block and certificate through tenderlink/STP. Both trusted
 tip publication and callback completion wait for matching local decisions from
 all online validators, preserving old-height evidence. This remains an explicit
 all-online-barrier component model, not an independently advancing full ledger.
@@ -300,8 +300,8 @@ Partial trials need not cover all seven, and fallback rounds can use other
 proposers. For example:
 
 ```sh
-python3 /app/d28_fly.py campaign --roster /data/roster.json \
-  --binary /app/d28_bench --token-file /run/d28-token --out /data/global-grid-001 \
+python3 /app/fly.py campaign --roster /data/roster.json \
+  --binary /app/tenderlink_bench --token-file /run/tenderlink-token --out /data/global-grid-001 \
   --body-bytes 131072,524288,1048576,2097152,4194304,8388608,10485760 \
   --max-body 10485760 --timing-profile wan --profiles economy \
   --repetitions 3 --heights 7 --warmup 1 --seed 432 \
@@ -461,7 +461,7 @@ There are 17 readable partial node reports, four truncated reports and 15 missin
 reports; **no trial has all four usable counter windows**. Therefore no matched
 network/evidence/CPU ratio is reported for these arms. The controller records
 remain usable for the table. Sixteen readable reports explicitly identify the
-whole-process deadline. One reports `D28: Storage` at 90.008 s: the in-memory
+whole-process deadline. One reports `tenderlink: Storage` at 90.008 s: the in-memory
 `MemoryBackend::replace` deliberately returns that error when its deadline expires
 (`bench.rs:483–495`), strongly supporting a deadline race rather than demonstrated
 image corruption. The exact failing mutation was not logged. All campaign-owned
@@ -504,7 +504,7 @@ The temporary Fly app `d28-perf-20261126-1600` and its six machines were destroy
 its absence from the live app list was verified. No public service or production
 identity was used. No remotely deployed testnet, disk-backed performance or
 transaction/TPS claim is implied. The final code passed **282 Rust release tests**
-(five existing ignored; unbounded legacy `single_rt` excluded) and **20 Python
+(five existing ignored; unbounded `single_rt` excluded) and **20 Python
 runner checks**, including real four-process baseline/K1/economy campaigns.
 
 ### Seven-region, 10-MiB sweep — 2026-11-26
@@ -690,7 +690,7 @@ The 31,465,268-byte atomic state image also remains unchanged in every arm.
 
 ### Accounting and reproduction
 
-`d28_fly.py local` retains the same distributed controller/worker reports while
+`fly.py local` retains the same distributed controller/worker reports while
 running every validator as its own local process. It checks child ownership and
 cleanup, removes only its own token, and suppresses invalid independent-VM
 aggregation of shared-host interface, guest-CPU and cgroup counters. No Fly
@@ -698,10 +698,10 @@ resources were provisioned for this experiment.
 
 ```sh
 cargo build --offline --locked --release --features bench \
-  --manifest-path tenderlink/Cargo.toml --bin d28_bench
-python3 -B tenderlink/benchmarks/d28_fly.py local \
-  --binary "$PWD/tenderlink/target/release/d28_bench" \
-  --out /var/tmp/d28-outline-new --nodes 7 \
+  --manifest-path tenderlink/Cargo.toml --bin tenderlink_bench
+python3 -B tenderlink/benchmarks/fly.py local \
+  --binary "$PWD/tenderlink/target/release/tenderlink_bench" \
+  --out /var/tmp/outline-new --nodes 7 \
   --body-bytes 131072,1048576,10485760 --max-body 10485760 \
   --payload-modes inline,outlined --profiles economy --timing-profile wan \
   --repetitions 1 --heights 7 --warmup 1 --timeout-secs 600 \
@@ -730,7 +730,7 @@ Root: `/var/tmp/d28-payload-20261127/`.
 - Frozen plan/preflight: `outline-primary-plan.json`, `outline-preflight.json`.
 - Audited result: `outline-primary-independent-audit.json`, SHA-256
   `ae6dc89d402facee47a987394bbadeb005365cc50445f03aab6190715b116bca`.
-- Pinned executable: `d28_bench-outlined-2a01a05e`, built from integrated source
+- Pinned executable: `tenderlink_bench-outlined-2a01a05e`, built from integrated source
   `35b5d2bc6623c77bda6baf469766e7067adbffe0`, SHA-256
   `2e9d5239c823b09f38809f8f1f1408618fe463e781ce30a4f4d529101f28f74c`.
 - Historical runner SHA-256:
@@ -773,7 +773,7 @@ lease-expiry events.
 
 All original failures are retained under
 `/var/tmp/d28-payload-20261127/merkle-seven-node-gate/`. The pinned executable is
-`d28_bench-merkle-e365a1a0`, SHA-256
+`tenderlink_bench-merkle-e365a1a0`, SHA-256
 `fafef8158e088f201a9d9661893d43cd70acd05a4f397d8ffabf34cc5b793c30`.
 An independent summary failure on null counter windows was repaired in
 `eb33e41d3`; the repaired summarizer reconstructs five cases, two complete and
@@ -907,11 +907,11 @@ is made. The original failed gate and diagnostic are retained separately.
 
 ```sh
 cargo build --offline --locked --release --features bench \
-  --manifest-path tenderlink/Cargo.toml --bin d28_bench
-unset D28_LEAF_TRACE
-python3 -B tenderlink/benchmarks/d28_fly.py local \
-  --binary "$PWD/tenderlink/target/release/d28_bench" \
-  --out /var/tmp/d28-merkle-new --nodes 7 \
+  --manifest-path tenderlink/Cargo.toml --bin tenderlink_bench
+unset TENDERLINK_LEAF_TRACE
+python3 -B tenderlink/benchmarks/fly.py local \
+  --binary "$PWD/tenderlink/target/release/tenderlink_bench" \
+  --out /var/tmp/merkle-new --nodes 7 \
   --body-bytes 10485760 --max-body 10485760 \
   --payload-modes outlined,merkle \
   --payload-leaf-bytes 32768,102400,262144,1048576 \
@@ -932,7 +932,7 @@ Root: `/var/tmp/d28-payload-20261127/`.
 - Primary originals and derived summary: `merkle-primary/campaign/`.
 - Frozen plan and preflight: `merkle-primary-plan.json`,
   `merkle-primary-preflight.json`.
-- Pinned executable: `d28_bench-merkle-f850f396`, SHA-256
+- Pinned executable: `tenderlink_bench-merkle-f850f396`, SHA-256
   `6bdfdf6abf5512f79f5eee41f0535d4f3c44376a8de40c78b75ea501afb3cf46`.
 - Runner SHA-256:
   `5e2c8a24a28d64c5fcf66ec2dcd4179160c816ff037f540b3c172fd3f7ea6bda`.
@@ -1042,11 +1042,11 @@ again. Local shared-loopback counters cannot be attributed to separate machines:
 
 ```sh
 cargo build --offline --locked --release --features bench \
-  --manifest-path tenderlink/Cargo.toml --bin d28_bench
-unset D28_LEAF_TRACE
-python3 -B tenderlink/benchmarks/d28_fly.py local \
-  --binary "$PWD/tenderlink/target/release/d28_bench" \
-  --out /var/tmp/d28-unordered-new --nodes 7 \
+  --manifest-path tenderlink/Cargo.toml --bin tenderlink_bench
+unset TENDERLINK_LEAF_TRACE
+python3 -B tenderlink/benchmarks/fly.py local \
+  --binary "$PWD/tenderlink/target/release/tenderlink_bench" \
+  --out /var/tmp/unordered-new --nodes 7 \
   --body-bytes 10485760 --max-body 10485760 \
   --payload-modes outlined,merkle \
   --payload-leaf-bytes 32768,102400,262144,1048576 \
@@ -1057,7 +1057,7 @@ python3 -B tenderlink/benchmarks/d28_fly.py local \
 
 The selected code is `a0351df70f6e7ccba610e05526cd0cff4bc79c79`. Before measurement,
 **359 optimized Rust tests** passed with seed 428 (five existing ignored tests,
-unbounded legacy `single_rt` excluded), plus the non-benchmark release library
+unbounded `single_rt` excluded), plus the non-benchmark release library
 check, optimized benchmark build, and **46 Python checks including real-process
 integration tests**. Production defaults still use inline transfer; PoW/ledger
 formats and chain-facing signatures are unchanged.
@@ -1069,7 +1069,7 @@ Artifacts are under `/var/tmp/d28-shards-20261127/`:
 - Optimization: `100k-gate-001/`, `100k-host-profiles/`, `100k-perf-001/`,
   `100k-balanced/`, `100k-encoder-{original-a1,tail-zero-b1,tail-zero-b2,original-a2}/`.
 - Primary: `frozen-primary/campaign/`; separate availability gate: `100k-offline/`.
-- Exact executable: `d28_bench-a0351df70`, SHA-256
+- Exact executable: `tenderlink_bench-a0351df70`, SHA-256
   `921a5068a2013c711eaa8f5ca84ad4bf627b6ea4d4fb1461eebe3e13461032b0`.
 - Runner SHA-256:
   `e7ca55ab9b99a97200b7a28d49f800a1c8723de6ee3047d52bb4ae6305593305`.
@@ -1154,7 +1154,7 @@ dropped/reordered/duplicate leaves, nonresponsive advertisers, partial relaying,
 independent retries, authenticated indices and bounded ownership.
 
 All primary and offline-gate local cleanup receipts confirm owned child and
-worker-thread termination and temporary-token removal. No `d28_bench` processes
+worker-thread termination and temporary-token removal. No `tenderlink_bench` processes
 remained after the sweep. No Fly resources were created. Exact originals and
 partial trials are retained, with the concise derived table in
 `primary-analysis.json`; no benchmark inputs were replaced by summaries.
@@ -1274,7 +1274,7 @@ and total application offers 4.073×, against the four-copy online minimum.
 
 Candidate source is `b1792811cc7bce9340e43e2459ab7f392b22e30b`. The integrated
 optimized suite passes **390 Tenderlink Rust tests**, with five existing ignored
-tests and unbounded legacy `single_rt` excluded. The non-benchmark release library
+tests and unbounded `single_rt` excluded. The non-benchmark release library
 check, benchmark build, **46 Python checks** including real subprocess integration,
 and **four Zebra adapter tests** pass. New crash tests cover required output/signing
 barriers, complete-body retention, recovered locks, discarded staged rows, progress
@@ -1290,16 +1290,16 @@ Artifacts are under `/var/tmp/d28-sparse-20261127/`:
 - Measurements: `baseline-before/`, `candidate-balanced/`, `baseline-after/`,
   `candidate-fast/`, `candidate-offline/`; each retains raw reports and cleanup.
 - Derived comparison with input hashes: `performance-analysis.json`.
-- Candidate executable: `d28_bench-b1792811c`, SHA-256
+- Candidate executable: `tenderlink_bench-b1792811c`, SHA-256
   `62f766c07683bc1587873835577cf825cac25208762e7349c35fec85e82147a3`.
 - Old executable and unchanged runner hashes are the same as the unordered-shard
   experiment above; the old `b8718d92a` result commit adds documentation beyond
   executable source `a0351df70`, not a different runtime implementation.
 
 ```sh
-python3 -B tenderlink/benchmarks/d28_fly.py local \
-  --binary /var/tmp/d28-sparse-20261127/d28_bench-b1792811c \
-  --out /var/tmp/d28-sparse-new --nodes 7 \
+python3 -B tenderlink/benchmarks/fly.py local \
+  --binary /var/tmp/d28-sparse-20261127/tenderlink_bench-b1792811c \
+  --out /var/tmp/sparse-new --nodes 7 \
   --body-bytes 10485760 --max-body 10485760 \
   --payload-modes merkle --payload-leaf-bytes 102400 \
   --profiles balanced --timing-profile wan --repetitions 2 \
@@ -1333,11 +1333,11 @@ RAM stayed at **8192 MiB per machine** while dedicated performance CPUs changed
 from one to two to four. Every reported trial used **one Tokio executor thread
 per validator**, with STP's separate native threads; a two-executor-thread arm was
 planned but **not run**. Shards stayed at **100 KiB** throughout. These are real
-D28/signature/Merkle/STP executions with mock bodies and memory-backed atomic
+tenderlink/signature/Merkle/STP executions with mock bodies and memory-backed atomic
 images, not Zcash transaction validation or physical disk/fsync benchmarks.
 PoW/ledger formats and consensus rules were not changed by these experiments.
 
-All D28 chain-throughput rates below count unique serialized body bytes **once
+All tenderlink chain-throughput rates below count unique serialized body bytes **once
 per chain**, divided by controller measured-start through final ACK. The benchmark
 still waits for **all online validators** before advancing. First/quorum/all latency means the first,
 fifth and seventh controller decision receipts, not exact certificate formation
@@ -1396,7 +1396,7 @@ Larger blocks increased throughput and latency together. These short, warming
 runs are not evidence of unlimited scaling or stable tail latency. Raw payload
 offers are already included in application offers; VM `eth0` TX includes control
 and management traffic and is summed once, **never TX+RX**. None of these ratios
-is an isolated D28 UDP/IP-wire amplification measurement.
+is an isolated tenderlink UDP/IP-wire amplification measurement.
 
 ### Polling and bounded receive retention: retained negative results
 
@@ -1469,13 +1469,13 @@ backoff, the sender had sixteen continuously fed seconds at the configured
 **32,000-pps cap**, averaging 39.9485 MiB/s of attempted UDP payload. That is
 neither delivered throughput nor NIC saturation. Terminal depletion followed.
 
-D28 uses native queue bounds of 512 KiB–8 MiB and no explicit packet-rate cap;
+Tenderlink uses native queue bounds of 512 KiB–8 MiB and no explicit packet-rate cap;
 the diagnostic uses 4–64 MiB and 32,000 pps, one association and no consensus.
-D28 also distributes each body to six remote validators. Therefore the ratio of
+Tenderlink also distributes each body to six remote validators. Therefore the ratio of
 single-path goodput to chain throughput is **not a same-factor headroom claim**.
 The diagnostic's combined endpoint interface TX was 1,034,802,368 bytes. Both
 endpoints had zero UDP6 send/receive-buffer error deltas during this diagnostic;
-that does not erase send errors observed in the separate D28 trials.
+that does not erase send errors observed in the separate tenderlink trials.
 
 Artifacts for this entire worldwide campaign are under
 `/var/tmp/d28-wan-speed-20261127-2256/`. Earlier-stage results above have independent
@@ -1550,21 +1550,21 @@ The final executable SHA-256 is
 runner SHA-256 is
 `4c55a0d177fcc78e75f847dde71579c18d0e039452155ddf9bd05d218f7232f0`.
 The integrated release suite passes **414 Rust tests**, with five existing ignored
-tests and unbounded legacy `single_rt` excluded. The non-benchmark library check,
+tests and unbounded `single_rt` excluded. The non-benchmark library check,
 release benchmark build, **50 Python checks** including real-process tests, and
 seven-process 40-MiB `wan_bulk` gate pass. The first full-suite attempt hit an
 existing localhost-port reservation/wildcard-bind collision; its log is retained.
 The focused unchanged test and entire unchanged suite then passed. This is not a
-hidden D28 trial failure (`phase4-initial-suite-failure.json`). No physical fsync
+hidden tenderlink trial failure (`phase4-initial-suite-failure.json`). No physical fsync
 or new full-Zebra integration certification is implied.
 
 The final on-node0 invocation, after preparing matching private workers with the
 same executable and 4-GiB per-node guard, was:
 
 ```sh
-python3 -B /app/d28_fly-phase4.py campaign \
-  --roster /data/roster-phase4.json --token-file /run/d28-token \
-  --binary /app/d28_bench-phase4 --out /data/cpu4-warmed-bulk \
+python3 -B /app/fly-phase4.py campaign \
+  --roster /data/roster-phase4.json --token-file /run/tenderlink-token \
+  --binary /app/tenderlink_bench-phase4 --out /data/cpu4-warmed-bulk \
   --body-bytes 41943040 --max-body 41943040 \
   --payload-modes merkle --payload-leaf-bytes 102400 \
   --profiles balanced --timing-profile wan_bulk --workers 1 \
@@ -1580,7 +1580,7 @@ source/binary pins and inventories remain in `bulk-timeout-design.json` and
 originals are in `final-{sjc,gru,fra,jnb,sin,syd}/phase4-worker/`. Complete final VM
 artifact archives are `final-*.tar.gz`, pinned by `final-archives-verified.json`.
 
-The independent final audit verified **27 unique D28 trials and 185 node reports**,
+The independent final audit verified **27 unique tenderlink trials and 185 node reports**,
 all complete; both warmed arms' seven-node/28-height agreement; seven final archives
 and all **3,279 regular members**; and **3,398 unchanged input hashes**. Its primary
 receipt is `bulk-audit-580.json`, SHA-256
@@ -1593,7 +1593,7 @@ an additional performance repetition or security/durability certification.
 deleted**, after artifact hashes and benchmark-child cleanup were verified. A
 successful Fly application inventory confirmed absence; no public services or
 persistent volumes were created. `cleanup-receipt.json`, `pre-delete-validation.json`
-and `fly-destroy.log` retain the evidence. Accounted D28 whole-child plus separate
+and `fly-destroy.log` retain the evidence. Accounted tenderlink whole-child plus separate
 transport-diagnostic TX is **89,361,636,231 bytes**; it includes warmup/hold/shutdown,
 is not the measured-rate numerator, and omits some setup/upload/archive/idle
 traffic. It is **not a Fly bill**. The revised 100-GB soft experiment allowance and
@@ -1603,7 +1603,7 @@ processes are stopped; unrelated repository files were left untouched.
 ## Cached durable-body processing — 2026-11-28
 
 Implementation `678de7bbe`, with migration documentation `1c4d71d2a`, optimizes
-local preparation of the private D28 atomic image. Version 2 puts metadata and
+local preparation of the private tenderlink atomic image. Version 2 puts metadata and
 its checksum before three fixed body regions, caching each unchanged region's
 length and digest. Metadata-only commits no longer recopy, rehash or clear those
 body regions. The image size, `AtomicBlockStore` replacement API and required
@@ -1690,9 +1690,9 @@ shared on localhost and are not summed as independent per-validator traffic.
 ### Verification and reproduction
 
 The integrated release suite passed **422 Rust tests**, with five existing
-ignored tests and unbounded legacy `single_rt` excluded. The non-benchmark
+ignored tests and unbounded `single_rt` excluded. The non-benchmark
 library check, release executable build, **50 Python checks** including real
-process tests, and **four Zebra D28 adapter checks** also passed. Migration,
+process tests, and **four Zebra tenderlink adapter checks** also passed. Migration,
 old/new replacement failures, cache invalidation, canonical corruption and
 metric export are covered; physical power-loss/fsync behavior is not certified.
 
@@ -1706,8 +1706,8 @@ The unchanged runner SHA-256 is
 After building/freezing the desired executable, a two-trial candidate arm is:
 
 ```sh
-python3 -B tenderlink/benchmarks/d28_fly.py local \
-  --binary /absolute/path/to/frozen/d28_bench --out /absolute/path/to/NEW/results \
+python3 -B tenderlink/benchmarks/fly.py local \
+  --binary /absolute/path/to/frozen/tenderlink_bench --out /absolute/path/to/NEW/results \
   --nodes 7 --body-bytes 41943040 --max-body 41943040 \
   --payload-modes merkle --payload-leaf-bytes 102400 \
   --profiles balanced --timing-profile wan_bulk --workers 1 \
@@ -1719,7 +1719,7 @@ Use 10485760 for both body and cap in the 10-MiB arm. Preserve the full
 before/candidate/after order for a matched comparison, not just the fastest
 trial. Exact commands, prospective plan, raw reports, source/binary pins,
 verification logs and aggregate calculations are retained under
-`/var/tmp/d28-local-processing-20261128/`, notably `plan.json`,
+`/var/tmp/tenderlink-local-processing-20261128/`, notably `plan.json`,
 `candidate-measurement-plan.json`, `candidate-preflight.json`,
 `comparison-analysis.json` and `comparison-aggregates.json`.
 
@@ -1768,7 +1768,7 @@ Existing monolithic v1/v2 storage loads without a write. Its first required
 split commit establishes all three body rows, even when a v2 encoder cache says
 only metadata changed. Snapshot reads reject missing, mixed, orphaned, oversized,
 wrong-identity and corrupt state; value lengths are checked before application
-copies, and presence checks do not copy body bytes. The `D28KEY02` envelope makes
+copies, and presence checks do not copy body bytes. The identity envelope makes
 older executables fail closed, rather than recover stale state or bootstrap
 fresh. **This private storage migration is not downgrade-compatible.**
 
@@ -1865,9 +1865,9 @@ STP/UDP/IP wire bytes.
 
 ### Verification, provenance and reproduction
 
-**433 Rust tests, 50 Python checks, ten Zebra D28 adapter tests and one seeded
+**433 Rust tests, 50 Python checks, ten Zebra tenderlink adapter tests and one seeded
 legacy-WAL property test passed**, along with the non-benchmark library check and
-release build. Five existing ignored Rust tests and unbounded legacy `single_rt`
+release build. Five existing ignored Rust tests and unbounded `single_rt`
 remain excluded. Tests cover all eight dirty-body masks under before-error and
 commit-then-error outcomes, poisoning/reload, first initialization, v1/v2 lazy
 migration, padding, same-length/copy/shrink/clear updates, forty metadata-only
@@ -1930,7 +1930,7 @@ on the same seven machine identities. Each validator used one Tokio executor
 worker plus STP's native threads. Both versions used 100-KiB Merkle shards,
 `balanced` scheduling, and `wan_bulk` timings: proposal/prevote/precommit bases
 20/5/7 seconds. Body caps matched the tested body sizes, 10 or 40 MiB. Production
-timers, D28 rules, shard transport and PoW/ledger formats were not changed.
+timers, tenderlink rules, shard transport and PoW/ledger formats were not changed.
 
 The baseline is the **last worldwide-tested version**, not the more recent
 cached-encoder local baseline. Thus this measures the **combined cached durable
@@ -2028,7 +2028,7 @@ include warmup.
 
 The large reductions in targeted work, alongside smaller end-to-end gains, show
 that storage preparation/copying was a real cost but not the whole throughput
-budget. They do not identify the next dominant bottleneck. These are real D28,
+budget. They do not identify the next dominant bottleneck. These are real tenderlink,
 signature, Merkle and STP executions with **mock bodies and a RAM-backed atomic
 backend**. They do not measure physical-disk/fsync performance or full Zcash
 transaction validation, and do not demonstrate bandwidth saturation or unlimited

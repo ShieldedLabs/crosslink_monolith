@@ -2,6 +2,11 @@
 
 **Flat proving only. Recursion excluded. Human review pending.** The Apple prover uses the Metal `chain` kernel to hash whole leaves and pairs of child digests. This pilot covers a fixed model of that kernel and the numeric arguments selected by two Rust call sites. The [M7 plan](../METAL.md) tracks the full implementation claim and the other eight kernels.
 
+The [recovery checks](dst/README.md#checked-recovery) cover an additional
+model of failed commands, allocation refusal and CPU retry. The CPU recorder
+also inserts the production drain loop and checks all eight completion patterns
+for three submissions, plus failure of either upload in each submission.
+
 ## What the two main statements say
 
 * [`Host.leaves_agree`](declarations.txt#L121-L130) concerns a batch starting at an arbitrary leaf. The host supplies a key or a chaining value after a block-aligned prefix. The translated Rust calculation returns the expected parameters and byte offsets. Each active thread in the model produces the 32 bytes specified by [keyed BLAKE3](../../formal/Blake3Chunk.lean). Its eight stores land in the part of the digest buffer reserved for that leaf.

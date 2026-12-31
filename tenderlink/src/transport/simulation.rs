@@ -21,11 +21,12 @@ impl Control {
     }
 }
 
-/// A single configured seed, a virtual clock and two independent consumer snapshots.
+/// One observed seed, a virtual clock and two independent consumer snapshots.
 pub struct SeedSimulation {
     hub: Hub,
     _pump: Pump,
     seed: STPAddress,
+    bft_seeds: Vec<STPAddress>,
     origin: Instant,
     now: Instant,
     dial_at: u64,
@@ -68,6 +69,7 @@ impl SeedSimulation {
         Self {
             hub,
             _pump: pump,
+            bft_seeds: vec![seed.clone()],
             seed,
             origin,
             now: origin,
@@ -75,6 +77,76 @@ impl SeedSimulation {
             snapshots: Default::default(),
             generation: 0,
         }
+    }
+
+    /// Set the synthetic capacity and configured keys before servicing either consumer.
+    pub fn configure_dials(&mut self, seeds: Vec<STPAddress>, pending: usize, outbound: usize) {
+        let handle = &mut self.hub.handle;
+        assert!(handle.connecting.is_empty() && handle.peers.is_empty());
+        handle.configured = seeds.iter().map(STPAddress::connection_key).collect();
+        handle.limits.max_pending_connects = pending;
+        handle.limits.max_outbound_connections = outbound;
+        self.bft_seeds = seeds;
+    }
+
+    /// Enable the opt-in live joint policy with simulated roster eligibility.
+    pub fn configure_joint(&mut self, finalizers: &[STPAddress]) {
+        let policy = capacity_plan::CapacityPolicy::default();
+        self.hub
+            .handle
+            .joint_plan(policy)
+            .expect("compatible simulated limits");
+        self.hub.handle.joint_policy = Some(policy);
+        self.hub.handle.set_finalizers(
+            &[],
+            finalizers
+                .iter()
+                .map(|a| (a.connection_key(), PeerTier::CurrentRoster))
+                .collect(),
+        );
+    }
+    /// Rotate the shared places too, as a node does. Call after `configure_joint`.
+    pub fn configure_leases(&mut self, policy: capacity_plan::SharedLeasePolicy) {
+        let handle = &mut self.hub.handle;
+        let joint = handle.joint_policy.expect("the joint policy comes first");
+        policy
+            .validate(handle.joint_plan(joint).expect("compatible simulated limits"))
+            .expect("valid lease policy");
+        handle.shared_leases.policy = Some(policy);
+    }
+    /// Inject authentication without claiming any wire I/O.
+    pub fn authenticate_peer(&mut self, address: STPAddress) {
+        self.generation = self.generation.wrapping_add(1);
+        self.inject(Event::Connected {
+            peer: address.connection_key(),
+            address,
+            handshake_hash: [self.generation; 64],
+            magic2: MAGIC2_APP_CROSSLINK,
+        });
+    }
+    /// Inject an independent terminal failure event.
+    pub fn fail_peer(&mut self, address: STPAddress) {
+        self.inject(Event::ConnectFailed {
+            address,
+            reason: ConnectFailure::TimedOut,
+        });
+    }
+
+    /// Set the opt-in ordinary floor before the first simulated service.
+    pub fn configure_recovery(&mut self, floor: std::num::NonZeroUsize) {
+        let handle = &mut self.hub.handle;
+        assert!(handle.connecting.is_empty() && handle.peers.is_empty());
+        handle.recovery.configure(Some(floor));
+    }
+
+    /// Local reservations include commands already handed to the simulated endpoint.
+    pub fn reservations(&self) -> HashSet<ConnectionKey> {
+        self.hub.handle.connecting.keys().copied().collect()
+    }
+
+    /// FIFO commands still awaiting endpoint acceptance.
+    pub fn queued(&self) -> Vec<STPAddress> {
+        self.hub.handle.pending_connects.iter().cloned().collect()
     }
 
     pub fn advance_to(&mut self, seconds: u64) {
@@ -146,8 +218,8 @@ impl SeedSimulation {
             ..Default::default()
         };
         if consumer == Consumer::Bft {
-            crate::d28::runtime::request_missing_seeds(
-                std::slice::from_ref(&self.seed),
+            crate::engine::runtime::request_missing_seeds(
+                &self.bft_seeds,
                 &mut push,
                 &mut self.dial_at,
                 (self.now - self.origin).as_millis().try_into().unwrap(),

@@ -21,7 +21,7 @@
 //!
 //! Two nondeterminism sources remain on this path and must be controlled before a crash
 //! reproduces from the input alone: the wall clock read into `block_check_header`'s time check
-//! (`zebra_debug_time::now()`), and `thread_rng()` in Sapling/Orchard batch verification. Both
+//! (`zebra_debug_time::now()`), and `rng()` in Sapling/Orchard batch verification. Both
 //! are follow-on work.
 
 use std::mem::ManuallyDrop;
@@ -33,10 +33,7 @@ use zebra_chain::{
     block::{genesis::regtest_genesis_block, Block, Height},
     chain_tip::ChainTip,
     parameters::Network,
-    serialization::ZcashDeserialize,
 };
-#[cfg(test)]
-use zebra_chain::serialization::ZcashSerialize;
 use crate::crosslink::uhh;
 use zebra_state::new_network::{submit_block_to_new_network, IngestOutcome, VerifyFns};
 
@@ -110,6 +107,11 @@ impl Ingest {
             // The corpus is built for the test-format harness's network; on any other the
             // coinbase amounts differ and every seed is rejected before reaching deeper checks.
             let network = Network::new_regtest(zebra_chain::parameters::testnet::RegtestParameters {
+                activation_heights: zebra_chain::parameters::testnet::ConfiguredActivationHeights {
+                    nu8: Some(1),
+                    crosslink: Some(1),
+                    ..Default::default()
+                },
                 crosslink: Some(crate::crosslink::test_format::HARNESS_PARAMETERS),
                 ..Default::default()
             });
@@ -122,7 +124,13 @@ impl Ingest {
             // It returns the block_writer that sync() must own -- which the init_test/
             // init_test_services helpers discard, so they can't be used here.
             let (_state, read_state, latest_chain_tip, _tip_change, block_writer) =
-                zebra_state::spawn_init(config.clone(), &network, Height::MAX, 0)
+                zebra_state::spawn_init(
+                    config.clone(),
+                    &network,
+                    Height::MAX,
+                    zebra_chain::parameters::ShieldedPoolFreezes::builtin(&network),
+                    0,
+                )
                     .await
                     .expect("state init task");
 
@@ -134,6 +142,7 @@ impl Ingest {
             let verify_fns = VerifyFns {
                 check_header: zebra_consensus::sync_verify::block_check_header,
                 check_body: zebra_consensus::sync_verify::block_check_body,
+                check_copy: zebra_consensus::sync_verify::block_check_copy,
                 check_cheap: zebra_consensus::sync_verify::block_check_cheap,
                 verify_expensive: zebra_consensus::sync_verify::block_verify_expensive,
             };
@@ -204,7 +213,7 @@ impl Ingest {
     /// instead surfaces as [`IngestResult::TransportDead`] on this and every later call, which is
     /// how the harness observes a loop-thread crash at all.
     pub fn submit_bytes(&self, data: &[u8]) -> IngestResult {
-        let block = match uhh(Block::zcash_deserialize(data), uhh::LOG) {
+        let block = match uhh(Block::zcash_deserialize_with_signatures(data), uhh::LOG) {
             Ok(block) => block,
             Err(_) => return IngestResult::Unparseable,
         };
@@ -282,10 +291,10 @@ mod tests {
         let ingest = Ingest::boot();
         let seed = include_bytes!("../../crosslink-test-data/test_pow_block_0.bin");
 
-        let mut empty_tx_block = Block::zcash_deserialize(&seed[..]).expect("seed block parses");
+        let mut empty_tx_block = Block::zcash_deserialize_with_signatures(&seed[..]).expect("seed block parses");
         empty_tx_block.transactions = vec![];
         assert!(empty_tx_block.coinbase_height().is_none(), "empty-tx block must have no coinbase height");
-        let empty_tx_bytes = empty_tx_block.zcash_serialize_to_vec().expect("reserialize");
+        let empty_tx_bytes = empty_tx_block.zcash_serialize_with_signatures().expect("reserialize");
         match ingest.submit_bytes(&empty_tx_bytes) {
             IngestResult::Outcome(IngestOutcome::Failed { .. }) => {}
             other => panic!("an empty-tx block must be rejected with a verdict, got {other:?}"),

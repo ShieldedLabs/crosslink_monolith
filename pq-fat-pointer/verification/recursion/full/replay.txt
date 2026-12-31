@@ -1,0 +1,219 @@
+Native transcript integration with full recursion · 22 December 2026 UTC
+Base e4003a0474a064d54452417f7e736788880b5ca5 plus this checkpoint.
+
+The changed reader is on the path that screens both flat inputs. The
+separate stock Lean 4.35.0 build matched the full declaration register.
+leanchecker --fresh rechecked the import closure of FullAudit, and all
+12 local modules passed individual replay. The 2,017 audited declarations
+are unchanged. The separate model and host replays, 11 partial v3 cases
+and their negative controls passed. All technical reviews remain open.
+
+Rust passed 58 full parent, nine transform, seven hash, two framing
+and two GKR tests. Three independently verified parents matched the
+pinned digests. Each rejected reversed statements, and the two full
+1,024-signer inputs produced identical parent bytes at tiers zero and two.
+The v5 replay record describes the independent child verifier checks.
+These tests do not prove native equivalence or protocol security.
+
+SHA-256
+7a3897386d69f40355e75bcf13e804ed77a6d25146b0d42a601633158c7261fd  verification/recursion/source.sha256
+be69be2cbcda992dc740c34161d782b3acc63fbadd30b63b98379b50d98113b1  verification/recursion/inputs.sha256
+170d625476f1a8edc3d13b273a12e7c14ecdaf43a8f5e7a750aa1671815d858a  verification/recursion/full/parents.sha256
+56fda8252e5262765a20eec72752cac0e28430e2212c9bc0d0368f9faf3f595f  verification/recursion/full/declarations.txt
+a499127c80e382d29766c6776e1ab06996e0566e15f92a772c83c54323f9fa5c  verification/recursion/full/check.sh
+13af38fc52ac2ba3fed1b2fcc6ede9fb2cb9927280b0bfd6c324ca2a2148957c  verification/compact/v5/declarations.txt
+56fda8252e5262765a20eec72752cac0e28430e2212c9bc0d0368f9faf3f595f  audit.log
+0b5d430017d2cb629d1eba6666756bf7607ba6e4b179acfb688cb4f6f1d0857f  replay.log
+fcbca49eb228338e75ad4cb718cab41e6a30dff6afc81dd4ce4d3fba3234cbe5  modules.log
+42dc0559184d9182275a317c81e1070c96df541e88997b52d7ef94cecfeeb891  split.log
+4d4d00e4698b6b2ff98414813a8e9e5874fc06d9d0effa1fa573918cd8d88d8d  emission.log
+
+Two-pass child reader integration · 22 December 2026 UTC
+Base ffd82eeed4ceda11f3c1f4cca270928ec4aa78d6 plus this checkpoint.
+
+The changed reader is on the path that screens both flat inputs. The
+separate stock Lean 4.35.0 build matched the full declaration register.
+leanchecker --fresh rechecked the import closure of FullAudit, and all
+12 local modules passed individual replay. The 2,017 audited declarations
+are unchanged. The separate model and host replays, 11 partial v3 cases
+and their negative controls passed. All technical reviews remain open.
+
+Rust passed 58 full parent, nine transform, seven hash, two framing
+and two GKR tests. Three independently verified parents matched the
+pinned digests. Each rejected reversed statements, and the two full
+1,024-signer inputs produced identical parent bytes at tiers zero and two.
+The v5 replay record describes the independent child verifier checks.
+These tests do not prove native equivalence or protocol security.
+
+SHA-256
+b6b1ebb338399ab865b5fcfaca4eb8ec7b70ea4d39b69a3a6a97508843bfc247  verification/recursion/source.sha256
+6237132c0f957656e6881e146fe0c75baf717589969956d11494c9068618ae35  verification/recursion/inputs.sha256
+170d625476f1a8edc3d13b273a12e7c14ecdaf43a8f5e7a750aa1671815d858a  verification/recursion/full/parents.sha256
+56fda8252e5262765a20eec72752cac0e28430e2212c9bc0d0368f9faf3f595f  verification/recursion/full/declarations.txt
+a499127c80e382d29766c6776e1ab06996e0566e15f92a772c83c54323f9fa5c  verification/recursion/full/check.sh
+429a5442a1e3ff7c29b63387c6b3b613784ccb85cf83801ac97b0f081016245e  verification/compact/v5/declarations.txt
+56fda8252e5262765a20eec72752cac0e28430e2212c9bc0d0368f9faf3f595f  audit.log
+0b5d430017d2cb629d1eba6666756bf7607ba6e4b179acfb688cb4f6f1d0857f  replay.log
+fcbca49eb228338e75ad4cb718cab41e6a30dff6afc81dd4ce4d3fba3234cbe5  modules.log
+42dc0559184d9182275a317c81e1070c96df541e88997b52d7ef94cecfeeb891  split.log
+4d4d00e4698b6b2ff98414813a8e9e5874fc06d9d0effa1fa573918cd8d88d8d  emission.log
+
+Reader controller integration · 22 December 2026 UTC
+Base fe44225e79fd5e8833fcb22de522ac1c39134e20 plus this checkpoint.
+
+The changed reader is on the path that screens both flat inputs. The
+separate stock Lean 4.35.0 build matched the full declaration register.
+leanchecker --fresh rechecked the import closure of FullAudit, and all
+12 local modules passed individual replay. The 2,017 audited declarations
+are unchanged. The separate model and host replays, 11 partial v3 cases
+and their negative controls passed. All technical reviews remain open.
+
+Rust passed 58 full parent, nine transform, seven hash, two framing
+and two GKR tests. Three independently verified parents matched the
+pinned digests. Each rejected reversed statements, and the two full
+1,024-signer inputs produced identical parent bytes at tiers zero and two.
+The v5 replay record describes the independent child verifier checks.
+These tests do not prove native equivalence or protocol security.
+
+SHA-256
+884c34953417029775cf501dac9c3e37854ec688074b26e4a3946abfa0629bce  verification/recursion/source.sha256
+77723f403220dbca17819010ad1f47cbefec7abf30108ff20538d10ef6add454  verification/recursion/inputs.sha256
+170d625476f1a8edc3d13b273a12e7c14ecdaf43a8f5e7a750aa1671815d858a  verification/recursion/full/parents.sha256
+56fda8252e5262765a20eec72752cac0e28430e2212c9bc0d0368f9faf3f595f  verification/recursion/full/declarations.txt
+a499127c80e382d29766c6776e1ab06996e0566e15f92a772c83c54323f9fa5c  verification/recursion/full/check.sh
+8b5936a911eb2a4632db7ac6828b33ee8c1fd798210f6b8d2d9e31f62cf32e3c  verification/compact/v5/declarations.txt
+56fda8252e5262765a20eec72752cac0e28430e2212c9bc0d0368f9faf3f595f  audit.log
+0b5d430017d2cb629d1eba6666756bf7607ba6e4b179acfb688cb4f6f1d0857f  replay.log
+fcbca49eb228338e75ad4cb718cab41e6a30dff6afc81dd4ce4d3fba3234cbe5  modules.log
+42dc0559184d9182275a317c81e1070c96df541e88997b52d7ef94cecfeeb891  split.log
+4d4d00e4698b6b2ff98414813a8e9e5874fc06d9d0effa1fa573918cd8d88d8d  emission.log
+
+Intel level-zero lanes and signer storage · 22 December 2026 UTC
+Base 8950634131403208279a33c207db0997324f9c7b plus this checkpoint.
+
+The integrated Leap development transcript agreed with a separate Lean
+4.35.0 build and the declaration register. The stock build rechecked the
+entire FullAudit closure with leanchecker --fresh, then replayed each of
+the 12 local modules individually. The audit includes 2,017 declarations.
+The three new review groups are pending. All nine split examples and six
+direct-storage examples passed. The claims concern the Lean models and
+their stated assumptions. There is no native equivalence or security
+claim here.
+
+Rust passed 58 parent tests, nine transform tests including full-domain
+agreement with a scalar transform, seven hash tests, two frame tests and
+two GKR tests. Three pairs matched the pinned parent digests. Independent
+processes accepted all three and rejected reversed inputs. The large
+parent matched byte for byte at tiers zero and two. The separate v3
+suite passed 11 partial merges and its negative controls. The model and
+host suites each passed their independent fresh replays.
+
+The measured combined release and integrated check used the same Rust
+implementation and patched PCS sources. See memory-candidates-runs.csv
+in measurements/2026-12-22-full-pair for the 256 individual observations.
+The tests in this record ran outside the isolated benchmark windows.
+
+SHA-256
+b551f0bff581dfc1cb7c8bf659167ec5a682c1243bcc3428967a9577c61f7ffc  engine/intel-parent-lanes.patch
+1dc1e55c38b66d98a187fa0ea31a6a94729b5398550b27c55e0e2a75515e77eb  engine/src/flat/full/rows/emission.rs
+338a1743ebdf4b24ca66052d3095e60a04c46b1b0f06a01ae638bf275c0fd620  verification/recursion/inputs.sha256
+d73b70af17af3fa63d5896c528e85faab699c919cef202ed02c98e060444c777  verification/recursion/source.sha256
+bc196e932224f317d586d652a5b332d1e86c06bf59e1499951aaa6093d85e17c  verification/recursion/full/FullSplit.lean
+d3489ed4c258a0553bf630de0cffb466eb65a116c7e1ddfe401d6af66ccfda8e  verification/recursion/full/FullEmission.lean
+b0a4e5e23931e07806c0eaff36eb93a634e8207a0ea3688cc6df15660fce148c  verification/recursion/full/SplitCases.lean
+00f0cf0d9da88298f5e0d568da7952c8cbe7d952dc1ae83ce47331973afc94c6  verification/recursion/full/EmissionCases.lean
+e6e9d666585e0957ae3cd7d89fed7ffdb8cfacf39a0cb73d723c158fd45917fe  measurements/2026-12-22-full-pair/memory-candidates.csv
+917448d91de4daf5e68a1ee2d046257fe6e674e24cbea3a4ff127a421d0d4b2b  measurements/2026-12-22-full-pair/memory-candidates-pins.csv
+3cfc1d9122144e918fd06ba81a5d2ffca846c0cb2ad7f2b1375da45d2c01d975  measurements/2026-12-22-full-pair/memory-candidates-runs.csv
+56fda8252e5262765a20eec72752cac0e28430e2212c9bc0d0368f9faf3f595f  ship19reg/full/audit.log
+0b5d430017d2cb629d1eba6666756bf7607ba6e4b179acfb688cb4f6f1d0857f  ship19reg/full/replay.log
+fcbca49eb228338e75ad4cb718cab41e6a30dff6afc81dd4ce4d3fba3234cbe5  ship19reg/full/modules.log
+4d4d00e4698b6b2ff98414813a8e9e5874fc06d9d0effa1fa573918cd8d88d8d  ship19reg/full/emission.log
+42dc0559184d9182275a317c81e1070c96df541e88997b52d7ef94cecfeeb891  ship19reg/full/split.log
+649f56da0fde74c568ed2b49cf0aaa5d3888c657fd90cbc0a5e2e431e587cd28  ship19reg/host/replay.log
+82c2eef0123665e6ca6511cd4df1c05385901b376a4121ed69eb3deb014b4c16  ship19reg/model/replay.log
+a07005baa40d25ec5ecf381af875f6e2f229e341ae0988c10f8303438a00a72c  ship19pair/recipient/h10-h11.full
+a07005baa40d25ec5ecf381af875f6e2f229e341ae0988c10f8303438a00a72c  ship19pair/recipient/h10-h11.tier0
+
+Full 2-to-1 parent check · 22 December 2026 UTC
+Base 0afba047fa7ccb08e0e1986ad463e3f98241e322 plus this checkpoint.
+
+Stock Lean 4.35.0 rechecked all ten local modules and the fresh FullAudit
+closure without Leap artifacts. The declaration listing is unchanged.
+The Rust and translated geometry checks agreed after updating the pins
+for the physical transcript buffer. Intel and M4 Pro CPU builds each
+passed 58 full-parent tests and three pinned pairs. The Intel build with
+profile-guided optimization also reproduced all three pinned parents.
+Three separate verifier builds checked each one and rejected reversed
+statements. Earlier partial WHIR merges remain a separate experiment.
+
+The assembly check of the four-row NEON fallback covered both Apple M1
+and M4 targets under Rust 1.94.0. It rejected all nine negative controls
+per target. CircleCI job 37 used Apple M4 Pro (Virtual), macOS 26.3,
+Rust 1.100.1, six CPU workers and no GPU. Its log recorded the SME2,
+streaming SVE and NEON paths. The independent fallback test disabled SME.
+All 180 parent trials matched the full pair digest, including the fallback.
+The nine downloaded sample parents were byte-identical. Three Intel
+verifier processes accepted the same bytes and rejected reversed inputs.
+All 40 Apple flat proofs agreed with the pinned 448,380-byte vector.
+These tests do not establish native correspondence or cryptographic
+soundness. No Metal dispatch was included and no audit decision changed.
+
+SHA-256
+d10224ea13b659891770afba9c6600875cb8a69fd1d4c513841d5d0d795fafbb  engine/sme/src/neon.rs
+f45aa7b478af91fc4179589810b83743e976c47b4a7d2238776beedffe9495dc  engine/proof-hash/src/lib.rs
+18f21d3186912316cfde7dd31d2a6871949175f2ef16f569630b8f1c539ba316  engine/src/flat/full/proof.rs
+181af3ac49d8887f4ee472e3058f3c587bad14a6b20608c6868ead978aad2a19  engine/src/flat/full/signature.rs
+85c938569883ed64f884429b99ba7b1fc5f5dfc7c8c571784a94540a210cd8f6  verification/recursion/inputs.sha256
+42fe9e9fd40dbfceb70e683f4e628025d1c8f563e89e179d64cb1a4ecd88644e  verification/recursion/source.sha256
+052d7802300b34ad71042747cc45f2559722c4e29cc86a57439c5bedc248bdac  verification/recursion/full/profile-pair.sh
+3305598c7a715468f81980e63bb91a7f40262705d7c68f353de1812b77707854  buffer17reg/full/audit.log
+0b5d430017d2cb629d1eba6666756bf7607ba6e4b179acfb688cb4f6f1d0857f  buffer17reg/full/replay.log
+9a2179539363a714cdeedea084a09cc6118097018787002471a69d925975af82  buffer17reg/full/modules.log
+b85ff0acbd03a41410ac52b5ab0987db17b3f52da0aeb19b218c3f6c3c020f6f  neon17/apple-m1.s
+b85ff0acbd03a41410ac52b5ab0987db17b3f52da0aeb19b218c3f6c3c020f6f  neon17/apple-m4.s
+55d298341c7fb62fab1dd65208899811e7cca52012df19e1dbbbb52f61e8346a  apple/m4decN/trials.jsonl
+4af9478de5cf5e4bccf2d27b8e2d79b795f78cb42adf99c329418e342ddfafff  apple/m4decN/flat-runs.jsonl
+72d319c025e55fd8379712073c63b44c187d9b1a460d4d7d8c2f8fc925589613  apple/m4decN/host.txt
+
+Full v5 parent implementation models · 22 December 2026
+
+This checkpoint includes the placement, packed rows and arithmetic
+models and their implementation changes. The manifests ../inputs.sha256
+and ../source.sha256 identify the exact inputs. REVIEW.md links each
+checked statement to its hypotheses and the remaining obligations.
+
+Leap 4.35-0.10 provided the development build. The independent build used
+Lean 4.35.0, x86_64-unknown-linux-gnu, eb6cafb7290e8bd5f2937522d8d804f58f02bafc.
+It started with a new output directory, pinned Lake dependencies, no local
+oleans, no Leap directories in LEAN_PATH and no Leap artifact reuse.
+The normalized development audit and stock audit were identical.
+The stock declaration listing has 929 lines and SHA-256
+3305598c7a715468f81980e63bb91a7f40262705d7c68f353de1812b77707854.
+
+The stock kernel replayed the entire import closure using
+leanchecker --fresh -v FullAudit. The ten local modules also passed
+individual replay. The audit checked the dependencies of 1,607 theorems,
+definitions and opaque declarations, including generated helpers.
+The only allowed axioms were propext, Classical.choice and Quot.sound.
+
+  Wiring                168    reused arithmetic model
+  FullStaging           299    two layouts, placement, padding and fallback
+  FullTensor            257    point weights and accumulation
+  FullPacked            155    CPU gather and drain, Merkle input bytes
+  FullCorrelation        85    signer-port correlation and predecessor
+  FullPackOp              94    consecutive auxiliary word packing
+  FullProjection          32    interleaving, parity and 192-bit matrix
+  FullTranslation        388    shared operands and translated differences
+  FullAlign               61    alignment map and slice forwarding
+  FullTopWeights          68    selector weights, padding and equalities
+
+The x86-64 candidate passed 58 full-parent tests with pinned fixtures.
+Tests reproduce the 1,024-signer pair, compare assignment and layout,
+and compare several optimized paths with their direct computations.
+Separate modeled instruction checks and Apple hardware results are
+recorded in the implementation notes. The Lean proofs assume the field
+operations, layout and valid inputs specified by each lemma. Matching
+the Rust operations to these hypotheses, compiler and hardware behavior,
+and end-to-end soundness and completeness remain open. No technical
+review or declaration-level approval follows from this replay.

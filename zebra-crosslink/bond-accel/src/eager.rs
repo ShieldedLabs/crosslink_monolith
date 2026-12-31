@@ -1,7 +1,6 @@
 //! The baseline: every block, every earner's share is computed and added to it, O(bonds) per
-//! block. With [`Dust::ToBiggest`] this is the node's `update_bonds_with_pos_issuance` (both the
-//! FeaturenetUpgrade1 rule and the legacy rule); `tests/real_code.rs` checks that block by
-//! block. The other dust modes change only what happens to the leftover.
+//! block. With [`Dust::ToBiggest`] this is the payout the node ran before the share pool. The
+//! other dust modes change only what happens to the leftover.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -92,9 +91,9 @@ impl Model for Eager {
         self.ever_created += 1;
     }
 
-    fn retarget(&mut self, bond: BondId, to: FinId) {
+    fn redelegate(&mut self, bond: BondId, to: FinId) {
         self.writes += 1;
-        self.bonds.get_mut(&bond).expect("the workload retargets only active bonds").1 = to;
+        self.bonds.get_mut(&bond).expect("the workload redelegates only active bonds").1 = to;
     }
 
     fn unbond(&mut self, bond: BondId) -> u64 {

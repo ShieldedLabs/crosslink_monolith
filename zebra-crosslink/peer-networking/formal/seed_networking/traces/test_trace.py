@@ -83,6 +83,14 @@ class TraceTests(unittest.TestCase):
 
 
 class NodeTraceTests(unittest.TestCase):
+    def test_writer_failure_prefix_cannot_pass(self):
+        prefix = "0.000000000 Start\n1.000000000 Queued\n"
+        self.assertEqual(observations(prefix + "2.000000000 End\n")[0], "NodeTrace")
+        with self.assertRaisesRegex(ValueError, "missing final End"):
+            observations(prefix)
+        with self.assertRaisesRegex(ValueError, "unterminated End"):
+            observations(prefix + "2.000000000 End")
+
     def replay(self, events, violation=None):
         result = check("0.000000000 Start\n" + events)
         if violation is None:

@@ -11,6 +11,8 @@ use std::net::Shutdown;
 use std::thread::current;
 use std::{hash::Hash};
 use crate::gui::{keys::*, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, CursorIcon};
+use crate::gui::native;
+use crate::gui::text_edit::{key_action, Action, Motion, TextEdit, TextInput, PLATFORM};
 use clay_layout as clay;
 use clay::{Clay, Declaration};
 use clay::render_commands::RenderCommandConfig;
@@ -20,6 +22,7 @@ use std::collections::HashMap;
 use std::cell::RefCell;
 //use clay::*; // @Temporary
 use FontKind::Normal;
+use zcash_protocol::consensus::NetworkType;
 use wallet::{ BlockHeight, SPENDABLE_CONFIRMATIONS, TxParts, TxStatus, Unfunded, WalletState, WalletTxKind, WalletTxPart, WalletRosterMember, FinalizerFilters, FinalizerRecencyStatus, PubKeyID, str_from_ctaz };
 
 use super::*;
@@ -46,9 +49,6 @@ pub struct UiData {
     pub send_address_err: String,
     pub send_amount_index: usize,
     pub stake_address: String,
-    // ed25519-verify of the pasted address, cached so it doesn't rerun every frame
-    pub stake_address_checked: String,
-    pub stake_address_cap: Option<wallet::bft::FinalizerAddress>,
     pub stake_amount_index: usize,
     pub recv_address:  String,
 
@@ -69,7 +69,7 @@ pub struct UiData {
 
     /// Every finalizer's unconverted commission (key, zats), copied from the viz state each frame.
     pub finalizer_banks: Vec<(PubKeyID, u64)>,
-    /// Text of the amount box in the Convert Commission modal, in cTAZ.
+    /// Text of the amount box in the Convert Finalizer Reward modal, in cTAZ.
     pub convert_amount: String,
 }
 
@@ -84,17 +84,17 @@ pub fn claim_for_bond(txs: &[wallet::WalletTx], bond_key: wallet::bft::BondKey) 
         if !(tx.is_on_bc() && tx.h.is_in_block()) {
             continue;
         }
-        let Some(staking_action) = tx.staking_action else { continue; };
+        let Some(staking_action) = &tx.staking_action else { continue; };
         if tx.kind() == WalletTxKind::ClaimUnstake && staking_action.bond_key() == bond_key {
             // NOTE: ignoring fee
-            return Some((WalletTxPart::from_staking_action(tx.staking_action), tx.h));
+            return Some((WalletTxPart::from_staking_action(&tx.staking_action), tx.h));
         }
     }
     None
 }
 
 /// What still stops a bond unbonded at `unbonded_h` from being withdrawn in a block at `next_h`,
-/// on a chain finalized up to `finalized_h`. Mirrors the chain's rules in `validate_delegation_bonds`:
+/// on a chain finalized up to `finalized_h`. Mirrors the chain's rules in `validate_bonds`:
 /// a staking day, the action delay after the unbonding, and the withdrawal finality rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WithdrawWait {
@@ -192,14 +192,12 @@ pub fn seed_seconds_textbox(textboxes: &mut HashMap<u32, TextboxState>, id: u32,
     if textboxes.contains_key(&id) {
         return;
     }
-    let mut text_buf = Vec::new();
-    if seconds != 0 {
-        text_buf.extend(seconds.to_string().chars());
-    }
-    textboxes.insert(id, TextboxState { text_buf, ..Default::default() });
+    let mut field = TextboxState::default();
+    if seconds != 0 { field.edit.set_text(&seconds.to_string()); }
+    textboxes.insert(id, field);
 }
 
-/// Comfortably above a finalizer address (134 characters) and a unified address with three receivers.
+/// Comfortably above a finalizer address (97 characters on regtest) and a unified address with three receivers.
 const PASTED_ADDRESS_MAX_CHARS: usize = 512;
 
 /// The clipboard text a paste button stores: trimmed, bounded, and filtered like the Ctrl+V path in lib.rs.
@@ -288,7 +286,7 @@ pub fn dbg_ui(ui: &mut Context, is_rendering: bool) -> bool {
 
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default, Hash, Ord, Eq)] pub enum Direction { #[default] LeftToRight, TopToBottom }
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default)]                pub enum Floating  { #[default] None, Parent, Corner, Root(f32, f32), Below(f32), Modal, ModalCentre, Tooltip(f32, f32) }
-#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default)]                pub enum ClipMode  { #[default] None, ClipX, ClipY, Clip, Scroll(f32), ScrollBoth(f32, f32) }
+#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default)]                pub enum ClipMode  { #[default] None, ClipX, ClipY, Clip, Scroll(f32), ScrollX(f32), ScrollBoth(f32, f32) }
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default, Hash, Ord, Eq)] pub struct Align   { x: AlignX, y: AlignY }
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default, Hash, Ord, Eq)] pub enum AlignX    { #[default] Left, Right, Center }
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default, Hash, Ord, Eq)] pub enum AlignY    { #[default] Top, Bottom, Center }
@@ -514,6 +512,7 @@ pub const Clay_ElementDeclaration_ZERO: clay::Clay_ElementDeclaration = clay::Cl
             ClipMode::ClipY        => (false, true,  ),
             ClipMode::Clip         => (true,  true,  ),
             ClipMode::Scroll(_)    => (false, true,  ),
+            ClipMode::ScrollX(_)   => (true,  false, ),
             ClipMode::ScrollBoth(_, _) => (true,  true,  ),
         };
         decl.clip = clay::Clay_ClipElementConfig {
@@ -521,6 +520,7 @@ pub const Clay_ElementDeclaration_ZERO: clay::Clay_ElementDeclaration = clay::Cl
             vertical:   clip_y,
             childOffset: match item.clip {
                 ClipMode::Scroll(y) => clay::Clay_Vector2 { x: 0.0, y },
+                ClipMode::ScrollX(x) => clay::Clay_Vector2 { x, y: 0.0 },
                 ClipMode::ScrollBoth(y, x) => clay::Clay_Vector2 { x, y },
                 _                   => clay::Clay_Vector2 { x: 0.0, y: 0.0 },
             }
@@ -646,7 +646,7 @@ pub enum Modal {
     Receive,
     Stake,
     Unstake,
-    Retarget,
+    Redelegate,
     ConvertRewards, // own finalizer commission -> bond
     User, // settings
 }
@@ -960,13 +960,15 @@ impl Context {
     }
 
     pub fn textbox(&mut self, data: &mut UiData, id: Id, hint: &str, text_decl: TextDecl) -> String {
-        self.textbox_inner(data, id, hint, text_decl, 1)
+        self.textbox_ex(data, id, hint, text_decl, 1, false, |_| true)
     }
 
-    fn textbox_inner(&mut self, data: &mut UiData, id: Id, hint: &str, text_decl: TextDecl, lines: usize) -> String {
-        let child_gap = self.scale(12.0); // @Duplicate :TextBox
-        let padding   = child_gap.dup4(); // @Duplicate :TextBox
-        let radius    = child_gap.dup4(); // @Duplicate :TextBox
+    /// `secret` text can be pasted in, but is not copied out and has no undo history. Characters
+    /// that `accepts` refuses are dropped as they are typed or pasted.
+    fn textbox_ex(&mut self, data: &mut UiData, id: Id, hint: &str, text_decl: TextDecl, lines: usize, secret: bool, accepts: fn(char) -> bool) -> String {
+        let child_gap = self.scale(TEXTBOX_PAD);
+        let padding   = child_gap.dup4();
+        let radius    = child_gap.dup4();
 
         let (activated, colour, text_colour) = self.button_ex(true, BUTTON_GREY, id, true, CursorIcon::Text);
 
@@ -975,140 +977,154 @@ impl Context {
             self.nav_enable = true;
         }
 
+        let input: &InputCtx = unsafe { &*self.input };
+        let draw:  &DrawCtx  = unsafe { &*self.draw };
+        let field = data.textboxes.entry(id.id).or_default();
+        field.h = text_decl.h;
+        field.font = text_decl.font;
+        field.lines = lines;
+        field.edit.secret = secret;
+
         // While a press is held, the frame loop gives the focus to what was pressed, so a
         // request from a control that acts on press waits for the release.
-        let focus_now = self.mouse_pressed_id == Id::default() && self.focus_request.is_some_and(|label| ui::id(label).id == id.id);
-        if focus_now {
+        if self.mouse_pressed_id == Id::default() && self.focus_request.is_some_and(|label| ui::id(label).id == id.id) {
             self.focus_request = None;
             self.nav_id = id.id;
             self.nav_enable = true;
+            field.edit.select_all();
         }
 
-        let text = {
-            let mut textbox_state = &mut data.textboxes.entry(id.id).or_default();
-            if focus_now {
-                textbox_state.selection = (textbox_state.text_buf.len(), 0);
+        // Where the text shows, on screen: its left and right side as of the last layout.
+        let view = {
+            let e = unsafe { clay::Clay_GetElementData(id.clay().id) };
+            e.found.then(|| (e.boundingBox.x + padding.0, e.boundingBox.x + e.boundingBox.width - padding.1))
+        };
+        let measure = |text: &str| draw.measure_text_line(text_decl.font, text_decl.h, text);
+
+        if !self.is_rendering {
+            let mouse = input.mouse_pos();
+            let pressed = self.mouse_pressed_id == id && input.mouse_pressed(BTN_LEFT);
+            if pressed {
+                let near = self.scale(DOUBLE_CLICK_PX) as isize;
+                let again = !input.mods().shift && input.time - field.clicked_at < DOUBLE_CLICK_S
+                    && (mouse.0 - field.clicked_pos.0).abs() <= near && (mouse.1 - field.clicked_pos.1).abs() <= near;
+                field.clicks = if again { field.clicks + 1 } else { 1 };
+                field.clicked_at = input.time;
+                field.clicked_pos = mouse;
+                let (x, y) = (mouse.0 as f32, mouse.1 as f32);
+                field.pressed_on = if field.clicks > 1 {
+                    field.edit.word_at(field.offset_at(draw, x, y, true))
+                } else if input.mods().shift {
+                    field.edit.anchor.dup2()
+                } else {
+                    field.offset_at(draw, x, y, false).dup2()
+                };
+            }
+            if pressed || self.mouse_pressed_id == id && input.mouse_held(BTN_LEFT) {
+                let (mut x, y) = (mouse.0 as f32, mouse.1 as f32);
+                // Held past the end of the view, the text scrolls: faster the further out.
+                if let Some((left, right)) = view.filter(|(left, right)| lines == 1 && right > left) {
+                    let inside = x.clamp(left, right);
+                    let speed = (8.0 * (x - inside)).clamp(-40.0 * text_decl.h, 40.0 * text_decl.h);
+                    let most = (measure(&field.edit.text) - (right - left)).max(0.0);
+                    let was = field.scroll_x;
+                    field.scroll_x = (was + speed * self.delta.min(0.05)).clamp(0.0, most);
+                    self.text_drag_scrolls |= field.scroll_x != was;
+                    // The offsets are found where the last frame drew the text.
+                    x = inside + field.scroll_x - was;
+                }
+                let (from, to) = (field.edit.snap(field.pressed_on.0), field.edit.snap(field.pressed_on.1));
+                match field.clicks {
+                    0 | 1 => { let at = field.offset_at(draw, x, y, false); field.edit.select(from, at); }
+                    2 => {
+                        let word = field.edit.word_at(field.offset_at(draw, x, y, true));
+                        if word.0 < from { field.edit.select(to, word.0); } else { field.edit.select(from, word.1); }
+                    }
+                    _ => field.edit.select_all(),
+                }
+                field.goal_x = None;
             }
 
-            textbox_state.h = text_decl.h;
-            textbox_state.font = text_decl.font;
-            textbox_state.lines = lines;
+            // A right click outside the selection puts the caret there first; in it, or from the
+            // keyboard, the selection stays. A script has no window for a menu to belong to.
+            let right_click = self.hovered(id);
+            if right_click && input.mouse_pressed(BTN_RIGHT) {
+                self.nav_id = id.id;
+                self.nav_enable = true;
+                let (x, y) = (mouse.0 as f32, mouse.1 as f32);
+                let (lo, hi) = field.edit.range();
+                let on = field.offset_at(draw, x, y, true);
+                if on < lo || on >= hi {
+                    let at = field.offset_at(draw, x, y, false);
+                    field.edit.select(at, at);
+                    field.goal_x = None;
+                }
+            }
+            if self.real_window && self.nav_id == id.id {
+                let by_key = input.key_released(KEY_MENU) || input.mods().shift && input.key_pressed(KEY_F10);
+                if by_key || right_click && input.mouse_released(BTN_RIGHT) {
+                    let at = if by_key { field.caret_at(draw) } else { mouse };
+                    let selection = field.edit.anchor != field.edit.caret;
+                    let copies = field.edit.selected().is_some();
+                    let action = native::text_menu(at, &[
+                        ("Undo\tCtrl+Z", field.edit.can_undo(), Action::Undo),
+                        ("Redo\tCtrl+Y", field.edit.can_redo(), Action::Redo),
+                        native::SEPARATOR,
+                        ("Cut\tCtrl+X", copies, Action::Cut),
+                        ("Copy\tCtrl+C", copies, Action::Copy),
+                        ("Paste\tCtrl+V", native::clipboard_has_text(), Action::Paste),
+                        ("Delete\tDel", selection, Action::Delete(Motion::CharRight)),
+                        native::SEPARATOR,
+                        ("Select all\tCtrl+A", !field.edit.text.is_empty(), Action::SelectAll),
+                    ]);
+                    if let Some(action) = action { field.act(action, input, draw, accepts); }
+                }
+            }
 
             if self.nav_id == id.id {
-                let mut moved = false;
-
-                let shift = (self.input().key_held(KEY_LEFTSHIFT)   || self.input().key_held(KEY_RIGHTSHIFT));
-                let ctrl  = (self.input().key_held(KEY_LEFTCTRL) || self.input().key_held(KEY_RIGHTCTRL));
-
-                if !shift && textbox_state.selection.1 != textbox_state.selection.0 {
-                    let (min, max) = (textbox_state.selection.0.min(textbox_state.selection.1),
-                                      textbox_state.selection.0.max(textbox_state.selection.1));
-                    if self.input().key_pressed(KEY_RIGHT) { moved = true; textbox_state.selection.0 = max; }
-                    if self.input().key_pressed(KEY_LEFT)  { moved = true; textbox_state.selection.0 = min; }
-                } else {
-                    if self.input().key_pressed(KEY_RIGHT) { moved = true;                                      { textbox_state.selection.0 += 1; }   }
-                    if self.input().key_pressed(KEY_LEFT)  { moved = true; { if (textbox_state.selection.0 > 0) { textbox_state.selection.0 -= 1; } } }
-                }
-
-                if self.input().key_pressed(KEY_HOME)       { moved = true; textbox_state.selection.0 = 0; }
-                if self.input().key_pressed(KEY_UP)    { moved = true; textbox_state.selection.0 = 0; }
-
-                if self.input().key_pressed(KEY_END)        { moved = true; textbox_state.selection.0 = textbox_state.text_buf.len(); }
-                if self.input().key_pressed(KEY_DOWN)  { moved = true; textbox_state.selection.0 = textbox_state.text_buf.len(); }
-
-                textbox_state.selection.0 = textbox_state.selection.0.min(textbox_state.text_buf.len());
-                textbox_state.selection.1 = textbox_state.selection.1.min(textbox_state.text_buf.len());
-
-                if moved && !shift {
-                    textbox_state.selection.1 = textbox_state.selection.0;
-                }
-
-                let has_selection = (textbox_state.selection.1 != textbox_state.selection.0);
-
-                let select_all = (ctrl && self.input().key_pressed(KEY_A)) || activated;
-                let copy       = (ctrl && self.input().key_pressed(KEY_C));
-                let cut        = (ctrl && self.input().key_pressed(KEY_X)) || (shift && self.input().key_pressed(KEY_DELETE));
-
-                let backspace = self.input().key_pressed(KEY_BACKSPACE);
-                let delete    = self.input().key_pressed(KEY_DELETE);
-                let has_input = self.input().text_input.is_some();
-
-                let should_copy = has_selection && (copy || cut);
-                let should_cut  = has_selection && cut;
-
-                if select_all {
-                    textbox_state.selection.1 = 0;
-                    textbox_state.selection.0 = textbox_state.text_buf.len();
-                }
-
-                // Sort selection
-                let (mut min, mut max) = (textbox_state.selection.0.min(textbox_state.selection.1),
-                                          textbox_state.selection.0.max(textbox_state.selection.1));
-
-                if min == max {
-                    if backspace   { min = min.saturating_sub(1); }
-                    else if delete { max = max.saturating_add(1); }
-                }
-
-                min = min.min(textbox_state.text_buf.len());
-                max = max.min(textbox_state.text_buf.len());
-
-                if should_copy {
-                    // Send text at selection to clipboard
-                    let slice = &textbox_state.text_buf[min..max];
-
-                    let mut text = String::with_capacity(slice.len() * 4);
-                    text.extend(slice.iter().copied());
-                    self.input().send_to_clipboard(&text);
-                }
-
-                if (backspace || delete || should_cut || has_input) {
-                    // Replace text at selection with text input
-                    let pre_slice = &textbox_state.text_buf[..min];
-                    let pst_slice = &textbox_state.text_buf[max..];
-
-                    let input_len = if let Some(input) = &self.input().text_input { input.len() } else { 0 };
-
-                    let mut new_buf = Vec::with_capacity(pre_slice.len() + input_len + pst_slice.len());
-                    new_buf.extend_from_slice(pre_slice);
-                    if let Some(input) = &self.input().text_input {
-                        new_buf.extend_from_slice(input);
-                    }
-                    new_buf.extend_from_slice(pst_slice);
-
-                    textbox_state.text_buf = new_buf;
-                    textbox_state.selection.0 = min + input_len;
-
-                    textbox_state.selection.1 = textbox_state.selection.0;
+                for typed in &input.typed { field.take(*typed, input, draw, accepts); }
+                let caret = (id.id, field.edit.caret, field.edit.text.len());
+                if self.caret != caret {
+                    self.caret = caret;
+                    self.caret_since = input.time;
                 }
             }
+        }
 
-            let mut text = String::with_capacity(textbox_state.text_buf.len() * 4);
-            text.extend(textbox_state.text_buf.iter().copied());
+        if lines == 1 && let Some((left, right)) = view {
+            let width = right - left;
+            if self.nav_id == id.id {
+                let caret_x = measure(&field.edit.text[..field.edit.caret]);
+                field.scroll_x = field.scroll_x.min(caret_x).max(caret_x - width);
+            }
+            field.scroll_x = field.scroll_x.min(measure(&field.edit.text) - width).max(0.0);
+        }
 
-            text
-        };
-
-        let str = frame_strf!(data, "{} ", text);
+        let text = field.edit.text.clone();
+        // A long line is clipped where the padding begins, less room for the caret at its ends. It
+        // takes a share of the box's width, so that no dialog widens as its text grows.
+        let caret_room = 2.0 * self.scale.ceil();
+        let (clip, width) = if lines > 1 { (ClipMode::None, grow!()) } else { (ClipMode::ScrollX(-field.scroll_x.floor()), percent!(1.0)) };
 
         if let _ = elem().decl(Decl {
             id,
-            padding, child_gap, radius,
+            padding: (padding.0 - caret_room, padding.1 - caret_room, padding.2, padding.3),
+            child_gap, radius,
             width: grow!(),
-            height: Sizing::Fit(text_decl.h * lines as f32 + padding.1 + padding.3, f32::MAX),
-            clip: if lines > 1 { ClipMode::None } else { ClipX },
+            height: Sizing::Fit(text_decl.h * lines as f32 + padding.2 + padding.3, f32::MAX),
             colour,
             ..Decl
         }) {
-
-            let use_hint  = text.len() <= 0;
-            let str       = if use_hint { hint } else { str };
+            let use_hint = text.is_empty();
+            // A copy of its own even of the hint, since its address tells the renderer whose text it is.
+            let str = frame_strf!(data, "{}", if use_hint { hint } else { &text });
             // Clay emits one text command per wrapped line, borrowing a slice of this string.
             let text_start = str.as_ptr() as usize;
-            let colour    = if use_hint { let mut hsva = text_colour.hsva(); hsva.2 /= 2; hsva.rgba() } else { text_colour };
-            let text_decl = TextDecl { colour, ..text_decl };
-
-            self.text(&str, text_decl);
+            let colour = if use_hint { let mut hsva = text_colour.hsva(); hsva.2 /= 2; hsva.rgba() } else { text_colour };
+            let wrap = if lines > 1 { text_decl.wrap } else { Wrap::None };
+            if let _ = elem().decl(Decl { padding: (caret_room, caret_room, 0.0, 0.0), width, clip, ..Decl }) {
+                self.text(str, TextDecl { colour, wrap, ..text_decl });
+            }
             data.textboxes.get_mut(&id.id).unwrap().text_start = text_start;
         }
 
@@ -1222,10 +1238,11 @@ impl Context {
             if self.input().key_pressed(KEY_PAGEDOWN) {
                 scroll_container_state.scroll += scroll_container_state.viewport_height / self.scale;
             }
-            if self.input().key_pressed(KEY_HOME) {
+            let typing = data.textboxes.contains_key(&self.nav_id);
+            if self.input().key_pressed(KEY_HOME) && !typing {
                 scroll_container_state.scroll = 0.0;
             }
-            if self.input().key_pressed(KEY_END) {
+            if self.input().key_pressed(KEY_END) && !typing {
                 scroll_container_state.scroll = max;
             }
         }
@@ -1390,15 +1407,106 @@ impl<A: Mul, B: Mul>                 Mul for (A, B)       { #[inline(always)] fn
 impl<A: Mul, B: Mul, C: Mul>         Mul for (A, B, C)    { #[inline(always)] fn mul(self, f: f32) -> Self { (self.0.mul(f), self.1.mul(f), self.2.mul(f)) } }
 impl<A: Mul, B: Mul, C: Mul, D: Mul> Mul for (A, B, C, D) { #[inline(always)] fn mul(self, f: f32) -> Self { (self.0.mul(f), self.1.mul(f), self.2.mul(f), self.3.mul(f)) } }
 
+/// A line of a text box as last drawn: the bytes of the text on it, and its top left corner.
+#[derive(Debug, Copy, Clone, PartialEq, Default)]
+pub struct TextRow {
+    pub start: usize,
+    pub end: usize,
+    pub x: f32,
+    pub y: f32,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TextboxState {
-    pub text_buf: Vec<char>,
+    pub edit: TextEdit,
     pub lines: usize,
-    pub text_start: usize,
-    pub selection: (usize, usize),
-    pub bbox: (isize, isize, isize, isize),
     pub h: f32,
     pub font: FontKind,
+    /// How far a one-line box is scrolled, in pixels.
+    pub scroll_x: f32,
+    /// Where the drawn string is in memory; zero between frames.
+    pub text_start: usize,
+    pub rows: Vec<TextRow>,
+    /// The x that Up and Down keep to over shorter lines.
+    pub goal_x: Option<f32>,
+    /// Presses so far in a double or triple click, and the last one's time and place.
+    pub clicks: u32,
+    pub clicked_at: f64,
+    pub clicked_pos: (isize, isize),
+    /// What the press landed on, which a drag extends from: a place, or a word if a double click.
+    pub pressed_on: (usize, usize),
+}
+
+impl TextboxState {
+    /// The place in the text nearest to a point on screen or, if `on`, the start of the character
+    /// the point is on.
+    fn offset_at(&self, draw: &DrawCtx, x: f32, y: f32, on: bool) -> usize {
+        let Some(row) = self.rows.iter().rev().find(|row| row.y <= y).or(self.rows.first()) else { return self.edit.text.len() };
+        let (start, end) = (self.edit.snap(row.start), self.edit.snap(row.end));
+        let mut stops = vec![start];
+        while let Some(&last) = stops.last() && last < end { stops.push(self.edit.next(last)); }
+        let x = x - row.x;
+        let width = |stop: usize| draw.measure_text_line(self.font, self.h, &self.edit.text[start..stop]);
+        let right = stops[1..].partition_point(|stop| width(*stop) <= x) + 1;
+        if on || right == stops.len() || 2.0 * x < width(stops[right - 1]) + width(stops[right]) { stops[right - 1] } else { stops[right] }
+    }
+
+    /// The foot of the caret on screen, for a menu to open at.
+    fn caret_at(&self, draw: &DrawCtx) -> (isize, isize) {
+        let Some(row) = self.rows.get(self.row()) else { return self.clicked_pos };
+        let before = self.edit.text.get(row.start..self.edit.caret).unwrap_or("");
+        ((row.x + draw.measure_text_line(self.font, self.h, before)) as isize, (row.y + self.h) as isize)
+    }
+
+    /// The line the caret is on.
+    fn row(&self) -> usize { self.rows.iter().rposition(|row| row.start <= self.edit.caret).unwrap_or(0) }
+
+    fn take(&mut self, typed: TextInput, input: &InputCtx, draw: &DrawCtx, accepts: fn(char) -> bool) {
+        let action = match typed {
+            TextInput::Char(c) => {
+                if accepts(c) { self.edit.type_char(c); }
+                self.goal_x = None;
+                return;
+            }
+            TextInput::Key(key, mods) => key_action(PLATFORM, key, mods),
+            TextInput::Copy  => Some(Action::Copy),
+            TextInput::Cut   => Some(Action::Cut),
+            TextInput::Paste => Some(Action::Paste),
+        };
+        if let Some(action) = action { self.act(action, input, draw, accepts); }
+    }
+
+    fn act(&mut self, action: Action, input: &InputCtx, draw: &DrawCtx, accepts: fn(char) -> bool) {
+        let goal_x = self.goal_x.take();
+        let row = self.row();
+        let line = self.rows.get(row).filter(|_| self.lines > 1).map_or((0, self.edit.text.len()), |row| (row.start, row.end));
+        match action {
+            Action::Move { to: to @ (Motion::Up | Motion::Down), extend } if self.lines > 1
+                && (if to == Motion::Up { row > 0 } else { row + 1 < self.rows.len() }) => {
+                let x = goal_x.unwrap_or_else(|| {
+                    self.rows[row].x + draw.measure_text_line(self.font, self.h, self.edit.text.get(self.rows[row].start..self.edit.caret).unwrap_or(""))
+                });
+                let next = if to == Motion::Up { row - 1 } else { row + 1 };
+                let at = self.offset_at(draw, x, self.rows[next].y, false);
+                self.edit.select(if extend { self.edit.anchor } else { at }, at);
+                self.goal_x = Some(x);
+            }
+            Action::Move { to, extend } => self.edit.move_caret(to, extend, PLATFORM, line),
+            Action::Delete(to) => self.edit.delete(to, PLATFORM, line),
+            Action::SelectAll => self.edit.select_all(),
+            Action::Copy | Action::Cut => if let Some(text) = self.edit.selected() {
+                input.send_to_clipboard(text);
+                if action == Action::Cut { self.edit.delete(Motion::CharLeft, PLATFORM, line); }
+            },
+            Action::Paste => if let Some(text) = input.get_from_clipboard() {
+                // A phrase copied with its line breaks and indents comes in as words.
+                let text = if self.lines > 1 { text.split_whitespace().collect::<Vec<_>>().join(" ") } else { text };
+                self.edit.paste(&text.chars().filter(|c| accepts(*c)).collect::<String>());
+            },
+            Action::Undo => self.edit.undo(),
+            Action::Redo => self.edit.redo(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -1584,54 +1692,86 @@ fn colour_from_hash(hash: &[u8; 32], is_online:bool) -> (u8, u8, u8, u8) {
     (h, s, v, 0xff).rgba()
 }
 
-fn roster_member_identity(member: &WalletRosterMember) -> (&'static str, String, String, String) {
-    if let Some(address) = member.finalizer_address.filter(|address| address.pub_key == member.pub_key && address.verify()) {
-        let full = address.encode();
-        let prefix = "zfinv1";
-        let unique = &full["zfinv1".len()..];
-        let label = format!("{}..{}", &unique[..10], &unique[unique.len() - 10..]);
-        let tooltip = format!("Finalizer address {full}");
-        (prefix, label, full, tooltip)
+/// A finalizer as the wallet names it. With an address: the address's prefix through its
+/// separator `1` (`prefix`, drawn small), then the rest (`body`), of which a person compares
+/// the two ends, written for the node's network. Without one, or before the node has named its
+/// network: the identity, in `body`. `copy` and `tooltip` hold the whole text.
+struct FinalizerName {
+    prefix:  String,
+    body:    String,
+    copy:    String,
+    tooltip: String,
+}
+
+/// The characters each end of an address's body keeps where there is room, and the fewest it
+/// keeps before the name is cut at its end instead.
+const ADDRESS_END_CHARS:     usize = 10;
+const ADDRESS_END_CHARS_MIN: usize = 4;
+
+fn finalizer_name(pub_key: PubKeyID, address: Option<wallet::bft::FinalizerAddress>, network: Option<NetworkType>) -> FinalizerName {
+    if let Some(address) = address && let Some(network) = network {
+        let full = wallet::finalizer_address_text(&address, network);
+        // Bech32's separator is the last `1`; the prefix holds none.
+        let split = full.rfind('1').map_or(0, |i| i + 1);
+        FinalizerName {
+            prefix:  full[..split].to_string(),
+            body:    full[split..].to_string(),
+            tooltip: format!("Finalizer address {full}"),
+            copy:    full,
+        }
     } else {
-        let pk = member.pub_key.to_string();
-        let label = format!("Unknown (raw pk: {pk})");
-        let tooltip = format!("Finalizer address unknown (raw pk: {pk})");
-        ("", label, pk, tooltip)
+        let pk = pub_key.to_string();
+        FinalizerName {
+            prefix:  String::new(),
+            body:    format!("Unknown (identity: {pk})"),
+            tooltip: format!("Finalizer address unknown (identity: {pk})"),
+            copy:    pk,
+        }
     }
 }
 
-fn finalizer_identity(pub_key: PubKeyID, address: Option<wallet::bft::FinalizerAddress>) -> (&'static str, String, String, String) {
-    roster_member_identity(&WalletRosterMember {
-        pub_key,
-        voting_power: 0,
-        txids: Vec::new(),
-        finalizer_address: address,
-    })
+/// An address's body with only `n` characters at each end.
+fn address_body_ends(body: &str, n: usize) -> String {
+    let chars: Vec<char> = body.chars().collect();
+    if chars.len() <= 2 * n + 2 { return body.to_string(); }
+    let head: String = chars[..n].iter().collect();
+    let tail: String = chars[chars.len() - n..].iter().collect();
+    format!("{head}..{tail}")
 }
 
-/// The roster row as one string: `zfinv1` plus the truncated unique part, or the unknown label.
-fn finalizer_identity_inline(pub_key: &PubKeyID, address: Option<wallet::bft::FinalizerAddress>) -> String {
-    let (prefix, label, _, _) = finalizer_identity(*pub_key, address);
-    if prefix.is_empty() { label } else { format!("{prefix}{label}") }
+/// `name` in `max_w`: the prefix to draw small (empty where there is none, or no room for it),
+/// and the body. An address keeps both ends of its body, as many characters of each as fit up
+/// to [ADDRESS_END_CHARS]. Where not even [ADDRESS_END_CHARS_MIN] fit beside the prefix, the
+/// prefix gives way first, as every address on one network shares it. The unknown label is cut
+/// at its end.
+fn finalizer_name_fit<'a>(ui: &mut Context, name: &'a FinalizerName, h: f32, max_w: f32) -> (&'a str, String) {
+    if name.prefix.is_empty() { return ("", fit_text(ui, &name.body, Mono, h, max_w)); }
+    let prefix_w = ui.draw().measure_text_line(Mono, ui.scale(TEXT_SMALL), &name.prefix);
+    for (prefix, room) in [(name.prefix.as_str(), max_w - prefix_w), ("", max_w)] {
+        for n in (ADDRESS_END_CHARS_MIN..=ADDRESS_END_CHARS).rev() {
+            let label = address_body_ends(&name.body, n);
+            if ui.draw().measure_text_line(Mono, h, &label) <= room { return (prefix, label); }
+        }
+    }
+    ("", fit_text(ui, &address_body_ends(&name.body, ADDRESS_END_CHARS_MIN), Mono, h, max_w))
+}
+
+/// The name as one string, for tooltips and history rows.
+fn finalizer_name_inline(pub_key: &PubKeyID, address: Option<wallet::bft::FinalizerAddress>, network: Option<NetworkType>) -> String {
+    let name = finalizer_name(*pub_key, address, network);
+    if name.prefix.is_empty() { name.body } else { format!("{}{}", name.prefix, address_body_ends(&name.body, ADDRESS_END_CHARS)) }
 }
 
 fn shown_finalizer(
     addresses: &HashMap<PubKeyID, wallet::bft::FinalizerAddress>,
     pk: &PubKeyID,
     address: Option<wallet::bft::FinalizerAddress>,
+    network: Option<NetworkType>,
 ) -> String {
-    finalizer_identity_inline(pk, address.or_else(|| addresses.get(pk).copied()))
+    finalizer_name_inline(pk, address.or_else(|| addresses.get(pk).copied()), network)
 }
 
-fn remember_finalizer_address(map: &mut HashMap<PubKeyID, wallet::bft::FinalizerAddress>, address: Option<wallet::bft::FinalizerAddress>) {
-    let Some(address) = address else { return };
-    if map.contains_key(&address.pub_key) { return; }
-    if address.verify() {
-        map.insert(address.pub_key, address);
-    }
-}
-
-/// Small `zfinv1` prefix plus the truncated unique part, matching the roster row.
+/// The address's prefix drawn small, then its body (or the unknown label), as a roster row has it.
 fn ui_roster_identity_text(ui: &Context, data: &mut UiData, prefix: &str, label: &str, colour: (u8, u8, u8, u8), label_h: f32) {
     if !prefix.is_empty() {
         ui.text(frame_strf!(data, "{}", prefix), TextDecl { font: Mono, colour, h: ui.scale(TEXT_SMALL), wrap: Wrap::None, align: AlignX::Left, ..TextDecl });
@@ -1686,7 +1826,7 @@ fn finalizer_is_online(pub_key: PubKeyID, bft_status: &wallet::TFLRecencyStatus,
 }
 
 
-pub fn finalizer_ratio_bar(ui: &mut Context, data: &mut UiData, bft_status: &wallet::TFLRecencyStatus, finalizers: &[WalletRosterMember], total_val: u64, height:u32, seconds_since_connected:u64, filters:&FinalizerFilters, id:ui::Id, is_real_finalizers: bool) {
+pub fn finalizer_ratio_bar(ui: &mut Context, data: &mut UiData, bft_status: &wallet::TFLRecencyStatus, finalizers: &[WalletRosterMember], total_val: u64, height:u32, seconds_since_connected:u64, filters:&FinalizerFilters, id:ui::Id, is_real_finalizers: bool, network: Option<NetworkType>) {
     let mut rem_hovered = false;
     let finalizer_pill_rad = ui.scale(8.0);
     if finalizers.len() > 0 && total_val > 0 && let _ = elem().decl(Decl {
@@ -1789,8 +1929,8 @@ pub fn finalizer_ratio_bar(ui: &mut Context, data: &mut UiData, bft_status: &wal
                     let online_str = if recency_unknown(bft_status) { "status N/A" } else { ["OFFLINE", "ONLINE"][is_online as usize] };
                     if is_real_finalizers{
                         let bank = bank_balance(&data.finalizer_banks, &finalizer.pub_key);
-                        let name = finalizer_identity_inline(&finalizer.pub_key, finalizer.finalizer_address);
-                        set_tooltip_text!(data, "{}  {}  {} cTAZ    {:.2}%    commission bank: {} cTAZ", name, online_str, str_from_ctaz(finalizer.voting_power), 100.0*pct, str_from_ctaz(bank));
+                        let name = finalizer_name_inline(&finalizer.pub_key, finalizer.finalizer_address, network);
+                        set_tooltip_text!(data, "{}  {}  {} cTAZ    {:.2}%    finalizer rewards: {} cTAZ", name, online_str, str_from_ctaz(finalizer.voting_power), 100.0*pct, str_from_ctaz(bank));
                         data.tooltip_font = Mono;
                     } else {
                         set_tooltip_text!(data, "Total: {}  {} cTAZ    {:.2}%", str_from_ctaz(finalizer.voting_power), online_str, 100.0*pct);
@@ -1906,7 +2046,7 @@ pub fn ui_left_pane(ui: &mut Context,
     if *tab_id == tab_id_miner_wallet {
         ui.modal = Modal::None;
     }
-    if ui.modal != Modal::Unstake && ui.modal != Modal::Retarget {
+    if ui.modal != Modal::Unstake && ui.modal != Modal::Redelegate {
         for open_id in data.edit_stake_openables.drain(..) {
             data.openables.remove(&open_id);
         }
@@ -1915,46 +2055,59 @@ pub fn ui_left_pane(ui: &mut Context,
     const deemph_mul: f32 = 0.6;
     let grey: (u8, u8, u8, u8) = WHITE.mul(deemph_mul);
 
-    let is_staking_day = viz.bc_tip_height % STAKING_PERIOD < STAKING_DAY_WINDOW;
+    let tip_h = viz.bc_tip_height;
+    let is_staking_day = tip_h >= STAKING_FROM_H && tip_h % STAKING_PERIOD < STAKING_DAY_WINDOW;
+    let syncing = viz.node_sync.target.height().is_some();
+    let no_staking_tooltip = |action: &str| {
+        if tip_h >= STAKING_FROM_H || tip_h == 0 { // A tip of 0 is unknown.
+            format!("You can only {action} during Staking Day.")
+        } else if syncing { // The tip is an old one, so the time left cannot be told from it.
+            format!("Staking has not opened yet. It opens at block {STAKING_FROM_H}.")
+        } else {
+            format!("Staking has not opened yet. It opens at block {STAKING_FROM_H}, in {}.", str_from_blocks(STAKING_FROM_H - tip_h))
+        }
+    };
     data.finalizer_banks = viz.finalizer_banks.clone();
 
     // USER STAKING POSITIONS
     // TODO: phillip audaciously deleted the accumulated bond amount field, bring that back
-    // Verified zfinv1 capabilities for names in this pane. A key's address is
-    // deterministic, so the first source that verifies wins: this wallet's stake
-    // txs, then the BFT roster, then the PoW-tip roster.
+    // The addresses that name finalizers in this pane, by the identity each names. The first
+    // source wins: this wallet's stake txs, then the BFT roster, then the PoW-tip roster. A tx's
+    // address names an identity only once the node has named its chain, and only where its
+    // stamp passes there; a roster's comes paired with its identity.
+    let chain = wallet_state.lock().unwrap().chain;
+    let network = chain.map(|chain| chain.network);
     let mut finalizer_addresses: HashMap<PubKeyID, wallet::bft::FinalizerAddress> = HashMap::new();
     let mut staked_roster_unbonded: Vec<(wallet::bft::BondKey, u64 /* unbonded height */, u64 /* current estimated */)>;
     let mut staked_roster_bonded: Vec<(wallet::bft::BondKey, PubKeyID /* target finalizer */, u64 /* current estimated */)>;
+    let staked_roster_burned: Vec<(wallet::bft::BondKey, u64 /* last seen */)>;
     let mut bonded_finalizers = Vec::<WalletRosterMember>::new();
     let (mut total_bonded, mut total_unbonded) = (0, 0);
     {
-        let mut address_candidates: Vec<wallet::bft::FinalizerAddress> = Vec::new();
+        let mut address_candidates: Vec<(PubKeyID, wallet::bft::FinalizerAddress)> = Vec::new();
         {
             let lock = wallet_state.lock().unwrap();
-            for tx in lock.user_txs.iter().chain(lock.miner_txs.iter()) {
-                if let Some(action) = tx.staking_action {
-                    if let Some(address) = action.target_finalizer_address() { address_candidates.push(address); }
-                    if let Some(address) = action.from_finalizer_address() { address_candidates.push(address); }
-                }
-            }
-            for tx in lock.user_local_txs.iter().chain(lock.miner_local_txs.iter()) {
-                if let Some(action) = tx.staking_action {
-                    if let Some(address) = action.target_finalizer_address() { address_candidates.push(address); }
-                    if let Some(address) = action.from_finalizer_address() { address_candidates.push(address); }
+            if let Some(chain_id) = chain.as_ref().map(|chain| &chain.id) {
+                for tx in lock.user_txs.iter().chain(lock.miner_txs.iter()).chain(lock.user_local_txs.iter()).chain(lock.miner_local_txs.iter()) {
+                    if let Some(action) = &tx.staking_action {
+                        for address in [action.target_finalizer_address(), action.from_finalizer_address()].into_iter().flatten() {
+                            if let Some(identity) = address.checked_identity(chain_id) { address_candidates.push((identity, address)); }
+                        }
+                    }
                 }
             }
             for member in &lock.roster {
-                if let Some(address) = member.finalizer_address { address_candidates.push(address); }
+                if let Some(address) = member.finalizer_address { address_candidates.push((member.pub_key, address)); }
             }
             staked_roster_unbonded = lock.stake_positions_unbonded.iter().map(|(bond, latest_zats, unbonded_h)| (bond.pk, *unbonded_h as u64, *latest_zats)).collect();
             staked_roster_bonded = lock.stake_positions_bonded.iter().map(|(bond, finalizer, latest_zats)| (bond.pk, *finalizer, *latest_zats)).collect();
+            staked_roster_burned = lock.stake_positions_burned.iter().map(|(bond, latest_zats)| (bond.pk, *latest_zats)).collect();
         }
         for member in &viz.bc_tip_roster {
-            if let Some(address) = member.finalizer_address { address_candidates.push(address); }
+            if let Some(address) = member.finalizer_address { address_candidates.push((member.pub_key, address)); }
         }
-        for address in address_candidates {
-            remember_finalizer_address(&mut finalizer_addresses, Some(address));
+        for (identity, address) in address_candidates {
+            finalizer_addresses.entry(identity).or_insert(address);
         }
 
         staked_roster_unbonded.sort_by_key(|x| (x.1, std::cmp::Reverse(x.2)));
@@ -2135,6 +2288,51 @@ pub fn ui_left_pane(ui: &mut Context,
                 button_ex(ui, id, label, enabled)
             };
 
+            // The Stake and Redelegate dialogs' finalizer address: the pasted address, short and
+            // whole on hover; the button that pastes one; and under the button, where the hand
+            // is, why the address cannot be staked to. An address is checked on the node's
+            // chain, so until the node names its chain nothing can be pasted, and the reason
+            // says so. Returns the address once it passes.
+            let finalizer_address_field = |ui: &mut Context, data: &mut UiData| -> Option<wallet::bft::FinalizerAddress> {
+                // Decoded each frame, not cached: it costs one hash, and it gates the stake.
+                let decoded = chain.map(|chain| wallet::decode_finalizer_address(&data.stake_address, &chain));
+                let address = decoded.as_ref().and_then(|decoded| decoded.as_ref().ok().copied());
+                let h = ui.scale(TEXT_BODY);
+                let line_id = id("Pasted Finalizer Address");
+                if let _ = elem().decl(Decl { id: line_id, direction: LeftToRight, align: Center, width: grow!(), height: fit!(), ..Decl }) {
+                    if data.stake_address.is_empty() {
+                        ui.text("No finalizer address pasted", TextDecl { h, colour: WHITE.mul(0.6), align: AlignX::Center, ..TextDecl });
+                    } else if let Some(address) = address {
+                        let name = finalizer_name(PubKeyID([0; 32]), Some(address), network);
+                        let (prefix, label) = finalizer_name_fit(ui, &name, h, ui.left_pane_px - ui.scale(64.0));
+                        ui_roster_identity_text(ui, data, prefix, &label, WHITE, h);
+                    } else {
+                        ui.text(frame_strf!(data, "{}", abbreviate_ends(&data.stake_address, 8)), TextDecl { font: Mono, h, colour: WHITE, align: AlignX::Center, ..TextDecl });
+                    }
+                }
+                if let Some(address) = address && ui.hovered(line_id) {
+                    set_tooltip_text!(data, "{}", finalizer_name(PubKeyID([0; 32]), Some(address), network).copy);
+                    data.tooltip_wrap = Wrap::None;
+                    data.tooltip_font = Mono;
+                }
+                if button(ui, "Paste Address", chain.is_some()) {
+                    if let Some(text) = ui.input().get_from_clipboard() {
+                        data.stake_address = pasted_address(&text);
+                    }
+                }
+                // The reason's room is kept when there is none, so pasting moves nothing: the
+                // dialog is centred on its height, and the button would leave the pointer. The
+                // least height counts the padding.
+                if let _ = elem().decl(Decl { width: grow!(), height: fit!(REASON_LINES * h + child_gap), padding: (0.0, 0.0, 0.0, child_gap), align: Top, ..Decl }) {
+                    match &decoded {
+                        None => ui.text("Waiting for the node: a finalizer address is checked against its chain.", TextDecl { h, colour: WHITE.mul(0.6), align: AlignX::Center, ..TextDecl }),
+                        Some(Err(reason)) if !data.stake_address.is_empty() => ui.text(frame_strf!(data, "{}", reason), TextDecl { h, colour: (0xff, 0xaf, 0x0e, 0xff), align: AlignX::Center, ..TextDecl }),
+                        Some(_) => {}
+                    }
+                }
+                address
+            };
+
             match ui.modal {
                 Modal::None => {}
                 Modal::Jump => {
@@ -2249,14 +2447,7 @@ pub fn ui_left_pane(ui: &mut Context,
                             // New version: TODO: finish
                             let send_address_id = id("Send Address Textbox");
                             if data.send_address.len() != 0 {
-                                let send_address_buf: Vec<char> = data.send_address.chars().collect();
-                                let textbox_state = data.textboxes.entry(send_address_id.id).or_default();
-                                if textbox_state.text_buf != send_address_buf {
-                                    textbox_state.text_buf = send_address_buf;
-                                    let len = textbox_state.text_buf.len();
-                                    textbox_state.selection.0 = textbox_state.selection.0.min(len);
-                                    textbox_state.selection.1 = textbox_state.selection.1.min(len);
-                                }
+                                data.textboxes.entry(send_address_id.id).or_default().edit.set_text(&data.send_address);
                             }
                             if let _ = elem().decl(Decl {
                                 width: grow!(),
@@ -2273,12 +2464,7 @@ pub fn ui_left_pane(ui: &mut Context,
                             if button(ui, "Paste Address", true) {
                                 if let Some(text) = ui.input().get_from_clipboard() {
                                     data.send_address = pasted_address(&text);
-                                    let send_address_buf: Vec<char> = data.send_address.chars().collect();
-                                    let textbox_state = data.textboxes.entry(send_address_id.id).or_default();
-                                    textbox_state.text_buf = send_address_buf;
-                                    let len = textbox_state.text_buf.len();
-                                    textbox_state.selection.0 = len;
-                                    textbox_state.selection.1 = len;
+                                    data.textboxes.entry(send_address_id.id).or_default().edit.set_text(&data.send_address);
                                 }
                             }
                         }
@@ -2467,14 +2653,7 @@ pub fn ui_left_pane(ui: &mut Context,
                             } else {
                                 // TODO: finish new version
                                 let recv_address_id = id("Receive Address Textbox");
-                                let recv_address_buf: Vec<char> = ua.chars().collect();
-                                {
-                                    let textbox_state = data.textboxes.entry(recv_address_id.id).or_default();
-                                    textbox_state.text_buf = recv_address_buf.clone();
-                                    let len = textbox_state.text_buf.len();
-                                    textbox_state.selection.0 = textbox_state.selection.0.min(len);
-                                    textbox_state.selection.1 = textbox_state.selection.1.min(len);
-                                }
+                                data.textboxes.entry(recv_address_id.id).or_default().edit.set_text(ua);
                                 if let _ = elem().decl(Decl {
                                     width: grow!(),
                                     height: fit!(),
@@ -2487,13 +2666,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                         TextDecl { font: Mono, h: ui.scale(TEXT_BODY), colour: WHITE, align: AlignX::Left, ..TextDecl },
                                     );
                                 }
-                                {
-                                    let textbox_state = data.textboxes.entry(recv_address_id.id).or_default();
-                                    textbox_state.text_buf = recv_address_buf;
-                                    let len = textbox_state.text_buf.len();
-                                    textbox_state.selection.0 = textbox_state.selection.0.min(len);
-                                    textbox_state.selection.1 = textbox_state.selection.1.min(len);
-                                }
+                                data.textboxes.entry(recv_address_id.id).or_default().edit.set_text(ua);
                             }
 
                             if button(ui, "Copy Address", true) {
@@ -2506,13 +2679,13 @@ pub fn ui_left_pane(ui: &mut Context,
                 }
 
                 Modal::ConvertRewards => {
-                    title_bar(ui, true, "Convert Commission", id("Convert Rewards Title Bar"));
+                    title_bar(ui, true, "Convert Finalizer Reward", id("Convert Rewards Title Bar"));
 
                     let my_pk = viz.my_finalizer_pk;
                     let available = bank_balance(&data.finalizer_banks, &my_pk);
 
                     ui.text(frame_strf!(data, "Available: {} cTAZ", str_from_ctaz(available)), TextDecl { font: Mono, h: ui.scale(TEXT_BODY), colour: WHITE, align: AlignX::Center, ..TextDecl });
-                    ui.text("Moves earned commission into a new bond targeting your own finalizer. Allowed at any height.", TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE.mul(0.6), align: AlignX::Center, ..TextDecl });
+                    ui.text("Moves finalizer rewards into a new bond targeting your own finalizer. Allowed at any height.", TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE.mul(0.6), align: AlignX::Center, ..TextDecl });
 
                     // spacer
                     if let _ = elem().decl(Decl { width: grow!(), height: fixed!(ui.scale(8.0)), ..Default::default() }) {}
@@ -2538,7 +2711,7 @@ pub fn ui_left_pane(ui: &mut Context,
                     if !data.convert_amount.is_empty() && parsed.is_none() {
                         ui.text("Enter a number of cTAZ, e.g. 1.5", TextDecl { h: ui.scale(TEXT_BODY), colour: (0xff, 0xaf, 0x0e, 0xff), align: AlignX::Center, ..TextDecl });
                     } else if parsed.map_or(false, |z| z > available) {
-                        ui.text("More than the available commission.", TextDecl { h: ui.scale(TEXT_BODY), colour: (0xff, 0xaf, 0x0e, 0xff), align: AlignX::Center, ..TextDecl });
+                        ui.text("More than the available finalizer rewards.", TextDecl { h: ui.scale(TEXT_BODY), colour: (0xff, 0xaf, 0x0e, 0xff), align: AlignX::Center, ..TextDecl });
                     } else if waiting {
                         ui.text("A staking transaction is already in flight.", TextDecl { h: ui.scale(TEXT_BODY), colour: (0xff, 0xaf, 0x0e, 0xff), align: AlignX::Center, ..TextDecl });
                     }
@@ -2570,30 +2743,13 @@ pub fn ui_left_pane(ui: &mut Context,
                 Modal::Stake => {
                     title_bar(ui, true, "Stake", id("Stake Title Bar"));
 
-                    if true {
-                        if data.stake_address.is_empty() {
-                            ui.text("No identity pasted", TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE.mul(0.6), align: AlignX::Center, ..TextDecl });
-                        } else {
-                            ui.text(frame_strf!(data, "{}", abbreviate_ends(&data.stake_address, 8)), TextDecl { font: Mono, h: ui.scale(TEXT_BODY), colour: WHITE, align: AlignX::Center, ..TextDecl });
-                        }
-                        if button(ui, "Paste Identity", true) {
-                            if let Some(text) = ui.input().get_from_clipboard() {
-                                data.stake_address = pasted_address(&text);
-                            }
-                        }
-
+                    let stake_target = if true {
+                        finalizer_address_field(ui, data)
                     } else {
                         // new version: TODO: finish
                         let stake_address_id = id("Stake Address Textbox");
                         if data.stake_address.len() != 0 {
-                            let stake_address_buf: Vec<char> = data.stake_address.chars().collect();
-                            let textbox_state = data.textboxes.entry(stake_address_id.id).or_default();
-                            if textbox_state.text_buf != stake_address_buf {
-                                textbox_state.text_buf = stake_address_buf;
-                                let len = textbox_state.text_buf.len();
-                                textbox_state.selection.0 = textbox_state.selection.0.min(len);
-                                textbox_state.selection.1 = textbox_state.selection.1.min(len);
-                            }
+                            data.textboxes.entry(stake_address_id.id).or_default().edit.set_text(&data.stake_address);
                         }
                         if let _ = elem().decl(Decl {
                             width: grow!(),
@@ -2610,18 +2766,11 @@ pub fn ui_left_pane(ui: &mut Context,
                         if button(ui, "Paste Identity", true) {
                             if let Some(text) = ui.input().get_from_clipboard() {
                                 data.stake_address = pasted_address(&text);
-                                let stake_address_buf: Vec<char> = data.stake_address.chars().collect();
-                                let textbox_state = data.textboxes.entry(stake_address_id.id).or_default();
-                                textbox_state.text_buf = stake_address_buf;
-                                let len = textbox_state.text_buf.len();
-                                textbox_state.selection.0 = len;
-                                textbox_state.selection.1 = len;
+                                data.textboxes.entry(stake_address_id.id).or_default().edit.set_text(&data.stake_address);
                             }
                         }
-                    }
-
-                    // spacer
-                    if let _ = elem().decl(Decl { width: grow!(), height: fixed!(ui.scale(16.0)), ..Default::default() }) {}
+                        None
+                    };
 
                     if (balance as u64) < ONE_cTAZ / 100 {
                         let colour = (0xff, 0xaf, 0x0e, 0xff);
@@ -2678,11 +2827,7 @@ pub fn ui_left_pane(ui: &mut Context,
                         //     ui.text("Insufficient funds. Try the faucet!", TextDecl { h: ui.scale(TEXT_BODY), colour, align: AlignX::Center, ..TextDecl });
                         // }
 
-                        if data.stake_address != data.stake_address_checked {
-                            data.stake_address_checked = data.stake_address.clone();
-                            data.stake_address_cap = wallet::bft::FinalizerAddress::decode(&data.stake_address).filter(|a| a.verify());
-                        }
-                        let hex_dest = data.stake_address_cap;
+                        let hex_dest = stake_target;
 
                         let can = is_staking_day && !waiting_for_stake_to_finalizer && hex_dest.is_some();
 
@@ -2709,7 +2854,7 @@ pub fn ui_left_pane(ui: &mut Context,
                             // TODO: finish new version
 
                             if !can && !is_staking_day && hover {
-                                set_tooltip_text!(data, "You can only stake during Staking Day.");
+                                set_tooltip_text!(data, "{}", no_staking_tooltip("stake"));
                             }
                             let stakes = [
                                 ("0.01", ONE_cTAZ / 100),
@@ -2768,44 +2913,28 @@ pub fn ui_left_pane(ui: &mut Context,
                         }
 
                         if !can && !is_staking_day && hover {
-                            set_tooltip_text!(data, "You can only stake during Staking Day.");
+                            set_tooltip_text!(data, "{}", no_staking_tooltip("stake"));
                         }
                     }
                 }
 
-                Modal::Retarget => {
-                    title_bar(ui, true, "Retarget Delegation Bond", id("Retarget Title Bar"));
+                Modal::Redelegate => {
+                    title_bar(ui, true, "Redelegate Bond", id("Redelegate Title Bar"));
 
-                    if data.stake_address.is_empty() {
-                        ui.text("No identity pasted", TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE.mul(0.6), align: AlignX::Center, ..TextDecl });
-                    } else {
-                        ui.text(frame_strf!(data, "{}", abbreviate_ends(&data.stake_address, 8)), TextDecl { font: Mono, h: ui.scale(TEXT_BODY), colour: WHITE, align: AlignX::Center, ..TextDecl });
-                    }
-                    if button(ui, "Paste Identity", true) {
-                        if let Some(text) = ui.input().get_from_clipboard() {
-                            data.stake_address = pasted_address(&text);
-                        }
-                    }
-
-                    // spacer
-                    if let _ = elem().decl(Decl { width: grow!(), height: fixed!(ui.scale(16.0)), ..Default::default() }) {}
+                    let redelegate_to = finalizer_address_field(ui, data);
 
                     if (balance as u64) < 10_000 {
                         let colour = (0xff, 0xaf, 0x0e, 0xff);
                         ui.text("Insufficient funds. Try the faucet!", TextDecl { h: ui.scale(TEXT_BODY), colour, align: AlignX::Center, ..TextDecl });
                     }
 
-                    if data.stake_address != data.stake_address_checked {
-                        data.stake_address_checked = data.stake_address.clone();
-                        data.stake_address_cap = wallet::bft::FinalizerAddress::decode(&data.stake_address).filter(|a| a.verify());
-                    }
-                    let hex_dest = data.stake_address_cap;
+                    let hex_dest = redelegate_to;
 
                     let can = hex_dest.is_some();
-                    let label = "Retarget";
+                    let label = "Redelegate";
                     let id = id(label);
                     if button_ex(ui, id, label, can) {
-                        wallet_state.lock().unwrap().retarget_bond(ui.retarget_modal_bond_key, hex_dest.unwrap());
+                        wallet_state.lock().unwrap().redelegate_bond(ui.redelegate_modal_bond_key, hex_dest.unwrap());
                         ui.modal = Modal::None;
                     }
                 }
@@ -2834,7 +2963,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                 ..Decl
                             }) {
                                 ui.text(ICON_EYE_OFF, TextDecl { font: Icons, colour: WHITE.mul(0.6), h: ui.scale(ICON_EMPTY), align: AlignX::Center, ..TextDecl });
-                                ui.text("You have not staked to any finalizers yet.", TextDecl { colour: WHITE.mul(0.6), h, align: AlignX::Center, ..TextDecl });
+                                ui.text(if staked_roster_burned.is_empty() { "You have not staked to any finalizers yet." } else { "You have no bonds left: a slash burned them." }, TextDecl { colour: WHITE.mul(0.6), h, align: AlignX::Center, ..TextDecl });
                             }
                         } else {
                             if staked_roster_unbonded.len() > 0 {
@@ -3059,7 +3188,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                 }
 
 
-                                finalizer_ratio_bar(ui, data, bft_status, &bonded_finalizers, total_bonded, height, seconds_since_connected, &filters, ui::id("Left Pane Ratio Bar"), true);
+                                finalizer_ratio_bar(ui, data, bft_status, &bonded_finalizers, total_bonded, height, seconds_since_connected, &filters, ui::id("Left Pane Ratio Bar"), true, network);
 
 
                                 if edit_stake_openable(ui, data, id, activated, true) {
@@ -3101,7 +3230,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                             let id = id_index(id_label, index);
                                             let header_hovered = ui.hovered(id);
                                             is_hovered |= header_hovered;
-                                            let (address_prefix, address_label, _, address_tooltip) = finalizer_identity(finalizer, finalizer_addresses.get(&finalizer).copied());
+                                            let name = finalizer_name(finalizer, finalizer_addresses.get(&finalizer).copied(), network);
 
                                             let colour = BUTTON_GREY.mul(0.6);
 
@@ -3140,12 +3269,12 @@ pub fn ui_left_pane(ui: &mut Context,
                                                 let pct = 100.0 * (total_bonded_to_finalizer as f64 / total_bonded as f64);
                                                 let amount = frame_strf!(data, "{} cTAZ", str_from_ctaz(total_bonded_to_finalizer)).clone();
                                                 let share = frame_strf!(data, "({:.2}%)", pct).clone();
-                                                let label = {
+                                                let (prefix, label) = {
                                                     let small = ui.scale(TEXT_SMALL);
                                                     let draw = ui.draw();
-                                                    let used = draw.measure_text_line(Mono, small, &amount).max(draw.measure_text_line(Mono, small, &share)) + draw.measure_text_line(Mono, small, address_prefix);
+                                                    let used = draw.measure_text_line(Mono, small, &amount).max(draw.measure_text_line(Mono, small, &share));
                                                     let label_w = ui.left_pane_px - ui.scale(224.0) - used;
-                                                    fit_text(ui, &address_label, Mono, h, label_w)
+                                                    finalizer_name_fit(ui, &name, h, label_w)
                                                 };
 
                                                 let (chip_icon_colour, chip_icon) = if is_online {
@@ -3165,7 +3294,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                                     clip: ClipX,
                                                     ..Decl
                                                 }) {
-                                                    ui_roster_identity_text(ui, data, address_prefix, &label, text_colour, h);
+                                                    ui_roster_identity_text(ui, data, prefix, &label, text_colour, h);
                                                 }
                                                 let colour = (0xff, 0xaf, 0x0e, 0xff);
                                                 if let _ = elem().decl(Decl { direction: TopToBottom, align: Right, width: fit!(), height: fit!(), ..Decl }) {
@@ -3175,7 +3304,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                             }
 
                                             if header_hovered {
-                                                set_tooltip_text!(data, "{}", address_tooltip);
+                                                set_tooltip_text!(data, "{}", name.tooltip);
                                                 data.tooltip_wrap = Wrap::None;
                                                 data.tooltip_font = Mono;
                                             }
@@ -3224,12 +3353,12 @@ pub fn ui_left_pane(ui: &mut Context,
                                                     wallet_state.lock().unwrap().unstake_from_finalizer(bond_key);
                                                 }
                                                 if !can && !is_staking_day && ui.hovered(id) {
-                                                    set_tooltip_text!(data, "You can only unstake during Staking Day.");
+                                                    set_tooltip_text!(data, "{}", no_staking_tooltip("unstake"));
                                                 }
                                             }
                                             // left-right icon
                                             if let _ = elem().decl(Decl {
-                                                id: id_index("Retarget Roster Member Right Icon", index as u32),
+                                                id: id_index("Redelegate Roster Member Right Icon", index as u32),
                                                 height: fit!(),
                                                 width: fixed!(ui.scale(32.0)),
                                                 direction: TopToBottom,
@@ -3237,10 +3366,10 @@ pub fn ui_left_pane(ui: &mut Context,
                                                 ..Decl
                                             }) {
                                                 let (icon, icon_hovered) = (ICON_MOVE, ICON_RESIZE_FULL_ALT);
-                                                let id = id_index("Retarget Button", index as u32);
+                                                let id = id_index("Redelegate Button", index as u32);
                                                 if modal_clickable_icon(ui, child_gap, id, icon, icon_hovered, true) {
-                                                    ui.modal = Modal::Retarget;
-                                                    ui.retarget_modal_bond_key = bond_key;
+                                                    ui.modal = Modal::Redelegate;
+                                                    ui.redelegate_modal_bond_key = bond_key;
                                                 }
                                             }
 
@@ -3467,9 +3596,9 @@ pub fn ui_left_pane(ui: &mut Context,
             let (mut txs, locals, local_n) = {
                 let state = wallet_state.lock().unwrap();
                 if *tab_id == tab_id_user_wallet {
-                    (state.user_txs.clone(), state.user_local_txs, state.user_local_txs_n)
+                    (state.user_txs.clone(), state.user_local_txs.clone(), state.user_local_txs_n)
                 } else {
-                    (state.miner_txs.clone(), state.miner_local_txs, state.miner_local_txs_n)
+                    (state.miner_txs.clone(), state.miner_local_txs.clone(), state.miner_local_txs_n)
                 }
             };
             // A local (proposed) transaction the wallet's own list already holds, as a faucet
@@ -3477,7 +3606,7 @@ pub fn ui_left_pane(ui: &mut Context,
             for i in 0..local_n {
                 let unbuilt = locals[i].txid == zcash_protocol::TxId::from_bytes([0; 32]);
                 if unbuilt || !txs.iter().any(|tx| tx.txid == locals[i].txid) {
-                    txs.push(locals[i]);
+                    txs.push(locals[i].clone());
                 }
             }
             txs.reverse();
@@ -3659,8 +3788,15 @@ pub fn ui_left_pane(ui: &mut Context,
 
                             icon_colour = icon_colour.mul(deemph_mul);
 
+                            // The bond this transaction made, if a slash burned it: its last value.
+                            let burned_zats = tx.staking_action.as_ref()
+                                .filter(|_| tx_is_in_block && matches!(tx.kind(), WalletTxKind::Stake | WalletTxKind::ConvertReward))
+                                .and_then(|action| staked_roster_burned.iter().find(|(bond_key, _)| *bond_key == action.bond_key()))
+                                .map(|&(_, zats)| zats);
+
                             // @todo colors
                             let amount_colour = match tx.kind() {
+                                _ if burned_zats.is_some() => crate::gui::style::RED,
                                 WalletTxKind::Send    => (0xec, 0x27, 0x3f, 0xff),
                                 WalletTxKind::Stake | WalletTxKind::ConvertReward => (0xff, 0xaf, 0x0e, 0xff),
                                 WalletTxKind::Receive | WalletTxKind::ClaimUnstake | WalletTxKind::Mine => (0x5a, 0xb5, 0x52, 0xff),
@@ -3672,11 +3808,11 @@ pub fn ui_left_pane(ui: &mut Context,
                                 let all = tx.totals(true);
                                 let all_no_bond = tx.totals(false);
                                 let (show_val, prefix, zats) = match tx.kind() {
-                                    WalletTxKind::BeginUnstake | WalletTxKind::Retarget => (false, "", 0), // fee-only
+                                    WalletTxKind::BeginUnstake | WalletTxKind::Redelegate => (false, "", 0), // fee-only
 
                                     WalletTxKind::Send  => (true, "-", all.sent_zats.into_u64().saturating_sub(all.recv_zats.into_u64())),
-                                    // the bond value: for Convert it came from the bank, not from our notes
-                                    WalletTxKind::Stake | WalletTxKind::ConvertReward => (true, "",  WalletTxPart::from_staking_action(tx.staking_action).recv_zats.into_u64()), // aka bond.recv_zats
+                                    // the bond value: for ConvertFinalizerReward it came from the bank, not from our notes
+                                    WalletTxKind::Stake | WalletTxKind::ConvertReward => (true, "",  WalletTxPart::from_staking_action(&tx.staking_action).recv_zats.into_u64()), // aka bond.recv_zats
 
                                     WalletTxKind::SelfSend     => (true, "",  all.recv_zats.into_u64()),
                                     WalletTxKind::Shield       => (true, "",  all.recv_zats.into_u64()),
@@ -3714,6 +3850,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                     animated_loading_icon(ui)
                                 } else {
                                     match tx.kind() {
+                                        _ if burned_zats.is_some() => ICON_CANCEL,
                                         WalletTxKind::Send         => ICON_UP_SMALL,
                                         WalletTxKind::SelfSend     => ICON_DOWN_SMALL,
                                         WalletTxKind::Receive      => ICON_DOWN_SMALL,
@@ -3724,7 +3861,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                         WalletTxKind::Shield       => ICON_SHIELD,
                                         WalletTxKind::Stake        => ICON_LINK_1,
                                         WalletTxKind::BeginUnstake => ICON_LINK_EXT_ALT,
-                                        WalletTxKind::Retarget     => ICON_MOVE,
+                                        WalletTxKind::Redelegate     => ICON_MOVE,
                                         WalletTxKind::ClaimUnstake => ICON_UNLINK,
                                         WalletTxKind::ConvertReward => ICON_LINK_1,
                                     }
@@ -3759,23 +3896,30 @@ pub fn ui_left_pane(ui: &mut Context,
                                     WalletTxKind::Shield        => if tx_is_in_block { "Shielded"  } else { "Shielding..." },
                                     WalletTxKind::Stake         => if tx_is_in_block { "Staked"    } else { "Staking..."   },
                                     WalletTxKind::BeginUnstake  => if tx_is_in_block { "Unstaked"  } else { "Unstaking..." },
-                                    WalletTxKind::Retarget      => if tx_is_in_block { "Moved Delegation"  } else { "Moving Delegation..." },
+                                    WalletTxKind::Redelegate    => if tx_is_in_block { "Redelegated"  } else { "Redelegating..." },
                                     WalletTxKind::ClaimUnstake  => if tx_is_in_block { "Withdrawn"  } else { "Withdrawing..." },
-                                    WalletTxKind::ConvertReward => if tx_is_in_block { "Converted To Bond" } else { "Converting To Bond..." },
+                                    WalletTxKind::ConvertReward => if tx_is_in_block { "Converted" } else { "Converting..." },
                                 };
 
                                 let label_str = 'get_label: {
                                     if tx_is_in_block {
-                                        // NOTE: this assumes that objects maintain bond keys after retargeting
-                                        if let Some(staking_action) = tx.staking_action {
-                                            let sent_stake = (tx_kind == WalletTxKind::Stake || tx_kind == WalletTxKind::Retarget || tx_kind == WalletTxKind::ConvertReward);
-                                            let target_name = shown_finalizer(&finalizer_addresses, &staking_action.target_finalizer_pk(), staking_action.target_finalizer_address());
+                                        // NOTE: this assumes that objects maintain bond keys after redelegating
+                                        if let Some(staking_action) = &tx.staking_action {
+                                            let sent_stake = (tx_kind == WalletTxKind::Stake || tx_kind == WalletTxKind::Redelegate || tx_kind == WalletTxKind::ConvertReward);
+                                            // Stake positions come only once the node has named its chain, so with none
+                                            // there is no bond to compare the nil identity with.
+                                            let target_pk = chain.map_or(PubKeyID([0; 32]), |chain| staking_action.target_finalizer(&chain.id));
+                                            let target_name = shown_finalizer(&finalizer_addresses, &target_pk, staking_action.target_finalizer_address(), network);
+
+                                            if let Some(zats) = burned_zats {
+                                                break 'get_label frame_strf!(data, "Burned by a slash, was {} cTAZ, {} @ {} to {}", str_from_ctaz(zats), label.to_lowercase(), tx_h.0, target_name);
+                                            }
 
                                             if sent_stake {
                                                 for bond in &staked_roster_bonded {
                                                     if bond.0 == staking_action.bond_key() {
-                                                        break 'get_label if bond.1 != staking_action.target_finalizer_pk() {
-                                                            frame_strf!(data, "{} @ {} to {} (moved to {}), now {} cTAZ", label, tx_h.0, target_name, shown_finalizer(&finalizer_addresses, &bond.1, None), str_from_ctaz(bond.2))
+                                                        break 'get_label if bond.1 != target_pk {
+                                                            frame_strf!(data, "{} @ {} to {} (moved to {}), now {} cTAZ", label, tx_h.0, target_name, shown_finalizer(&finalizer_addresses, &bond.1, None, network), str_from_ctaz(bond.2))
                                                         } else {
                                                             frame_strf!(data, "{} @ {} to {}, now {} cTAZ", label, tx_h.0, target_name, str_from_ctaz(bond.2))
                                                         };
@@ -3792,7 +3936,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                             // TODO: compress
                                             if tx_kind == WalletTxKind::ClaimUnstake {
                                                 // NOTE: ignoring fee
-                                                let b = WalletTxPart::from_staking_action(tx.staking_action);
+                                                let b = WalletTxPart::from_staking_action(&tx.staking_action);
                                                 break 'get_label frame_strf!(data, "{} @ {}", label, tx_h.0);
                                             }
 
@@ -3935,6 +4079,7 @@ pub fn ui_right_pane(ui: &mut Context,
                  dummy_2: &mut Id) {
 
     let bft_status = &viz.bft_recency_status;
+    let network = wallet_state.lock().unwrap().chain.map(|chain| chain.network);
     // Finalizers signed two blocks at one height. BFT keeps running on the block this node
     // decided, so nothing else would show it.
     for conflict in &bft_status.conflicts {
@@ -4068,7 +4213,7 @@ pub fn ui_right_pane(ui: &mut Context,
             height: fit!(),
             ..Decl
         }) {
-            let recv_address = viz.my_finalizer_address.filter(|address| address.verify()).map(|address| address.encode());
+            let my_name = finalizer_name(viz.my_finalizer_pk, viz.my_finalizer_address, network);
 
             let identity_row_id = id("Your Finalizer Identity");
             if let _ = elem().decl(Decl {
@@ -4082,11 +4227,17 @@ pub fn ui_right_pane(ui: &mut Context,
             }) {
                 let copy_w = ui.scale(64.0);
                 if let _ = elem().decl(Decl { direction: TopToBottom, child_gap: ui.scale(2.0), width: grow!(), height: fit!(), ..Decl }) {
-                    ui.text("Your finalizer identity", TextDecl { h: ui.scale(TEXT_SMALL), wrap: Wrap::None, colour: WHITE.mul(0.6), align: AlignX::Left, ..TextDecl });
-                    let identity = recv_address.as_ref().map(|address| format!("{}..{}", &address[..14], &address[address.len()-10..]))
-                        .unwrap_or_else(|| { let pk = viz.my_finalizer_pk.to_string(); format!("Unknown (pk {}..{})", &pk[..8], &pk[pk.len()-8..]) });
-                    let identity = fit_text(ui, &identity, Mono, ui.scale(TEXT_BODY), inner_w - copy_w - ui.scale(8.0));
-                    ui.text(frame_strf!(data, "{}", identity), TextDecl { font: Mono, h: ui.scale(TEXT_BODY), wrap: Wrap::None, colour: WHITE, align: AlignX::Left, ..TextDecl });
+                    ui.text("Your finalizer address", TextDecl { h: ui.scale(TEXT_SMALL), wrap: Wrap::None, colour: WHITE.mul(0.6), align: AlignX::Left, ..TextDecl });
+                    let h = ui.scale(TEXT_BODY);
+                    let name_w = inner_w - copy_w - ui.scale(8.0);
+                    if my_name.prefix.is_empty() {
+                        let pk = viz.my_finalizer_pk.to_string();
+                        let unknown = fit_text(ui, &format!("Unknown (pk {}..{})", &pk[..8], &pk[pk.len()-8..]), Mono, h, name_w);
+                        ui.text(frame_strf!(data, "{}", unknown), TextDecl { font: Mono, h, wrap: Wrap::None, colour: WHITE, align: AlignX::Left, ..TextDecl });
+                    } else if let _ = elem().decl(Decl { direction: LeftToRight, width: grow!(), height: fit!(), ..Decl }) {
+                        let (prefix, label) = finalizer_name_fit(ui, &my_name, h, name_w);
+                        ui_roster_identity_text(ui, data, prefix, &label, WHITE, h);
+                    }
                 }
                 let copy_id = id("Copy Identity");
                 let (clicked, colour, text_colour) = ui.button_ex(true, BUTTON_GREY, copy_id, true, CursorIcon::Pointer);
@@ -4102,14 +4253,10 @@ pub fn ui_right_pane(ui: &mut Context,
                     ui.text("Copy", TextDecl { h: ui.scale(TEXT_BODY), colour: text_colour, align: AlignX::Center, ..TextDecl });
                 }
                 if clicked {
-                    if let Some(address) = recv_address.as_ref() {
-                        ui.input().send_to_clipboard(address);
-                    } else {
-                        ui.input().send_to_clipboard(&viz.my_finalizer_pk.to_string());
-                    }
+                    ui.input().send_to_clipboard(&my_name.copy);
                 }
                 if ui.hovered(copy_id) {
-                    set_tooltip_text!(data, "Copy your finalizer identity, for others to stake to.");
+                    set_tooltip_text!(data, "Copy your finalizer address, for others to stake to.");
                 }
             }
 
@@ -4158,7 +4305,7 @@ pub fn ui_right_pane(ui: &mut Context,
                 }
             }
             if ui.hovered(id("Convert Rewards")) {
-                set_tooltip_text!(data, "Commission bank: {} cTAZ. Convert it into a bond on your own finalizer.", str_from_ctaz(my_bank));
+                set_tooltip_text!(data, "Finalizer rewards: {} cTAZ. Convert them into a bond on your own finalizer.", str_from_ctaz(my_bank));
             }
 
             if filters.show_popup {
@@ -4196,17 +4343,13 @@ pub fn ui_right_pane(ui: &mut Context,
 
                         let textbox_id = ui::id("Seconds since connected Textbox");
                         seed_seconds_textbox(&mut data.textboxes, textbox_id.id, filters.filter_seconds_since_connected);
-                        let secs_string = ui.textbox(
+                        let secs_string = ui.textbox_ex(
                             data,
                             textbox_id,
                             "∞",
                             TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE, align: AlignX::Left, ..TextDecl },
+                            1, false, |c| c.is_ascii_digit() || c == '∞',
                         );
-                        let textbox_state = data.textboxes.entry(textbox_id.id).or_default();
-                        textbox_state.text_buf.retain(|c| (*c >= '0' && *c <= '9') || *c == '∞');
-                        let len = textbox_state.text_buf.len();
-                        textbox_state.selection.0 = textbox_state.selection.0.min(len); // @Todo: this is very likely not the best thing to do here
-                        textbox_state.selection.1 = textbox_state.selection.1.min(len); // @Todo: this is very likely not the best thing to do here
                         let secs_str = secs_string.trim();
                         if let Ok(value) = secs_str.parse::<u32>(){
                             filters.filter_seconds_since_connected = value;
@@ -4269,9 +4412,9 @@ pub fn ui_right_pane(ui: &mut Context,
             finalizer_address: None,
         }];
 
-        finalizer_ratio_bar(ui, data, bft_status, &online_offline_roster_members, total_stake, height, seconds_since_connected, &FinalizerFilters::default(), ui::id("Right Pane Ratio Bar 1"), false);
+        finalizer_ratio_bar(ui, data, bft_status, &online_offline_roster_members, total_stake, height, seconds_since_connected, &FinalizerFilters::default(), ui::id("Right Pane Ratio Bar 1"), false, network);
 
-        finalizer_ratio_bar(ui, data, bft_status, &bar_roster, total_stake, height, seconds_since_connected, &filters, ui::id("Right Pane Ratio Bar 2"), true);
+        finalizer_ratio_bar(ui, data, bft_status, &bar_roster, total_stake, height, seconds_since_connected, &filters, ui::id("Right Pane Ratio Bar 2"), true, network);
 
         // Who signed the fat pointer for the tab's tip. Chips share colours with the
         // roster below and light up when the matching roster member is hovered.
@@ -4348,7 +4491,7 @@ pub fn ui_right_pane(ui: &mut Context,
                         let _ = elem().decl(Decl { colour, height: fixed!(ui.scale(2.0)), width: percent!(1.0), ..Decl });
                     }
 
-                    let (address_prefix, address_label, address_to_copy, address_tooltip) = roster_member_identity(member);
+                    let name = finalizer_name(member.pub_key, member.finalizer_address, network);
                     let finalizer_status = get_finalizer_status(bft_status, member.pub_key);
                     let roster_member_id =  id_index("Roster Member", index as u32);
                     if let _ = elem().decl(Decl {
@@ -4381,7 +4524,7 @@ pub fn ui_right_pane(ui: &mut Context,
 
                         {
                             if clickable_icon(ui, id_index("Copy Button", index as u32), ICON_DOCS_1, true) {
-                                ui.input().send_to_clipboard(&address_to_copy);
+                                ui.input().send_to_clipboard(&name.copy);
                             }
                         }
 
@@ -4392,9 +4535,8 @@ pub fn ui_right_pane(ui: &mut Context,
 
                         // info
                         // The row's width less its copy icon, colour chip, gaps and padding.
-                        let prefix_w = if address_prefix.is_empty() { 0.0 } else { let h = ui.scale(TEXT_SMALL); ui.draw().measure_text_line(Mono, h, address_prefix) };
-                        let label_w = row_w - ui.scale(8.0) - copy_w - chip_h - 2.0 * ui.scale(8.0) - prefix_w;
-                        let address_label = fit_text(ui, &address_label, Mono, info_h, label_w);
+                        let label_w = row_w - ui.scale(8.0) - copy_w - chip_h - 2.0 * ui.scale(8.0);
+                        let (address_prefix, address_label) = finalizer_name_fit(ui, &name, info_h, label_w);
                         if let _ = elem().decl(Decl {
                             id: id_index("Roster Member Info", index as u32),
                             height: fit!(),
@@ -4404,7 +4546,7 @@ pub fn ui_right_pane(ui: &mut Context,
                             ..Decl
                         }) {
                             if !address_prefix.is_empty() {
-                                ui.text(frame_strf!(data, "{}", address_prefix), TextDecl { font: Mono, colour: text_colour.mul(0.7), h: ui.scale(TEXT_SMALL), wrap: Wrap::None, align: AlignX::Left, ..TextDecl });
+                                ui.text(frame_strf!(data, "{}", address_prefix), TextDecl { font: Mono, colour: text_colour, h: ui.scale(TEXT_SMALL), wrap: Wrap::None, align: AlignX::Left, ..TextDecl });
                             }
                             ui.text(frame_strf!(data, "{}", address_label), TextDecl { font: Mono, colour: text_colour, h: info_h, wrap: Wrap::None, align: AlignX::Left, ..TextDecl });
                         }
@@ -4435,12 +4577,12 @@ pub fn ui_right_pane(ui: &mut Context,
                             set_tooltip_text!(data,
                                               std::concat!("{}:\n",
                                                            "  {:.2}% of stake\n",
-                                                           "  Commission bank: {} cTAZ\n",
+                                                           "  Finalizer rewards: {} cTAZ\n",
                                                            "  No  Votes Across All Rounds In This Height: {}\n",
                                                            "  Yes Votes Across All Rounds In This Height: {}\n",
                                                            "  Highest Round This Finalizer Voted (Untrusted): {}\n",
                                                            "  {}"),
-                                              address_tooltip,
+                                              name.tooltip,
                                               pct,
                                               str_from_ctaz(bank),
                                               no_votes_across_all_round_in_this_height,
@@ -4452,7 +4594,9 @@ pub fn ui_right_pane(ui: &mut Context,
                             data.tooltip_font = Mono;
                         } else {
                             let bank = bank_balance(&data.finalizer_banks, &member.pub_key);
-                            set_tooltip_text!(data, "{}:\n  {:.2}% of stake\n  Commission bank: {} cTAZ", address_tooltip, pct, str_from_ctaz(bank));
+                            set_tooltip_text!(data, "{}:\n  {:.2}% of stake\n  Finalizer rewards: {} cTAZ", name.tooltip, pct, str_from_ctaz(bank));
+                            data.tooltip_wrap = Wrap::None;
+                            data.tooltip_font = Mono;
                         }
                     }
                 }
@@ -4640,6 +4784,8 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
 
     let mut result = false;
 
+    ui.is_rendering = is_rendering;
+    if !is_rendering { ui.text_drag_scrolls = false; }
     ui.cursor = CursorIcon::Default;
     if let Some(log) = ui.targets.as_mut() { log.clear(); }
     if let Some(log) = ui.boxes.as_mut() { log.clear(); }
@@ -4679,14 +4825,14 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
                 ui.text("Set up your wallet", TextDecl { h: ui.scale(TEXT_HEADING), ..TextDecl });
                 let input = id("Private seed phrase");
                 let waiting = matches!(setup, wallet::SeedSetup::Waiting { .. });
-                let empty = data.textboxes.get(&input.id).is_none_or(|field| field.text_buf.iter().all(|c| c.is_whitespace()));
+                let empty = data.textboxes.get(&input.id).is_none_or(|field| field.edit.text.trim().is_empty());
                 let generate = modal_action_button(ui, padding, child_gap, "Generate new wallet", false, waiting && empty);
                 let _ = elem().decl(Decl { width: grow!(), height: fixed!(ui.scale(1.0)), colour: BUTTON_GREY, ..Decl });
 
                 ui.text("Or, restore a wallet with its 24-word English seed phrase.", TextDecl { h: ui.scale(TEXT_BODY), ..TextDecl });
                 data.seed_field = Some(input.id);
                 if !data.textboxes.contains_key(&input.id) { ui.nav_id = input.id; ui.nav_enable = true; }
-                let phrase = ui.textbox_inner(data, input, "Type or paste your seed phrase", TextDecl { h: ui.scale(TEXT_BODY), ..TextDecl }, SEED_PHRASE_LINES);
+                let phrase = ui.textbox_ex(data, input, "Type or paste your seed phrase", TextDecl { h: ui.scale(TEXT_BODY), ..TextDecl }, SEED_PHRASE_LINES, true, |_| true);
                 let entropy = wallet::entropy_from_phrase(&phrase);
                 let words = phrase.split_whitespace().count();
                 let status = match entropy {
@@ -5114,8 +5260,8 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
                                     if let _ = elem().decl(group_decl) {
                                         ui.text("Pool Balances", hdr_text_decl);
                                         row(ui, data, "Ironwood", &or_na(format!("{}", viz.ironwood_pool_balance)));
-                                        row(ui, data, "Staking Bonded", &or_na(format!("{}", viz.staking_bonded_pool_balance)));
-                                        row(ui, data, "Staking Unbonded", &or_na(format!("{}", viz.staking_unbonded_pool_balance)));
+                                        row(ui, data, "Staking Delegated", &or_na(format!("{}", viz.staking_delegated_pool_balance)));
+                                        row(ui, data, "Staking Undelegated", &or_na(format!("{}", viz.staking_undelegated_pool_balance)));
                                     }
 
                                     if let _ = elem().decl(group_decl) {
@@ -5821,10 +5967,7 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
         ui.nav_id = ui.nav_idx_to_id[idx];
         ui.nav_enable = true;
 
-        if let Some(textbox_state) = data.textboxes.get_mut(&ui.nav_id) {
-            textbox_state.selection.1 = 0;
-            textbox_state.selection.0 = textbox_state.text_buf.len();
-        }
+        if let Some(field) = data.textboxes.get_mut(&ui.nav_id) && field.lines == 1 { field.edit.select_all(); }
     }
 
     // Return the list of render commands of your layout
@@ -5833,6 +5976,7 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
     {
 
         let mut nav_bbox: Option<(isize, isize, isize, isize)> = None;
+        if is_rendering { ui.caret_flip_at = f64::INFINITY; }
 
         // Clay nests clips, and the draw context holds only one. So each clip is cut to the
         // one it is inside, and its end puts that one back, where clearing would leave the
@@ -5943,36 +6087,35 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
                 RenderCommandConfig::Text(config) => {
                     let font_kind = match config.font_id { 0 => FontKind::Normal, 1 => FontKind::Mono, 2 => FontKind::Icons, _ => todo!() };
 
-                    // let text = frame_strf!(data, "{} ", command.id);
-                    // ui.draw().text_line(font_kind, x1 as f32, y1 as f32, config.font_size as f32, text, colour);
+                    let text_at = config.text.as_ptr() as usize;
+                    let field = data.textboxes.iter_mut().find(|(_, field)| field.text_start != 0 && text_at.checked_sub(field.text_start).is_some_and(|start| start <= field.edit.text.len()));
+                    if let Some((id, field)) = field {
+                        let (start, x) = (text_at - field.text_start, x1 as f32);
+                        let (text, caret) = (&field.edit.text, field.edit.caret);
+                        let end = (start + config.text.len()).min(text.len());
+                        field.rows.retain(|row| row.start < start);
+                        field.rows.push(TextRow { start, end, x, y: y1 as f32 });
 
-                    ui.draw().text_line(font_kind, x1 as f32, y1 as f32, config.font_size as f32, config.text, colour);
-
-                    if let Some(field) = data.textboxes.get(&ui.nav_id).filter(|field| field.lines > 1) {
-                        let offset = (config.text.as_ptr() as usize).checked_sub(field.text_start);
-                        if let Some(offset) = offset.filter(|offset| *offset <= field.text_buf.iter().map(|c| c.len_utf8()).sum()) {
-                            let start = field.text_buf.iter().scan(0, |bytes, c| { *bytes += c.len_utf8(); Some(*bytes) }).take_while(|bytes| *bytes <= offset).count();
-                            let end = start + config.text.chars().count();
-                            let (head, tail) = field.selection;
-                            let left = head.min(tail).max(start);
-                            let right = head.max(tail).min(end);
-                            let caret = head == tail && head >= start && head <= end;
-                            if caret || left < right {
-                                let x_at = |ui: &mut Context, index: usize| {
-                                    let prefix: String = config.text.chars().take(index - start).collect();
-                                    x1 as f32 + ui.draw().measure_text_line(field.font, field.h, &prefix)
-                                };
-                                if caret {
-                                    let x = x_at(ui, head);
-                                    let t = ui.scale.ceil();
-                                    ui.draw().rectangle(x - t, y1 as f32, x + t, y2 as f32, 0xc0ffffff);
-                                } else {
-                                    let left_x = x_at(ui, left);
-                                    let right_x = x_at(ui, right);
-                                    ui.draw().rectangle(left_x, y1 as f32, right_x, y2 as f32, TEXT_SELECTION);
-                                }
-                            }
+                        let x_of = |ui: &Context, at: usize| x + ui.draw().measure_text_line(field.font, field.h, &text[start..at]);
+                        let (lo, hi) = field.edit.range();
+                        if ui.nav_id == *id && lo.max(start) < hi.min(end) {
+                            ui.draw().rectangle(x_of(ui, lo.max(start)), y1 as f32, x_of(ui, hi.min(end)), y2 as f32, TEXT_SELECTION);
                         }
+
+                        ui.draw().text_line(font_kind, x, y1 as f32, config.font_size as f32, config.text, colour);
+
+                        // Spaces where a line wraps are on no line; the caret among them is after the line before.
+                        let gap_end = text.len() - text[end..].trim_start().len();
+                        let here = caret >= start && (caret <= end || caret < gap_end || gap_end == text.len());
+                        if ui.nav_id == *id && lo == hi && here && caret_shown(ui) {
+                            let (r, g, b, a) = CARET;
+                            let color = (a as u32) << 24 | (r as u32) << 16 | (g as u32) << 8 | b as u32;
+                            let t = ui.scale.ceil();
+                            let x = x_of(ui, caret);
+                            ui.draw().rectangle(x - t, y1 as f32 - t, x + t, y2 as f32 + t, color);
+                        }
+                    } else {
+                        ui.draw().text_line(font_kind, x1 as f32, y1 as f32, config.font_size as f32, config.text, colour);
                     }
                 }
                 ScissorStart() => {
@@ -6000,51 +6143,9 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
                 misc => { todo!("Unsupported clay render command: {:?}", misc) }
             }
 
-            if let Some(textbox_state) = data.textboxes.get_mut(&command.id) && ui.nav_id == command.id {
-                textbox_state.bbox = bbox;
-                if textbox_state.lines > 1 { continue; }
-
-                let h = textbox_state.h;
-
-                let padding = ui.scale(12.0); // @Duplicate :TextBox
-
-                let prefix = |n: usize| {
-                    let n = n.min(textbox_state.text_buf.len());
-                    textbox_state.text_buf[..n].iter().collect::<String>()
-                };
-                let head_str = prefix(textbox_state.selection.0);
-                let tail_str = prefix(textbox_state.selection.1);
-
-                let head_xoff = ui.draw().measure_text_line(textbox_state.font, h, &head_str);
-                let tail_xoff = ui.draw().measure_text_line(textbox_state.font, h, &tail_str);
-                let head_x = x1 + padding as isize + head_xoff as isize;
-                let tail_x = x1 + padding as isize + tail_xoff as isize;
-
-                let y_centre = (y1 + y2) / 2;
-                let y1 = y_centre - (h * 0.5).ceil() as isize;
-                let y2 = y_centre + (h * 0.5).ceil() as isize;
-
-                if textbox_state.selection.1 == textbox_state.selection.0 {
-                    let x1    = head_x;
-                    let (r, g, b, a) = CARET;
-                    let color = (a as u32) << 24 | (r as u32) << 16 | (g as u32) << 8 | b as u32;
-                    let t     = (ui.scale * 1.0).ceil() as isize;
-
-                    ui.draw().rectangle((x1-t) as f32, (y1-t) as f32, (x1+t) as f32, (y2+t) as f32, color);
-                } else {
-                    let (min, max) = (head_x.min(tail_x),
-                                      head_x.max(tail_x));
-
-                    let x1    = min;
-                    let x2    = max;
-                    let color = 0xc00000ff;
-
-                    ui.draw().rectangle(x1 as f32, y1 as f32, x2 as f32, y2 as f32, color);
-                }
-            }
-
             draw_debug_rect(ui);
         }
+        for field in data.textboxes.values_mut() { field.text_start = 0; }
 
         if ui.nav_enable && let Some((x1, y1, x2, y2)) = nav_bbox && !data.textboxes.contains_key(&ui.nav_id) {
             let gap = ui.scale(1.0) as isize;
@@ -6085,6 +6186,14 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
     result
 }
 
+/// Whether the blinking caret shows now. Notes when that changes, for the frame loop to draw then.
+fn caret_shown(ui: &mut Context) -> bool {
+    let blinks = ((ui.input().time - ui.caret_since) / CARET_BLINK_S) as u32;
+    if !ui.real_window || blinks >= CARET_BLINKS { return true; }
+    ui.caret_flip_at = ui.caret_since + (blinks + 1) as f64 * CARET_BLINK_S;
+    blinks % 2 == 0
+}
+
 pub fn ui_update(clay: &mut Clay, draw: &DrawCtx, ui: &mut Context, data: &mut UiData, viz: &mut VizState, wallet_state: Arc<Mutex<WalletState>>) -> bool {
     viz.ui_hovered_height = None; // @todo(judah): not sure where to reset this
 
@@ -6102,6 +6211,7 @@ pub fn ui_update(clay: &mut Clay, draw: &DrawCtx, ui: &mut Context, data: &mut U
         mouse_down: ui.input().mouse_down,
         keys_down1: ui.input().keys_down1,
         keys_down2: ui.input().keys_down2,
+        time: ui.input().time,
 
         ..Default::default()
     };
@@ -6131,6 +6241,17 @@ pub struct Context {
     /// The label of the text field to take the keyboard's focus the next time it is drawn.
     /// A label, not an id: ids come from Clay, which is not ready outside the layout.
     pub focus_request: Option<&'static str>,
+    /// The layout runs twice a frame: once to take the input, once to draw.
+    pub is_rendering: bool,
+    /// A person is at the window. A script's screens have to come to rest, the same every run.
+    pub real_window: bool,
+    /// The focused field, its caret and its length, and since when they have been so.
+    pub caret: (u32, usize, usize),
+    pub caret_since: f64,
+    /// When a blinking caret has to be drawn again.
+    pub caret_flip_at: f64,
+    /// A held selection is scrolling its field, which goes on with the pointer at rest.
+    pub text_drag_scrolls: bool,
     /// The block inspector's size at zoom 1 once its grip was dragged; zero before then.
     pub block_inspector_size: (f32, f32),
     /// The block inspector's place from its block at zoom 1, kept from the press of its grip
@@ -6195,7 +6316,7 @@ pub struct Context {
     pub dummy_2: Id,
 
     pub modal: Modal,
-    pub retarget_modal_bond_key: wallet::bft::BondKey,
+    pub redelegate_modal_bond_key: wallet::bft::BondKey,
 
     pub tx_loading_animation_timer: f32,
 }
@@ -6208,27 +6329,40 @@ mod roster_identity_tests {
     use super::*;
 
     #[test]
-    fn roster_labels_and_copy_values_distinguish_verified_and_unknown_addresses() {
-        let (key, pk) = wallet::bft::finalizer_key_from_node_secret(&[1; 32]);
-        let address = wallet::bft::FinalizerAddress::create(&key);
-        let mut member = WalletRosterMember { pub_key: pk, voting_power: 1, txids: Vec::new(), finalizer_address: Some(address) };
-        let (prefix, label, copy, tooltip) = roster_member_identity(&member);
-        assert_eq!(prefix, "zfinv1");
-        assert!(!label.contains('[') && !label.contains(']'));
-        assert_eq!(copy, address.encode());
-        assert!(tooltip.contains(&copy));
+    fn finalizer_names_keep_the_address_whole_to_copy_and_its_ends_to_read() {
+        let pk = PubKeyID([7; 32]);
+        let address = wallet::bft::FinalizerAddress { cold_key_hash: [1; 32], intent_secret: [2; 16] };
+        let test = Some(NetworkType::Test);
+        let full = wallet::finalizer_address_text(&address, NetworkType::Test);
+        let name = finalizer_name(pk, Some(address), test);
+        assert_eq!(name.prefix, "zfintest1");
+        assert_eq!(format!("{}{}", name.prefix, name.body), full);
+        assert_eq!(name.copy, full);
+        assert!(name.tooltip.contains(&full));
+        let inline = finalizer_name_inline(&pk, Some(address), test);
+        assert_eq!(inline, format!("zfintest1{}..{}", &name.body[..ADDRESS_END_CHARS], &name.body[name.body.len() - ADDRESS_END_CHARS..]));
 
-        member.finalizer_address = None;
-        let (prefix, unknown, raw_pk, tooltip) = roster_member_identity(&member);
-        assert!(prefix.is_empty());
-        assert!(unknown.contains("Unknown (raw pk:"));
-        assert!(unknown.contains(&raw_pk));
-        assert!(!unknown.contains("zfinv1"));
-        assert_eq!(raw_pk, pk.to_string());
-        assert!(tooltip.contains(&raw_pk));
+        // Regtest writes its own prefix, as the node does.
+        let regtest = finalizer_name(pk, Some(address), Some(NetworkType::Regtest));
+        assert_eq!(regtest.prefix, "zfinregtest1");
+        assert_eq!(regtest.copy, wallet::finalizer_address_text(&address, NetworkType::Regtest));
 
-        member.finalizer_address = Some(wallet::bft::FinalizerAddress { pub_key: pk, sig: wallet::bft::TMSig([0; 64]) });
-        assert_eq!(roster_member_identity(&member).2, raw_pk);
+        // Before the node names its network, an address is shown as the identity it names.
+        assert_eq!(finalizer_name(pk, Some(address), None).body, finalizer_name(pk, None, test).body);
+
+        let name = finalizer_name(pk, None, test);
+        assert!(name.prefix.is_empty());
+        assert!(name.body.contains("Unknown (identity:"));
+        assert_eq!(name.copy, pk.to_string());
+        assert!(name.body.contains(&name.copy) && name.tooltip.contains(&name.copy));
+        assert_eq!(finalizer_name_inline(&pk, None, test), name.body);
+    }
+
+    #[test]
+    fn address_body_ends_keeps_short_bodies_whole() {
+        assert_eq!(address_body_ends("0123456789abcdefghij", 4), "0123..ghij");
+        assert_eq!(address_body_ends("0123456789", 4), "0123456789");
+        assert_eq!(address_body_ends("", 4), "");
     }
 }
 
@@ -6311,12 +6445,11 @@ mod claim_lookup_tests {
 
     #[test]
     fn claim_for_bond_matches_the_bond_key() {
-        let (key, _) = wallet::bft::finalizer_key_from_node_secret(&[1; 32]);
-        let f = wallet::bft::FinalizerAddress::create(&key);
+        let f = wallet::bft::FinalizerAddress { cold_key_hash: [1; 32], intent_secret: [0; 16] };
         let (a, b) = (wallet::bft::BondKey([0xaa; 32]), wallet::bft::BondKey([0xbb; 32]));
-        let stake    = |k, amount_zats, h| tx(StakingAction::CreateNewDelegationBond { amount_zats, unique_pubkey: k, bond_salt: wallet::bft::BondSalt([0; 32]), target_finalizer: f, signature: wallet::bft::BondSignature::NIL }, h);
-        let unstake  = |k, h| tx(StakingAction::BeginDelegationUnbonding { unique_pubkey: k, signature: wallet::bft::BondSignature::NIL, spends: None }, h);
-        let withdraw = |k, amount_zats, h| tx(StakingAction::WithdrawDelegationBond { amount_zats, unique_pubkey: k, signature: wallet::bft::BondSignature::NIL, spends: None }, h);
+        let stake    = |k, amount_zats, h| tx(StakingAction::Create { amount_zats, unique_pubkey: k, bond_salt: wallet::bft::BondSalt([0; 32]), target_finalizer: f, signature: wallet::bft::BondSignature::NIL }, h);
+        let unstake  = |k, h| tx(StakingAction::Unbond { unique_pubkey: k, signature: wallet::bft::BondSignature::NIL, spends: wallet::TxId::from_bytes([0; 32]) }, h);
+        let withdraw = |k, amount_zats, h| tx(StakingAction::Withdraw { amount_zats, unique_pubkey: k, signature: wallet::bft::BondSignature::NIL, spends: wallet::TxId::from_bytes([0; 32]) }, h);
 
         // Newest first, as the history shows it: bond A's whole life, then bond B's.
         let mut txs = vec![
@@ -6359,17 +6492,17 @@ mod finalizer_filter_tests {
         seed_seconds_textbox(&mut textboxes, id, FinalizerFilters::default().filter_seconds_since_connected);
         // What ui.textbox does with the entry on its first call.
         let state = textboxes.entry(id).or_default();
-        assert_eq!(state.text_buf, vec!['1', '5']);
+        assert_eq!(state.edit.text, "15");
 
         // Later passes must not overwrite what the user typed.
-        state.text_buf = vec!['3'];
+        state.edit.set_text("3");
         seed_seconds_textbox(&mut textboxes, id, 15);
-        assert_eq!(textboxes[&id].text_buf, vec!['3']);
+        assert_eq!(textboxes[&id].edit.text, "3");
 
         // A stored "no time filter" opens as the empty box, which parses back to 0.
         let mut textboxes: HashMap<u32, TextboxState> = HashMap::new();
         seed_seconds_textbox(&mut textboxes, id, 0);
-        assert!(textboxes[&id].text_buf.is_empty());
+        assert!(textboxes[&id].edit.text.is_empty());
     }
 }
 

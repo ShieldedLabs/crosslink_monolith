@@ -1,0 +1,10 @@
+[package]
+name = "certificate-list"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+keccak256 = { path = "../upstream-vm/crates/keccak256" }
+pq-statement = { path = "../statement" }

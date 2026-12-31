@@ -102,9 +102,9 @@ theorem permute (m : Block) :
   interval_cases i <;> rfl
 
 theorem rounds (m v : Block) (n : Usize) :
-    RustRoster.compress_loop m v n ⦃ z => words z =
+    RustRoster.output_loop m v n ⦃ z => words z =
       Blake3Chunk.rounds n.val (words v) (words m) ⦄ := by
-  rw [RustRoster.compress_loop]
+  rw [RustRoster.output_loop]
   split
   · have h : 0 < n.val := by scalar_tac
     apply spec_bind (round v m)
@@ -125,10 +125,18 @@ theorem getKey (v : Key) (j : Nat) (h : j < 8) :
     (show Blake3Chunk.CV from words v)[j] = (v.val[j]'(by simpa)).bv :=
   get v _ h
 
-theorem compress (cv : Key) (m : Block) (lo hi len flags : U32) :
-    RustRoster.compress cv m lo hi len flags ⦃ z =>
-      words z = Blake3Chunk.compress (words cv) (words m) lo.bv hi.bv len.bv flags.bv ⦄ := by
-  unfold RustRoster.compress
+def full (cv : Blake3Chunk.CV) (m : Blake3Chunk.Words) (lo hi len flags : BitVec 32) :
+    Blake3Chunk.CV × Blake3Chunk.CV :=
+  let v := Blake3Chunk.rounds 7 (Blake3Chunk.initial cv lo hi len flags) m
+  (Vector.ofFn fun i => v[i.val] ^^^ v[i.val + 8],
+   Vector.ofFn fun i => v[i.val + 8] ^^^ cv[i.val])
+
+def pair (z : Key × Key) := (words z.1, words z.2)
+
+theorem output (cv : Key) (m : Block) (lo hi len flags : U32) :
+    RustRoster.output cv m lo hi len flags ⦃ z =>
+      pair z = full (words cv) (words m) lo.bv hi.bv len.bv flags.bv ⦄ := by
+  unfold RustRoster.output
   simp (disch := decide) only [index, lift, bind_ok]
   apply spec_bind (rounds m _ _)
   intro v eq
@@ -141,12 +149,22 @@ theorem compress (cv : Key) (m : Block) (lo hi len flags : U32) :
     change j < 16 at hj
     simp only [get, Array.make_val, Blake3Chunk.initial, getKey]
     interval_cases j <;> rfl
-  rw [spec_ok, Blake3Chunk.compress]
-  rw [← init]
-  apply Vector.ext
-  intro j hj
-  change j < 8 at hj
-  simp only [get, Array.make_val, Vector.getElem_ofFn, getBlock]
-  interval_cases j <;> rfl
+  rw [spec_ok, full]
+  simp only [pair, ← init, Prod.mk.injEq]
+  constructor <;> apply Vector.ext <;> intro j hj <;> change j < 8 at hj
+  all_goals
+    simp only [get, Array.make_val, Vector.getElem_ofFn, getBlock, getKey]
+    interval_cases j <;> rfl
+
+theorem compress (cv : Key) (m : Block) (lo hi len flags : U32) :
+    RustRoster.compress cv m lo hi len flags ⦃ z =>
+      words z = Blake3Chunk.compress (words cv) (words m) lo.bv hi.bv len.bv flags.bv ⦄ := by
+  unfold RustRoster.compress
+  apply spec_bind (output cv m lo hi len flags)
+  rintro ⟨x,y⟩ h
+  change ok x ⦃ z => words z =
+    Blake3Chunk.compress (words cv) (words m) lo.bv hi.bv len.bv flags.bv ⦄
+  rw [spec_ok]
+  exact congrArg Prod.fst h
 
 end Compact.Portable.Standard

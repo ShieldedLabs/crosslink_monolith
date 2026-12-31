@@ -29,14 +29,15 @@ Finality [^crosslink-finality].
 
 The terms "trailing finality certificate (TFC)", "BFT height", "snapshot", "fat pointer", "cold key"
 and "slash fork activation height" in this ZIP are to be interpreted as defined in Crosslink:
-Trailing Finality [^crosslink-finality]. A finalizer key is a cold key.
+Trailing Finality [^crosslink-finality]. A finalizer key is a finalizer's identity, which is derived
+from its cold key.
 
-The terms "round", "quorum" and "round entry vote" in this ZIP are to be interpreted as defined in
-Crosslink: Bounded Tendermint [^crosslink-bounded-tendermint].
+The terms "Tenderlink", "round", "quorum" and "round entry vote" in this ZIP are to be interpreted
+as defined in Crosslink: BFT Protocol [^crosslink-bft-protocol].
 
-The terms "finalizer", "finalizer address", "bond", "bond state", "lockbox", "staking action",
-"voting roster", "rewards roster", "staking period", "staking day" and "staking action delay" in
-this ZIP are to be interpreted as defined in Crosslink: Staking [^crosslink-staking].
+The terms "finalizer", "finalizer address", "bond", "bond state", "finalizer rewards", "staking
+action", "voting roster", "rewards roster", "staking period", "staking day" and "staking action
+delay" in this ZIP are to be interpreted as defined in Crosslink: Staking [^crosslink-staking].
 
 This ZIP introduces these terms.
 
@@ -112,21 +113,21 @@ predictable. It supplies:
 - a deterministic result, so that all nodes that adopt the same slash fork set compute the same
   voting roster and the same bond states.
 
-The intended outcome is deterrence. If misbehaviour is visible early, delegators retarget their
+The intended outcome is deterrence. If misbehaviour is visible early, delegators redelegate their
 bonds away before the slash window opens, and the threat of the burn moves stake without a fork ever
 being needed.
 
 
 # Privacy Implications
 
-- A slash fork rule names finalizers by their public identities, which are already public, and
-  carries the finalizer addresses that they published. It reveals nothing about delegators.
+- A slash fork rule names finalizers by their identities, which are already public. It reveals
+  nothing about delegators.
 - The set of burned bonds is public, since every bond's target is part of chain state, and a
-  retarget names the finalizer it leaves. A burn does not link a bond to its holder: a bond is
+  redelegate names the finalizer it leaves. A burn does not link a bond to its holder: a bond is
   controlled by its own key, as specified under bond keys in Crosslink: Staking
   [^crosslink-staking-bond-keys].
-- A bond that retargets away from a terminated finalizer inside the slash window is burned all the
-  same. The retarget is visible on chain either way, so the burn reveals nothing that it did not.
+- A bond that redelegates away from a terminated finalizer inside the slash window is burned all the
+  same. The redelegate is visible on chain either way, so the burn reveals nothing that it did not.
 - A node that follows a slash fork set shows its peers which fork its operator chose, by the votes
   it accepts and the TFCs it serves, and nothing else about the operator.
 
@@ -149,9 +150,7 @@ being needed.
   the burn by acting after the slash fork is known.
 - A slash fork has few degrees of freedom: an activation height, a BFT height, and a set of
   finalizers.
-- Burning is of whole bonds and whole lockbox balances only.
-- A rule cannot name a key that no finalizer minted an address for, so that a mistyped key cannot
-  burn the bonds of an unrelated finalizer.
+- Burning is of whole bonds and a finalizer's whole rewards only.
 
 
 # Non-requirements
@@ -192,7 +191,7 @@ A slash fork rule is a triple $r = (A, \beta, F)$.
 - $A ⦂ \mathbb{N}$ is its activation height, a proof-of-work height.
 - $\beta ⦂ \mathbb{N} \cup \{\infty\}$ is its BFT height, or $\infty$ for a rule that acts on the
   proof-of-work chain only.
-- $F$ is its set of terminated finalizers, each given by a finalizer address.
+- $F$ is its set of terminated finalizers, each given by its finalizer key.
 
 A rule is in force on the BFT chain from BFT height $\beta$, and on the proof-of-work chain from
 proof-of-work height $A$.
@@ -202,19 +201,17 @@ valid only if all of the following hold.
 
 - **SF1.** For every $i$, $A_i > 0$ and $A_i$ is a multiple of $P$.
 - **SF2.** For every $i$, $F_i$ is non-empty, has at most $\mathsf{MAX\_TERMINATED}$ members, and no
-  two of its addresses hold the same finalizer key, whatever their signatures.
+  two of its members are the same finalizer key.
 - **SF3.** $A_1 < A_2 < \cdots < A_n$.
 - **SF4.** For $i < j$ with $\beta_i \ne \infty$ and $\beta_j \ne \infty$, $\beta_i \le \beta_j$.
-- **SF5.** For every $i$, the addresses of $F_i$ are ordered by ascending finalizer key, the keys
-  compared as byte strings, first byte first.
-- **SF6.** Every address in every $F_i$ satisfies the finalizer address rules of Crosslink: Staking
-  [^crosslink-staking-finalizers]: its signature verifies and its key is not a small-order point.
-- **SF7.** For every BFT height $h ⦂ \mathbb{N}$, at most 255 rules have $\beta_i = h$.
+- **SF5.** For every $i$, the keys of $F_i$ are in ascending order, compared as byte strings, first
+  byte first.
+- **SF6.** For every BFT height $h ⦂ \mathbb{N}$, at most 255 rules have $\beta_i = h$.
 
 The order of SF3 is the canonical order.
 
 The rules of a set are an unordered collection: two configurations that list the same rules in
-different orders are the same set, and a node puts the rules and the addresses of each rule into the
+different orders are the same set, and a node puts the rules and the keys of each rule into the
 order of SF3 and SF5 before it uses them. Two rules are equal when every field is equal. A node
 whose slash fork set is not valid MUST refuse to start.
 
@@ -226,17 +223,14 @@ are little-endian.
 | Activation height | 8 | unsigned integer | $A$. |
 | BFT height | 8 | unsigned integer | $\beta$, or $2^{64} - 1$ for $\infty$. |
 | Terminated finalizer count | 4 | unsigned integer | $\lvert F \rvert$, from 1 to $\mathsf{MAX\_TERMINATED}$. |
-| Terminated finalizers | 96 each | finalizer address | Each address as 32 bytes of finalizer key followed by 64 bytes of signature, in the order of SF5. |
+| Terminated finalizers | 32 each | finalizer key | Each finalizer key, in the order of SF5. |
 
-A decoder MUST refuse a count above $\mathsf{MAX\_TERMINATED}$ before it reads the addresses. A
-finalizer address in a rule is the address of Crosslink: Staking [^crosslink-staking-finalizers],
-which the finalizer signed to consent to act as one, so the node verifies the signature of every
-address it reads. The key in the address is the finalizer's public identity, as specified under
-finalizer keys and signatures in Crosslink: Trailing Finality
-[^crosslink-finality-finalizer-keys-and-signatures]. An operator writes a finalizer in a
-configuration as the text form of its finalizer address.
+A decoder MUST refuse a count above $\mathsf{MAX\_TERMINATED}$ before it reads the keys. A
+finalizer key is the finalizer's identity, as specified under finalizer keys and signatures in
+Crosslink: Trailing Finality [^crosslink-finality-finalizer-keys-and-signatures]. An operator writes
+a finalizer in a configuration as its identity in hex.
 
-TODO: What are the size and form of a finalizer address in a rule under post-quantum finalizer identities, and, if signatures by a cold key are randomised or stateful, should the encoding that the vote namespace and a TFC commit to hold the key alone, so that two valid addresses of one finalizer name the same rule?
+TODO: What are the size and form of a finalizer in a rule under post-quantum finalizer identities?
 
 Software MAY include rules already in force on the chain it follows. A configured rule and an
 included rule that are equal are one rule.
@@ -245,7 +239,7 @@ included rule that are equal are one rule.
 
 | Constant | Value |
 |---|---|
-| $\mathsf{SLASH\_WINDOW} ⦂ \mathbb{N}$ | $2P - D$. Crosslink test network: 17,280 blocks (five days at 25-second blocks). Mainnet: $2P - D$ for the Mainnet staking calendar. |
+| $\mathsf{SLASH\_WINDOW} ⦂ \mathbb{N}$ | $2P - D$, which is 44,928 blocks (13 days at 25-second blocks). |
 | $\mathsf{MAX\_TERMINATED} ⦂ \mathbb{N}$ | Crosslink test network: 4,096. Mainnet: no more than a TFC of the maximum size can carry. |
 
 Below, $W = \mathsf{SLASH\_WINDOW}$.
@@ -260,11 +254,10 @@ proof-of-work-only rule can lie between rules that are in it.
 - **VN1.** $\nu(h)$ is $0^{32}$ if $I(h)$ is empty.
 - **VN2.** Otherwise $\nu(h)$ is the unkeyed BLAKE3 hash [^BLAKE3], 32 bytes, of the encodings of
   the rules of $I(h)$ in canonical order, concatenated with no separator and no count.
-- **VN3.** The signed bytes of a prevote or a precommit at height $h$ are followed by $\nu(h)$ if
-  $\nu(h) \ne 0^{32}$, and are signed alone otherwise.
+- **VN3.** The signed bytes of a prevote or a precommit at height $h$ are followed by $\nu(h)$.
 - **VN4.** A proposal and a round entry vote at height $h$ hold $\nu(h)$ as a field of the bytes
-  that are hashed and signed, as specified under messages in Crosslink: Bounded Tendermint
-  [^crosslink-bounded-tendermint-messages], and they hold $0^{32}$ when $\nu(h) = 0^{32}$.
+  that are hashed and signed, as specified under messages in Crosslink: BFT Protocol
+  [^crosslink-bft-protocol-messages], and they hold $0^{32}$ when $\nu(h) = 0^{32}$.
 - **VN5.** A signature at height $h$ counts only if it verifies under $\nu(h)$ by VN3 or VN4,
   including the signatures of a fat pointer to a TFC at height $h$.
 
@@ -282,16 +275,16 @@ encoding of $r_1$, and $\nu(12)$ is that of the encoding of $r_1$ followed by th
 
 A signature binds the namespace by its hash, so a vote under one slash fork set is a vote under
 another only with a collision in BLAKE3. Within one height the three kinds of signed message cannot
-be mistaken for each other whichever namespace they carry: a vote is 76 bytes, or 108 with a
-namespace, and a proposal and a round entry vote are each signed as a 32-byte digest with a tag of
-their own. The signed bytes under post-quantum hot keys are as specified under votes in Crosslink:
-Bounded Tendermint [^crosslink-bounded-tendermint-votes].
+be mistaken for each other whichever namespace they carry: proposals and round entry votes are each
+signed under a context string of their own, and a prevote or precommit signs a bare 32-byte hash,
+which is shorter than any message signed under a context string (votes
+[^crosslink-bft-protocol-votes]).
 
 ## Slash forks in trailing finality certificates
 
 Let $S_h$ be the rules of the slash fork set with $\beta_i = h$, in canonical order. For a TFC $B$
 let $\mathrm{sfah}(B)$ be its slash fork activation height, and for the genesis TFC let
-$\mathrm{sfah}$ of its parent be $0$. The encoding of the TFC's tail, a one-byte rule count, the
+$\mathrm{sfah}$ of its parent be $0$. The encoding of a TFC's slash forks, a one-byte rule count, the
 rules, then the slash fork activation height as 8 bytes little-endian, is specified under the
 encoding of a trailing finality certificate in Crosslink: Trailing Finality
 [^crosslink-finality-encoding-of-a-trailing-finality-certificate]. The rules of $S_0$ are carried by
@@ -327,8 +320,8 @@ proof-of-work blocks MAY name the new TFCs.
 For example, let $r = (A = 72{,}576, \beta = 500, F = \{T\})$ be the only rule. The TFC at height
 500 carries $r$ and has $\mathrm{sfah} = 72{,}576$. The TFCs at heights 501 and above carry no rule
 and have $\mathrm{sfah} = 72{,}576$. A proof-of-work block at height 72,575 that names the TFC at
-height 501 is invalid, and one at height 72,576 is valid. A later rule $r' = (93{,}312, 800, F')$ is
-carried by the TFC at height 800, whose $\mathrm{sfah}$ is 93,312.
+height 501 is invalid, and one at height 72,576 is valid. A later rule $r' = (96{,}768, 800, F')$ is
+carried by the TFC at height 800, whose $\mathrm{sfah}$ is 96,768.
 
 ## Excluding terminated finalizers
 
@@ -341,8 +334,8 @@ $$X(h) = \bigcup \{ F_i : \beta_i \le h \text{ and } A_i > s(h) \}.$$
 - **EX1.** The voting roster for $h$ is computed as specified under the voting roster in Crosslink:
   Staking [^crosslink-staking-voting-roster], with the finalizers whose keys are in $X(h)$ removed
   from the stakes before the finalizers are ordered and the first $\mathsf{ROSTER\_SIZE}$ taken.
-- **EX2.** The quorum at $h$ is computed on the roster after EX1, as specified in Crosslink: Bounded
-  Tendermint [^crosslink-bounded-tendermint].
+- **EX2.** The quorum at $h$ is computed on the roster after EX1, as specified in Crosslink: BFT
+  Protocol [^crosslink-bft-protocol].
 - **EX3.** The rewards roster is not changed by $X(h)$.
 - **EX4.** From the first height $h$ with $s(h) \ge A_i$, the finalizers of $F_i$ are ranked like
   any other finalizer, by the stake they hold at the snapshot.
@@ -373,9 +366,9 @@ Crosslink: Trailing Finality [^crosslink-finality-fat-pointer]). The roster of h
 by the snapshot of the TFC at $h - 1$, so that height cannot be decided later by staking to another
 finalizer.
 
-The burn removes the lockbox balance held at the end of block $A - 1$ from the finalizer's
-stake (BB4). Commission credited from block $A$ onwards counts towards its stake under the
-ordinary lockbox rules [^crosslink-staking-finalizer-lockboxes].
+The burn removes the finalizer rewards held at the end of block $A - 1$ from the finalizer's stake
+(BB4). Commission credited from block $A$ onwards counts towards its stake under the ordinary rules
+of finalizer rewards [^crosslink-staking-finalizer-rewards].
 
 ## Burning bonds
 
@@ -386,15 +379,15 @@ $[A - W, A)$, and its interior is the heights $b$ with $A - W < b < A$ and $b \g
   block $A$, the node computes the burn set $S(r)$ by the steps below, from $E_{A-1}$ and the
   staking actions of the blocks of the interior. A rule burns at its activation height whether or
   not it has a BFT height.
-- **BB2.** Every bond in $S(r)$ becomes burned, with the value it has in $E_{A-1}$, and a bond
-  already burned stays burned.
-- **BB3.** The staking actions and rewards of block $A$ see the bonds of $S(r)$ as burned.
-- **BB4.** Before the staking actions of block $A$, the node burns the lockbox balance of every
-  finalizer in $F$, setting it to zero. Commission credited in block $A$ or later is held and
-  converted under the same rules as for any other finalizer [^crosslink-staking-finalizer-lockboxes].
-- **BB6.** A burn moves no value between pools: the value of a burned bond or lockbox balance stays
-  counted in the pool that held it, and nothing pays it out (see the accounting of Crosslink:
-  Staking [^crosslink-staking-accounting]).
+- **BB2.** Every bond in $S(r)$ is burned, with the value it has in $E_{A-1}$, and its record is
+  removed.
+- **BB3.** The staking actions and rewards of block $A$ see the state without the bonds of $S(r)$.
+- **BB4.** Before the staking actions of block $A$, the node burns the finalizer rewards of every
+  finalizer in $F$, setting them to zero. Commission credited in block $A$ or later is held and
+  converted under the same rules as for any other finalizer [^crosslink-staking-finalizer-rewards].
+- **BB6.** The value of every bond in $S(r)$ and of every burned finalizer reward leaves the staking
+  pool that held it and is added to the NSM Value Balance [^zip-0237] by block $A$ (see the accounting
+  of Crosslink: Staking [^crosslink-staking-accounting]).
 
 Steps to compute $S(r)$:
 
@@ -402,60 +395,59 @@ Steps to compute $S(r)$:
 2. For every bond in $E_{A-1}$ that is active with its target in $F$: add it to $S$.
 3. For every bond in $E_{A-1}$ that is unbonding with its target in $F$, with its unbond in a block
    at height $u$: if $A - W < u < A$, add it to $S$.
-4. For every retarget in a block of the interior whose finalizer to move from is in $F$, add the
-   retargeted bond, whatever its state.
+4. For every redelegate in a block of the interior whose finalizer to move from is in $F$, add the
+   redelegated bond, active or unbonding, if it has a record in $E_{A-1}$. A bond created after the
+   redelegate under the same bond key is another bond.
 5. Return $S$.
 
-A bond that is withdrawn in $E_{A-1}$ is not added by steps 2 and 3, and no bond of $S(r)$ is
-withdrawn ([W1](#the-slash-window)). A bond that is already burned stays burned. Rules are processed
-in canonical order, each at its own activation height, and a bond burned by one is skipped by the
-next.
+No bond that was delegated to a finalizer in $F$ in the slash window is withdrawn before the burn
+([W1](#the-slash-window)). Rules are processed in canonical order, each at its own activation
+height, and a bond burned by one has no record when the next burns.
 
 $S(r)$ is the set of bonds that were delegated to a finalizer in $F$ at the end of some block of
-$[A - W, A)$, together with the bonds that a retarget in a block of the interior moved from a
+$[A - W, A)$, together with the bonds that a redelegate in a block of the interior moved from a
 finalizer in $F$. The second set reaches bonds that no block end shows on a finalizer in $F$: a bond
-created on $T \in F$ and retargeted away in one block, or retargeted onto $T$ and away from it in
+created on $T \in F$ and redelegated away in one block, or redelegated onto $T$ and away from it in
 one block, is added by step 4.
 
-A burned bond earns nothing, and no staking action acts on it. Its whole value is burned. The stake
-of every finalizer at a snapshot of height $A$ or more excludes it.
+The whole value of a burned bond is burned. The stake of every finalizer at a snapshot of height $A$
+or more excludes it.
 
-A node MAY cache the delegations of the interior, as long as $S(r)$ is the same. A retarget names
-the finalizer it leaves, so the delegations of the interior are recoverable from the blocks and
+A node MAY cache which finalizer each bond was delegated to in the interior, as long as $S(r)$ is
+the same. A redelegate names the finalizer it leaves, so this is recoverable from the blocks and
 $E_{A-1}$ with no other record.
 
 ### Reorganizations
 
 $S(r)$ is a function of the chain that ends at block $A - 1$. A node computes it from the chain it
 evaluates, and a reorganization that changes any block from $A - W + 1$ to $A - 1$, or any block
-before them, gives the new chain its own $S(r)$ and its own burned states; no burn of the old chain
+before them, gives the new chain its own $S(r)$ and its own burned bonds; no burn of the old chain
 persists. A reorganization above $A$ does not change $S(r)$.
 
 ### Worked example
 
-On the Crosslink test network, $P = 10{,}368$, $D = 3{,}456$, $\delta = 3{,}457$ and $W = 17{,}280$.
-Let $T$ be terminated and $A = 7P = 72{,}576$. The window is $[55{,}296, 72{,}576)$ and its interior
-is 55,297 to 72,575. Staking day 5 is 51,840 to 55,295, day 6 is 62,208 to 65,663, and day 7 begins
-at $A$.
+The calendar gives $P = 24{,}192$, $D = 3{,}456$, $\delta = 3{,}457$ and $W = 44{,}928$. Let $T$ be
+terminated and $A = 5P = 120{,}960$. The window is $[76{,}032, 120{,}960)$ and its interior is 76,033
+to 120,959. Staking day 3 is 72,576 to 76,031, day 4 is 96,768 to 100,223, and day 5 begins at $A$.
 
 | Bond | History | Burned | Why |
 |---|---|---|---|
 | B1 | Active on $T$ since before the window. | Yes | Active on $T$ in $E_{A-1}$. |
-| B2 | On $T$, unbonded at 62,300. | Yes | Unbond in the interior. Its earliest withdrawal is at $62{,}300 + 3{,}457 = 65{,}757$, outside a staking day, so the next chance is block 72,576, after the burn. |
-| B3 | On $T$, retargeted to $U$ at 60,000. | Yes | A retarget from $T$ in the interior. |
-| B4 | On $T$, retargeted to $U$ at 55,296. | No | Block 55,296 is $A - W$, not in the interior, and the bond is on $U$ at its end. |
-| B5 | On $U$, retargeted to $T$ at 70,000. | Yes | Active on $T$ in $E_{A-1}$. |
-| B6 | On $T$, unbonded at 55,295. | No | Unbonding at the end of 55,296, so not delegated to $T$ in the window. It withdraws from 62,208, before $A$. |
+| B2 | On $T$, unbonded at 96,800. | Yes | Unbond in the interior. Its earliest withdrawal is at $96{,}800 + 3{,}457 = 100{,}257$, outside a staking day, so the next chance is block 120,960, after the burn. |
+| B3 | On $T$, redelegated to $U$ at 90,000. | Yes | A redelegate from $T$ in the interior. |
+| B4 | On $T$, redelegated to $U$ at 76,032. | No | Block 76,032 is $A - W$, not in the interior, and the bond is on $U$ at its end. |
+| B5 | On $U$, redelegated to $T$ at 110,000. | Yes | Active on $T$ in $E_{A-1}$. |
+| B6 | On $T$, unbonded at 76,031. | No | Unbonding at the end of 76,032, so not delegated to $T$ in the window. It withdraws from 96,768, before $A$. |
 | B7 | On $U$ throughout. | No | Never on $T$. |
-| B8 | Created on $T$ in block 72,576. | No | Created after the burn. |
+| B8 | Created on $T$ in block 120,960. | No | Created after the burn. |
 
 ### Staking actions near the window
 
-- A retarget is valid in any block and does not reset the staking action delay. A delegator who
-  retargets away from $T$ before the window opens is not burned. A retarget away inside the window
-  is burned (B3), and so is a retarget onto $T$ (B5).
-- A staking action in block $A$ or later that names a burned bond is invalid, and so is a block that
-  contains one.
+- A redelegate is valid in any block and does not reset the staking action delay. A delegator who
+  redelegates away from $T$ before the window opens is not burned. A redelegate away inside the
+  window is burned (B3), and so is a redelegate onto $T$ (B5).
+- A redelegate, unbond or withdraw of a burned bond in block $A$ or later is invalid, and so is a
+  block that contains one.
 - A withdrawal needs a BFT-final block after its unbond (see withdrawal finality in Crosslink:
   Staking [^crosslink-staking-withdrawal-finality]). A stall in finality holds back every exit begun
   after finality last advanced, so it does not let a bond leave early.
@@ -511,7 +503,7 @@ of $\beta$ and the adoption of the rule. Those TFCs at $\beta$ or above are inva
 so the operators choose a rule with a higher BFT height and adopt that one; the protocol does not
 choose for them.
 
-On the proof-of-work side the node's blocks from $A$ are judged again under the burned states, and
+On the proof-of-work side the node's blocks from $A$ are judged again after the burn, and
 one that is invalid is dropped with its descendants. A node never moves its local finality back, so
 a node that has treated a block at or above $A$ as final under $\mathcal{S}_0$, and finds it invalid
 under $\mathcal{S}_1$, cannot follow the new chain; AD3 is there to prevent this.
@@ -551,12 +543,12 @@ funds; a burn pays no one, so nobody gains by causing one.
 The system has five components, each responsible for preventing certain attacks or for holding
 others accountable. Wallets protect a user's funds and privacy. Miners include transactions and
 advance the chain, which gives liveness and censorship resistance. Finalizers prevent rollbacks, and
-a third of the stake is enough to stall them. Stakers hold finalizers accountable by retargeting
+a third of the stake is enough to stall them. Stakers hold finalizers accountable by redelegating
 bonds away from ill-behaved ones. Users, collectively, hold stakers accountable: if stakers fail in
 that duty, users can disempower and punish them with an emergency user-led hard fork. A slash fork
 is that power used in a structured way, with a tested implementation and few inputs, and not as an
 ad hoc code change made under time pressure. The model also shows a limit. Stakers need censorship
-resistance to create, retarget, unbond and withdraw, so a majority of hash power that censors
+resistance to create, redelegate, unbond and withdraw, so a majority of hash power that censors
 staking actions can stop stakers from doing their part, and a slash fork then needs the miners'
 agreement on which chain to extend.
 
@@ -572,24 +564,18 @@ forks. A free-form change to the software offers too large a space to reach agre
 edge cases that corrupt state or let an action on the proof-of-work side make the BFT decisions
 meaningless, and excludes people who do not write code. A rule with an activation height, a BFT
 height and a list of finalizers has few enough choices that users can converge on it. A rule burns
-whole bonds and whole lockbox balances: a fraction is a parameter on which users would disagree, so
-the choice reduces to which finalizers to terminate, and when.
-
-A bare key can be mistyped into the key of a finalizer that did nothing wrong, and the burn would
-then fall on its delegators. An address carries the finalizer's own signature, so a rule can name
-only a key that a finalizer minted an address for, as a bond can be delegated only to such a key.
-The signatures ride in the rule that the TFC and the namespace commit to, so every node checks the
-same addresses.
+whole bonds and the whole of a finalizer's rewards: a fraction is a parameter on which users would
+disagree, so the choice reduces to which finalizers to terminate, and when.
 
 ### The threat as the incentive
 
 A burn is the fallback. The intended dynamic is that misbehaviour is obvious early, honest
-delegators retarget before the window opens, and the finalizer loses its stake to the threat and not
-to the fork. A finalizer whose delegators leave has little left to vote with, and a delegator who
-stays on a failed finalizer accepts the risk. The deterrent rests on delegators expecting that users
-will adopt a fork, so it needs the norm to be known in advance and adoption to be cheap. This is why
-a rule has few inputs and why a window of about five days at 25-second blocks gives delegators time
-to read a proposal and act.
+delegators redelegate before the window opens, and the finalizer loses its stake to the threat and
+not to the fork. A finalizer whose delegators leave has little left to vote with, and a delegator
+who stays on a failed finalizer accepts the risk. The deterrent rests on delegators expecting that
+users will adopt a fork, so it needs the norm to be known in advance and adoption to be cheap. This
+is why a rule has few inputs and why a window of 13 days at 25-second blocks gives
+delegators time to read a proposal and act.
 
 The scenarios differ in how clear the failure is. In an outright stall, BFT stops with identifiable
 offline participants and available information stays consistent. In a flaky stall, BFT stalls,
@@ -603,7 +589,7 @@ slash fork then acts as a deadline by which stakers move, more than as a punishm
 Most staking actions that landed on chain are unrelated to any terminated finalizer. Reclaiming them
 would be unjust and would need extra machinery, and in a long stall, ignoring them would look like a
 very large reorganization. So a slash fork respects them, and burns only the bonds delegated to a
-terminated finalizer in the slash window, and its lockbox.
+terminated finalizer in the slash window, and its finalizer rewards.
 
 Without BB4, a terminated finalizer could convert its accumulated commission into a fresh bond
 outside the burn set and keep its stake. Burning the balance at activation makes the finalizer
@@ -612,10 +598,10 @@ lose its own accumulated earnings alongside the bonds of its delegators.
 ### The slash window
 
 If only bonds delegated to a terminated finalizer at block $A$ were burned, a delegator who saw
-misbehaviour coming could unbond, wait out the staking action delay, withdraw and retarget before
+misbehaviour coming could unbond, wait out the staking action delay, withdraw and redelegate before
 $A$ and lose nothing, and the burn would fall on those who did not watch. Burning every bond
-delegated at the end of any block in the window removes that exit. W1 shows that a bond exposed
-in this window cannot be withdrawn before the burn at $A$. Bonds that retargeted away inside the
+delegated at the end of any block in the window removes that exit. W1 shows that a bond exposed in
+this window cannot be withdrawn before the burn at $A$. Bonds that redelegated away inside the
 window are burned, so stake cannot hop to a safe finalizer at the last moment.
 
 SF1 makes every activation height a multiple of $P$. When $D < P$, this puts $A - W$ just after
@@ -644,7 +630,7 @@ conditions may delay it further.
 
 ## Rationale for the voting roster and the vote namespace
 
-Bounded Tendermint assumes every finalizer has the same voting roster. Chains may validly disagree
+Tenderlink assumes every finalizer has the same voting roster. Chains may validly disagree
 about recent proof-of-work, so the roster after a slash cannot depend on staking actions up to the
 activation tip, nor on the highest TFC the proof-of-work chain points at, which chains may disagree
 on. The roster is a function of the snapshot of the previous TFC and the slash fork set, which both
@@ -669,19 +655,19 @@ freely could make every later TFC unusable by proof-of-work.
 The remaining checks of a valid set follow from this. SF3 allows no two rules at one activation
 height, whatever their other parts. SF4 skips proof-of-work-only rules, so one of them between two
 rules with BFT heights does not hide a decrease between those two, and it allows several rules to
-share one BFT height. SF7 is the limit of the one-byte rule count of a TFC.
+share one BFT height. SF6 is the limit of the one-byte rule count of a TFC.
 
 
 # Deployment
 
 This ZIP is deployed with the network upgrade that activates Crosslink, which Crosslink: Trailing
 Finality specifies [^crosslink-finality]. It requires that ZIP, Crosslink: Staking
-[^crosslink-staking] and Crosslink: Bounded Tendermint [^crosslink-bounded-tendermint]. A network
+[^crosslink-staking] and Crosslink: BFT Protocol [^crosslink-bft-protocol]. A network
 starts with no slash fork rule in force, and the rules of this ZIP are part of Crosslink from its
 activation. Software may include rules that users have already adopted, so that a node started later
 follows the same chain without restating them. A TFC version that Crosslink: Trailing Finality
 assigns [^crosslink-finality-encoding-of-a-trailing-finality-certificate] carries the encoding of a
-rule with finalizer addresses.
+rule with finalizer keys.
 
 TODO: Name the network upgrade and its ZIP.
 
@@ -689,12 +675,6 @@ TODO: Name the network upgrade and its ZIP.
 # Reference implementation
 
 TODO: Link the reference implementation.
-
-TODO: Zebra Crosslink writes finalizer keys in rules and TFCs, 32 bytes each, and accepts bare keys in configuration beside signed addresses (GitHub issue #440).
-
-TODO: The namespace hashes a marker of an upgrade of the quorum rule at heights after that upgrade, which is specific to the Crosslink test network.
-
-TODO: Post-quantum finalizer identities in a rule are not implemented.
 
 
 # Open issues
@@ -716,6 +696,8 @@ TODO: Does a spring clean fall within the norm for emergency user-led hard forks
 
 [^zip-0200]: [ZIP 200: Network Upgrade Mechanism](https://zips.z.cash/zip-0200)
 
+[^zip-0237]: [ZIP 237: Network Sustainability Mechanism: Halving-Preserving Issuance](https://zips.z.cash/zip-0237)
+
 [^BLAKE3]: [BLAKE3: one function, fast everywhere](https://github.com/BLAKE3-team/BLAKE3-specs/blob/master/blake3.pdf)
 
 [^crosslink-finality]: [Draft ZIP: Crosslink: Trailing Finality](draft-shieldedlabs-crosslink-finality.md)
@@ -728,11 +710,11 @@ TODO: Does a spring clean fall within the norm for emergency user-led hard forks
 
 [^crosslink-finality-validity-of-proof-of-work-blocks]: [Draft ZIP: Crosslink: Trailing Finality, section "Validity of proof-of-work blocks"](draft-shieldedlabs-crosslink-finality.md#validity-of-proof-of-work-blocks)
 
-[^crosslink-bounded-tendermint]: [Draft ZIP: Crosslink: Bounded Tendermint](draft-shieldedlabs-crosslink-bounded-tendermint.md)
+[^crosslink-bft-protocol]: [Draft ZIP: Crosslink: BFT Protocol](draft-shieldedlabs-crosslink-bft-protocol.md)
 
-[^crosslink-bounded-tendermint-messages]: [Draft ZIP: Crosslink: Bounded Tendermint, section "Messages"](draft-shieldedlabs-crosslink-bounded-tendermint.md#messages)
+[^crosslink-bft-protocol-messages]: [Draft ZIP: Crosslink: BFT Protocol, section "Messages"](draft-shieldedlabs-crosslink-bft-protocol.md#messages)
 
-[^crosslink-bounded-tendermint-votes]: [Draft ZIP: Crosslink: Bounded Tendermint, section "Votes"](draft-shieldedlabs-crosslink-bounded-tendermint.md#votes)
+[^crosslink-bft-protocol-votes]: [Draft ZIP: Crosslink: BFT Protocol, section "Votes"](draft-shieldedlabs-crosslink-bft-protocol.md#votes)
 
 [^crosslink-staking]: [Draft ZIP: Crosslink: Staking](draft-shieldedlabs-crosslink-staking.md)
 
@@ -742,9 +724,7 @@ TODO: Does a spring clean fall within the norm for emergency user-led hard forks
 
 [^crosslink-staking-bond-states]: [Draft ZIP: Crosslink: Staking, section "Bond states"](draft-shieldedlabs-crosslink-staking.md#bond-states)
 
-[^crosslink-staking-finalizer-lockboxes]: [Draft ZIP: Crosslink: Staking, section "Finalizer lockboxes"](draft-shieldedlabs-crosslink-staking.md#finalizer-lockboxes)
-
-[^crosslink-staking-finalizers]: [Draft ZIP: Crosslink: Staking, section "Finalizers"](draft-shieldedlabs-crosslink-staking.md#finalizers)
+[^crosslink-staking-finalizer-rewards]: [Draft ZIP: Crosslink: Staking, section "Finalizer rewards"](draft-shieldedlabs-crosslink-staking.md#finalizer-rewards)
 
 [^crosslink-staking-staking-days]: [Draft ZIP: Crosslink: Staking, section "Staking days"](draft-shieldedlabs-crosslink-staking.md#staking-days)
 

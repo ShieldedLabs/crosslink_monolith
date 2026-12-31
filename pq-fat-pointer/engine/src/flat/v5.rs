@@ -1,5 +1,5 @@
-//! Experimental BLINCS-128 flat profile with 64-bit stakes. Version 5
-//! changes both the envelope and transcript domain. No legacy fallback.
+//! Flat profile for BLINCS votes with layers of height 14 and 20 and
+//! 64-bit stakes. No fallback to any other signature shape.
 //! The extracted portable driver lives in engine/compact. Its native
 //! cryptographic backend below still needs separate correspondence proofs.
 use super::*;
@@ -7,47 +7,78 @@ use compact::Kernel;
 use pq_statement::compact::{self as wire, ROW};
 use verifier::Read;
 
-pub const MARKER: [u8; 8] = *b"CFP\x05\x01\x01\0\0";
+mod binding;
+mod decode;
+#[cfg(test)]
+mod decode_tests;
+mod geometry;
+mod intro;
+#[cfg(test)]
+mod intro_tests;
+mod level;
+#[cfg(test)]
+mod level_tests;
+mod ood;
+mod outer;
+pub(super) mod paths;
+mod phase;
+
+const _: () = assert!(decode::BYTES == wire::STATEMENT);
+const _: () = assert!(geometry::CALLS_PER_SIGNER == CALLS);
+
+pub const MARKER: [u8; 8] = compact::V5_MARKER;
 pub const HEADER: usize = 12;
 pub const RATE: usize = 1;
 const PARAMETERS: [u8; 4] = [1, 1, 0, 0];
 
 pub(super) fn iv() -> Digest {
-    Digest(proof_hash::label(
-        &[b"Crosslink flat WHIR BLAKE3".as_slice(), &MARKER].concat(),
-    ))
+    Digest(compact::v5_initial_domain())
 }
+
+// The field-to-struct mapping is checked against the existing bincode codec.
+// Admission (including vote and bitmap validity) remains in instance().
+fn decode_statement(raw: &[u8]) -> Option<Statement> {
+    let f = decode::statement(raw)?;
+    Some(Statement {
+        context: pq_statement::Context {
+            vote: pq_statement::Vote {
+                namespace: f.namespace,
+                tfc_hash: f.tfc_hash,
+                height: f.height,
+                round: f.round,
+            },
+            seats: f.seats,
+            bitmap: f.bitmap,
+        },
+        roster: f.roster,
+    })
+}
+
+const _: () = assert!(paths::ROW == ROW && paths::HINT == wire::HINT);
 
 fn instance(st: &Statement, rows: &[u8], hints: &[u8]) -> Result<Instance> {
     st.context.check().map_err(anyhow::Error::msg)?;
-    ensure!(
-        rows.len() == ROW * usize::from(st.context.seats),
-        "wrong roster length"
-    );
-    let mut paths = Vec::new();
-    let (mut slots, spare) = hints.as_chunks::<HINT>();
-    ensure!(spare.is_empty(), "partial hint");
-    for (i, row) in rows.chunks_exact(ROW).enumerate() {
-        if st.context.selected(i as u16) {
-            let (slot, rest) = slots
-                .split_first()
-                .ok_or_else(|| anyhow::anyhow!("missing hint"))?;
-            slots = rest;
-            paths.push(Path {
-                pk: words(row),
-                digest: words(slot),
-                messages: std::array::from_fn(|j| words(&slot[32 + j * 16..])),
-            });
-        }
-    }
-    ensure!(!paths.is_empty() && slots.is_empty(), "wrong hint count");
+    let paths = paths::read_vec(
+        usize::from(st.context.seats),
+        &st.context.bitmap,
+        rows,
+        hints,
+    )
+    .map_err(|e| {
+        anyhow::Error::msg(match e {
+            paths::Error::Roster => "wrong roster length",
+            paths::Error::PartialHint => "partial hint",
+            paths::Error::MissingHint => "missing hint",
+            paths::Error::HintCount => "wrong hint count",
+        })
+    })?;
     Ok(Instance {
         key: words(&st.context.vote.identity()),
         paths,
-        seed: Digest(proof_hash::hash(
-            &proof_hash::STATEMENT,
-            &[wire::encode(st).as_slice(), rows, hints].concat(),
-        )),
+        seed: Digest(
+            compact::statement_hash(&wire::encode(st), rows, hints)
+                .ok_or_else(|| anyhow::anyhow!("oversized statement hash input"))?,
+        ),
     })
 }
 
@@ -74,7 +105,7 @@ pub(super) fn parse<'a>(st: &Statement, data: &'a [u8]) -> Result<(Instance, &'a
     Ok((instance(st, rows, hints)?, tail))
 }
 
-fn witness(batch: &wire::Batch) -> Result<(Statement, Vec<u8>, SignatureCalls)> {
+pub(super) fn witness(batch: &wire::Batch) -> Result<(Statement, Vec<u8>, SignatureCalls)> {
     let st = batch.statement().map_err(anyhow::Error::msg)?;
     let identity = st.context.vote.identity();
     let mut data = Vec::with_capacity((ROW + HINT) * batch.rows.len());
@@ -87,23 +118,33 @@ fn witness(batch: &wire::Batch) -> Result<(Statement, Vec<u8>, SignatureCalls)> 
         .filter_map(|row| {
             row.signature
                 .as_ref()
-                .map(|sig| crosslink_lean::signature_calls(&row.key, identity, sig))
+                .map(|sig| crate::signature_trace::finalizer_calls(&row.key, identity, &row.finalizer, sig))
         })
         .collect::<Result<_>>()?;
-    for calls in &signatures {
-        ensure!(calls.len() == CALLS, "wrong signature trace length");
-        // Digest, FORS root and the first two hypertree roots, in order.
-        for (index, n) in [(3, 8), (200, 4), (318, 4), (436, 4)] {
-            for word in &calls[index][28..28 + n] {
-                data.extend(word.to_le_bytes());
-            }
-        }
+    let signed = batch.rows.iter().filter_map(|row| row.signature.as_ref());
+    for (sig, calls) in signed.zip(&signatures) {
+        push_hint(&mut data, sig, calls)?;
     }
     Ok((st, data, signatures))
 }
 
+/// P and the salt, then the outputs of the selector, the last FORS fold and
+/// the last node of each layer.
+pub(super) fn push_hint(data: &mut Vec<u8>, signature: &[u8], calls: &[Call]) -> Result<()> {
+    ensure!(calls.len() == CALLS, "wrong signature trace length");
+    let (p, salt, _) = crate::signature_trace::parts(signature)?;
+    data.extend(p);
+    data.extend(salt);
+    for (index, n) in [(3, 8), (150, 4), (274, 4), (404, 4)] {
+        for word in &calls[index][28..28 + n] {
+            data.extend(word.to_le_bytes());
+        }
+    }
+    Ok(())
+}
+
 /// Generate the flat proof. Always verify the returned bytes independently.
-/// The optional workspace is reusable across jobs, just like the v3 API.
+/// The optional workspace is reusable across jobs.
 pub fn prove(
     batch: &wire::Batch,
     mut workspace: Option<&mut Workspace>,
@@ -148,42 +189,69 @@ pub fn verify(statement: &[u8], packet: &[u8]) -> bool {
     compact::verify::<Native>(5, 1, &PARAMETERS, statement, packet)
 }
 
+/// Screen a relay input with the unchanged standalone verifier before
+/// recovering its advice. Native::equations requires the event walk and
+/// the complete arithmetic replay to return identical Reads. Repeating
+/// only the deterministic walk on these same bytes therefore yields the
+/// checked tape. No caller-provided seed, count or cached state is used.
+pub(super) fn verified_advice<'a>(
+    st: &Statement,
+    packet: &'a [u8],
+) -> Result<(&'a [u8], Instance, Read)> {
+    ensure!(verify(&wire::encode(st), packet), "invalid child proof");
+    let data = body(packet)?;
+    let (ctx, tail) = parse(st, data)?;
+    let tape = walk(ctx.paths.len(), ctx.seed, tail)?;
+    Ok((&data[..data.len() - tail.len()], ctx, tape))
+}
+
 /// Pin the independent chain context as well as verifying the full proof.
 /// The expected and supplied statements both have the 238-byte encoding.
 pub fn verify_for(expected: &[u8], pin_bitmap: bool, statement: &[u8], packet: &[u8]) -> bool {
     compact::verify_for::<Native>(5, 1, &PARAMETERS, expected, pin_bitmap, statement, packet)
 }
 
-/// A checked read with every scalar and opening, plus the original tail
-/// for replay by the engine's equation checker. Only read can produce one.
-pub struct Tape {
-    values: Read,
-    tail: Vec<u8>,
+/// Only the first pass can construct a tape with its exact original suffix.
+/// The fields and both passes are defined in the extracted binding module.
+pub type Tape = binding::Tape<Read>;
+
+struct Solver;
+
+impl binding::Replay for Solver {
+    type Values = Read;
+    type Statement = Statement;
+    type Instance = Instance;
+
+    fn walk(count: usize, seed: [u8; 32], tail: &[u8]) -> Option<Read> {
+        walk(count, Digest(seed), tail).ok()
+    }
+
+    fn decode(st: &[u8]) -> Option<Statement> {
+        decode_statement(st)
+    }
+
+    fn instance(st: Statement, rows: &[u8], hints: &[u8]) -> Option<Instance> {
+        instance(&st, rows, hints).ok()
+    }
+
+    fn solve(ctx: Instance, tail: &[u8]) -> Option<Read> {
+        read_equations(&ctx, tail).ok()
+    }
 }
 
-/// This adapter uses the optimized leanVM fork. Its two traversals check
+/// This adapter uses the local WHIR verifier. Its two traversals check
 /// the schedule and the equations against identical submitted bytes.
 pub struct Native;
 
 impl Kernel for Native {
     type Tape = Tape;
 
-    fn read(st: &[u8], rows: &[u8], hints: &[u8], tail: &[u8]) -> Option<Tape> {
-        let values = walk(st, rows, hints, tail).ok()?;
-        Some(Tape {
-            values,
-            tail: tail.to_vec(),
-        })
+    fn read(count: usize, seed: [u8; 32], tail: &[u8]) -> Option<Tape> {
+        binding::read::<Solver>(count, seed, tail)
     }
 
     fn equations(st: &[u8], rows: &[u8], hints: &[u8], events: Tape) -> bool {
-        let Ok(statement) = wire::decode(st) else {
-            return false;
-        };
-        let Ok(ctx) = instance(&statement, rows, hints) else {
-            return false;
-        };
-        read_equations(&ctx, &events.tail).is_ok_and(|r| r == events.values)
+        binding::equations::<Solver>(st, rows, hints, events)
     }
 }
 
@@ -206,100 +274,115 @@ pub(super) fn read_equations(ctx: &Instance, tail: &[u8]) -> Result<Read> {
     )?;
     Ok(transcript.finish()?)
 }
-fn draw(t: &mut Transcript<'_>, n: usize) {
-    for _ in 0..n {
-        t.sample();
+
+use intro::{draw, rounds};
+
+impl intro::Reader for Transcript<'_> {
+    type Error = verifier::VerifierError;
+
+    fn sample_one(&mut self) {
+        self.sample();
+    }
+
+    fn values(&mut self, count: usize) -> std::result::Result<(), Self::Error> {
+        self.next_scalars(count).map(|_| ())
     }
 }
 
-fn rounds(t: &mut Transcript<'_>, n: usize, width: usize) -> Result<()> {
-    for _ in 0..n {
-        t.next_scalars(width)?;
-        t.sample();
+impl geometry::Sampler for Transcript<'_> {
+    fn sample_words(&mut self) -> (u64, u64, u64) {
+        let x = self.sample();
+        (x.c0, x.c1, x.c2)
     }
-    Ok(())
 }
 
-// Read little-endian position bits one at a time. Retain repeated queries.
-fn positions(t: &mut Transcript<'_>, depth: usize, count: usize) -> Vec<u64> {
-    let mut qs = Vec::with_capacity(count);
-    while qs.len() < count {
-        let x = t.sample().to_bytes();
-        for j in 0..(192 / depth).min(count - qs.len()) {
-            let mut q = 0u64;
-            for k in 0..depth {
-                let i = j * depth + k;
-                q |= u64::from(x[i / 8] >> (i % 8) & 1) << k;
-            }
-            qs.push(q);
-        }
-    }
-    qs
+fn positions(t: &mut Transcript<'_>, depth: usize, count: usize) -> Result<Vec<u64>> {
+    geometry::positions(t, depth, count).map_err(|error| match error {
+        geometry::PositionError::Depth => anyhow::anyhow!("position depth"),
+        geometry::PositionError::Index => anyhow::anyhow!("position index"),
+    })
 }
 
-fn walk(st: &[u8], rows: &[u8], hints: &[u8], tail: &[u8]) -> Result<Read> {
-    let n = hints.len() / HINT;
-    ensure!((1..=1024).contains(&n), "signers");
-    let log = ((CALLS * n - 1).ilog2() as usize + 1).max(10);
-    let block = (log - 4).max(10);
-    let groups = (CALLS * n).div_ceil(1 << block);
-    let high = (3 * groups - 1).ilog2() as usize + 1;
-    let mu = block + 6 + high;
-    let lanes = 3 * groups * (1 << (6 - high));
+// Keep the actual callback errors and the original transcript. The phase
+// controller owns the query vector only until merkle authenticates it.
+impl phase::Reader for Transcript<'_> {
+    type Error = anyhow::Error;
+    type Root = Digest;
+    type Indices = Vec<u64>;
+
+    fn rounds(&mut self, count: usize, width: usize) -> Result<()> {
+        rounds(self, count, width)?;
+        Ok(())
+    }
+
+    fn values(&mut self, count: usize) -> Result<()> {
+        intro::Reader::values(self, count)?;
+        Ok(())
+    }
+
+    fn block(&mut self, remaining: usize) -> Result<Digest> {
+        Ok(ood::read(self, remaining)?)
+    }
+
+    fn nonce(&mut self, bits: u32) -> Result<()> {
+        self.grind_check(bits)?;
+        Ok(())
+    }
+
+    fn positions(&mut self, depth: usize, count: usize) -> Result<Vec<u64>> {
+        positions(self, depth, count)
+    }
+
+    fn draw_one(&mut self) {
+        draw(self, 1);
+    }
+
+    fn open(
+        &mut self,
+        root: Digest,
+        depth: usize,
+        positions: Vec<u64>,
+        words: usize,
+        padded: usize,
+    ) -> Result<()> {
+        self.merkle(root, depth, &positions, words, padded)?;
+        Ok(())
+    }
+}
+
+impl outer::Reader for Transcript<'_> {
+    type Error = anyhow::Error;
+    type Root = Digest;
+    type Schedule = level::Schedule;
+
+    fn schedule(
+        &mut self,
+        mu: usize,
+        lanes: usize,
+        index: usize,
+        length: usize,
+        count: usize,
+    ) -> Result<level::Schedule> {
+        level::schedule(mu, lanes, index, length, count).ok_or_else(|| anyhow::anyhow!("level"))
+    }
+
+    fn phase(
+        &mut self,
+        root: &Digest,
+        schedule: level::Schedule,
+        count: usize,
+    ) -> Result<Option<Digest>> {
+        phase::run(self, *root, schedule, count)
+    }
+}
+
+fn walk(n: usize, seed: Digest, tail: &[u8]) -> Result<Read> {
+    let (log, _block, groups, high, mu, lanes) =
+        geometry::shape(n).ok_or_else(|| anyhow::anyhow!("signers"))?;
     let counts = verifier::whir_queries(mu, RATE).ok_or_else(|| anyhow::anyhow!("shape"))?;
-    let seed = Digest(proof_hash::hash(
-        &proof_hash::STATEMENT,
-        &[st, rows, hints].concat(),
-    ));
     let mut t = Transcript::new(tail, iv(), seed, true);
-    let mut root = t.next_digest()?;
-    draw(&mut t, mu);
-    t.next_scalar()?;
-    draw(&mut t, 1 + log);
-    rounds(&mut t, log, 3)?;
-    rounds(&mut t, 14, 2)?;
-    t.next_scalars(3)?;
-    draw(&mut t, 4);
-    t.next_scalars(2)?;
-    draw(&mut t, 1);
-    rounds(&mut t, 8, 2)?;
-    t.next_scalars(64)?;
-    draw(&mut t, 64);
-    rounds(&mut t, high, 2)?;
-    t.next_scalars(64)?;
-    draw(&mut t, 18 + log);
-    rounds(&mut t, log, 2)?;
-    t.next_scalars(32)?;
-    draw(&mut t, 5);
-    t.next_scalars(groups)?;
-    draw(&mut t, 17);
-    for (i, &count) in counts.iter().enumerate() {
-        let folds = if i == 0 { 6 } else { 4 };
-        let remaining = mu - (6 + i * 4);
-        let depth = remaining + 1 + 3 * i;
-        let words = if i == 0 { lanes } else { 48 };
-        let last = i + 1 == counts.len();
-        rounds(&mut t, folds, 2)?;
-        let next = if last {
-            t.next_scalars(1 << remaining)?;
-            None
-        } else {
-            let d = t.next_digest()?;
-            draw(&mut t, remaining);
-            t.next_scalar()?;
-            Some(d)
-        };
-        t.grind_check(17)?;
-        let qs = positions(&mut t, depth, count);
-        if !last {
-            draw(&mut t, 1);
-        }
-        t.merkle(root, depth, &qs, words, if i == 0 { 64 } else { words })?;
-        if let Some(d) = next {
-            root = d;
-        } else {
-            rounds(&mut t, remaining, 2)?;
-        }
-    }
+    let root = ood::read(&mut t, mu)?;
+    intro::run(&mut t, log, high, groups)?;
+    outer::run(&mut t, root, mu, lanes, counts)?;
     Ok(t.finish()?)
 }

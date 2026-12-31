@@ -33,10 +33,11 @@ pub use display_order::BytesInDisplayOrder;
 pub use error::SerializationError;
 pub use read_zcash::ReadZcashExt;
 pub use write_zcash::WriteZcashExt;
+pub(crate) use zcash_deserialize::SizeLimited;
 pub use zcash_deserialize::{
     zcash_deserialize_bytes_external_count, zcash_deserialize_external_count,
     zcash_deserialize_string_external_count, TrustedPreallocate, ZcashDeserialize,
-    ZcashDeserializeInto,
+    ZcashDeserializeInto, ZcashDeserializeWithContext,
 };
 pub use zcash_serialize::{
     zcash_serialize_bytes, zcash_serialize_bytes_external_count, zcash_serialize_empty_list,

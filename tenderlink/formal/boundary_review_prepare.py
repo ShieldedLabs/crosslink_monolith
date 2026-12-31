@@ -20,9 +20,9 @@ ARITH_FILES = [
     "tenderlink/formal/machine_arithmetic_test.py",
     "tenderlink/formal/machine_arithmetic_harness.rs",
     "tenderlink/formal/machine_arithmetic_guards.rs",
-    "tenderlink/src/d28.rs",
-    "tenderlink/src/d28/core.rs",
-    "tenderlink/src/d28/chain.rs",
+    "tenderlink/src/engine.rs",
+    "tenderlink/src/engine/core.rs",
+    "tenderlink/src/engine/chain.rs",
     "librustzcash/zcash_primitives/src/bft.rs",
 ]
 LEAN_FILES = ["retention_unbounded_pool.lean", "retention_unbounded_callbacks.lean"]
@@ -92,14 +92,14 @@ def main():
     # source line ranges, including the complete PV and PC branch boundaries.
     generated = (out / "machine-arithmetic-generated.rs").read_text()
     ranges = {
-        "tenderlink/src/d28.rs": [(60, 68), (116, 144), (195, 204), (223, 228), (421, 461)],
-        "tenderlink/src/d28/core.rs": [(9, 48), (644, 662), (672, 716)],
-        "tenderlink/src/d28/chain.rs": [(15, 15), (17, 35)],
+        "tenderlink/src/engine.rs": [(60, 68), (116, 144), (195, 204), (223, 228), (421, 461)],
+        "tenderlink/src/engine/core.rs": [(9, 48), (644, 662), (672, 716)],
+        "tenderlink/src/engine/chain.rs": [(15, 15), (17, 35)],
         "librustzcash/zcash_primitives/src/bft.rs": [(1372, 1384), (1386, 1402)],
     }
     # Adjacent source items are separately inserted. Check each independently;
     # remove only the indentation before its first source token, as take() does.
-    ranges["tenderlink/src/d28.rs"] = [(60, 68), (116, 144), (195, 201), (202, 204),
+    ranges["tenderlink/src/engine.rs"] = [(60, 68), (116, 144), (195, 201), (202, 204),
         (223, 225), (226, 228), (421, 427), (429, 432), (433, 456), (458, 461)]
     for relative, spans in ranges.items():
         lines = (work / relative).read_text().splitlines()

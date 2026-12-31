@@ -5,19 +5,20 @@
 use std::collections::HashSet;
 
 use zcash_primitives::bft::{
-    TFC, BftHeight, BftHeight64, TFCHash, BlockHeight64, FatPointerSignature, FatPointerToTFC, PubKeyID, SlashForkConfig,
+    Certificate, TFC, BftHeight, BftHeight64, TFCHash, BlockHeight64, FatPointerToTFC, PubKeyID,
+    SlashForkConfig,
 };
 use zcash_primitives::block::{BlockHash, BlockHeaderData as BcBlockHeader};
 use zcash_primitives::transaction::RosterMember;
 
-use super::bft::{namespace_for_bft_height, tenderlink_roster_from_internal};
+use super::bft::{namespace_for_bft_height, tenderlink_roster_for};
 use super::bft_sync::{
     bft_decisions_packet, bft_req_packet, bft_status_packet, read_bft_decisions, read_bft_req,
     read_bft_status, WireDecision,
 };
 
-/// A slashfork activating at PoW height 20736 (twice the featurenet staking period, written out
-/// so a change to the period does not move this KAT) and BFT height 5, terminating `[3; 32]`.
+/// A slashfork activating at PoW height 20736 (written out, so a change to the staking period does
+/// not move this KAT) and BFT height 5, terminating `[3; 32]`.
 fn kat_slashfork() -> SlashForkConfig {
     SlashForkConfig {
         pow_activation_height: BlockHeight64(20_736),
@@ -28,33 +29,28 @@ fn kat_slashfork() -> SlashForkConfig {
 
 /// A precommit certificate for block hash `[0x5a; 32]` at height 9, round 2, signed by the
 /// deterministic keys `[7; 32]` and `[8; 32]` over the vote bytes (public key, then the 44-byte
-/// template).
+/// template), at roster positions 0 and 1.
 fn kat_fat_pointer() -> FatPointerToTFC {
-    let template = FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, &[]);
-    let signatures: Vec<FatPointerSignature> = [[7u8; 32], [8u8; 32]]
-        .into_iter()
-        .map(|seed| {
-            let sk = ed25519_zebra::SigningKey::from(seed);
-            let pub_key: [u8; 32] = ed25519_zebra::VerificationKeyBytes::from(&sk).into();
-            let mut msg = pub_key.to_vec();
-            msg.extend_from_slice(&template.vote_for_block_without_finalizer_public_key);
-            FatPointerSignature {
-                pub_key: PubKeyID(pub_key),
-                vote_signature: sk.sign(&msg).into(),
-            }
-        })
-        .collect();
-    FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, &signatures)
+    let template = FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, Certificate::EMPTY);
+    let signed = [[7u8; 32], [8u8; 32]].into_iter().enumerate().map(|(position, seed)| {
+        let sk = ed25519_zebra::SigningKey::from(seed);
+        let pub_key: [u8; 32] = ed25519_zebra::VerificationKeyBytes::from(&sk).into();
+        let mut msg = pub_key.to_vec();
+        msg.extend_from_slice(&template.vote_for_block_without_finalizer_public_key);
+        (position, zcash_primitives::bft::scheme::TaggedSignature::ed25519(sk.sign(&msg).into()))
+    });
+    let certificate = Certificate::from_signers(signed).expect("two increasing positions");
+    FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, certificate)
 }
 
-/// A version 2 TFC at height 10 citing [`kat_fat_pointer`], with one fixed PoW header and
+/// A version 0 TFC at height 10 citing [`kat_fat_pointer`], with one fixed PoW header and
 /// [`kat_slashfork`].
 fn kat_block() -> TFC {
     TFC {
-        version: 2,
+        version: 0,
         height: BftHeight(10),
         previous_block_fat_ptr: kat_fat_pointer(),
-        fat_pointer_history_root: [0; 32],
+        fat_pointer_history_root: [0x77; 32],
         headers: vec![BcBlockHeader {
             version: 4,
             prev_block: BlockHash([0x01; 32]),
@@ -79,38 +75,20 @@ fn kat_slashfork_serialization() {
     assert_eq!(hex::encode(bytes), "00510000000000000500000000000000010000000303030303030303030303030303030303030303030303030303030303030303");
 }
 
-/// (a) One slashfork in effect, lenient quorum: the namespace every finalizer signs under once
-/// the slashfork's certificate height is reached.
+/// One slashfork in effect: the namespace every finalizer signs under once the slashfork's
+/// certificate height is reached.
 #[test]
-fn kat_namespace_one_rule_lenient() {
-    assert_eq!(hex::encode(namespace_for_bft_height(&[kat_slashfork()], BftHeight64(5), false)), "ce18c1c67a30df1d98d3110e8e48e1ab9e67dd77e99fc65289c01b0997d2bc21");
+fn kat_namespace_one_rule() {
+    assert_eq!(hex::encode(namespace_for_bft_height(&[kat_slashfork()], BftHeight64(5))), "ce18c1c67a30df1d98d3110e8e48e1ab9e67dd77e99fc65289c01b0997d2bc21");
 }
 
-/// (b) One slashfork in effect, strict quorum: the slashfork bytes then FeaturenetUpgrade2's
-/// branch ID.
+/// No slashforks: nil, which tenderlink signs with no suffix.
 #[test]
-fn kat_namespace_one_rule_strict() {
-    assert_eq!(hex::encode(namespace_for_bft_height(&[kat_slashfork()], BftHeight64(5), true)), "55021f0f72eb4165cb5606a88662025472087dbef91ac8bb1b5cae60b7b15a89");
+fn kat_namespace_no_rules_is_nil() {
+    assert_eq!(namespace_for_bft_height(&[], BftHeight64(5)).0, [0; 32]);
 }
 
-/// (c) No slashforks, strict quorum: the namespace of every FeaturenetUpgrade2 height without a
-/// slashfork, which is the branch ID alone.
-#[test]
-fn kat_namespace_no_rules_strict() {
-    assert_eq!(hex::encode(namespace_for_bft_height(&[], BftHeight64(5), true)), "9932d22c5895e73c1b19160ea0a0836fe967c8d7004342cb15cc501625a150a5");
-}
-
-/// (d) No slashforks, lenient quorum: nil, which tenderlink signs with no suffix, so the
-/// pre-slashfork network keeps its signatures.
-#[test]
-fn kat_namespace_no_rules_lenient_is_nil() {
-    assert_eq!(
-        hex::encode(namespace_for_bft_height(&[], BftHeight64(5), false)),
-        "0000000000000000000000000000000000000000000000000000000000000000"
-    );
-}
-
-/// (e) A PoW-only slashfork (`NEVER`) is excluded at any reachable height, alone or after a
+/// A PoW-only slashfork (`NEVER`) is excluded at any reachable height, alone or after a
 /// real one, so adding one to the schedule never moves a namespace.
 #[test]
 fn kat_namespace_never_rule_is_excluded() {
@@ -120,64 +98,39 @@ fn kat_namespace_never_rule_is_excluded() {
         terminated_finalizers: vec![PubKeyID([4; 32])],
     };
     assert_eq!(
-        hex::encode(namespace_for_bft_height(&[never.clone()], BftHeight64(1_000_000), false)),
+        hex::encode(namespace_for_bft_height(&[never.clone()], BftHeight64(1_000_000))),
         "0000000000000000000000000000000000000000000000000000000000000000"
     );
     assert_eq!(
-        namespace_for_bft_height(&[kat_slashfork(), never], BftHeight64(1_000_000), false),
-        namespace_for_bft_height(&[kat_slashfork()], BftHeight64(5), false)
+        namespace_for_bft_height(&[kat_slashfork(), never], BftHeight64(1_000_000)),
+        namespace_for_bft_height(&[kat_slashfork()], BftHeight64(5))
     );
 }
 
-/// (f) Below its certificate height a slashfork is not in the namespace: lenient stays nil and
-/// strict is the branch ID alone, as with no slashforks.
+/// Below its certificate height a slashfork is not in the namespace: nil, as with no slashforks.
 #[test]
 fn kat_namespace_below_certificate_height() {
-    assert_eq!(
-        hex::encode(namespace_for_bft_height(&[kat_slashfork()], BftHeight64(4), false)),
-        "0000000000000000000000000000000000000000000000000000000000000000"
-    );
-    assert_eq!(
-        namespace_for_bft_height(&[kat_slashfork()], BftHeight64(4), true),
-        namespace_for_bft_height(&[], BftHeight64(4), true)
-    );
-}
-
-/// The two namespaces a height has, (a) without and (b) with the strict quorum.
-#[test]
-fn kat_namespace_pair() {
-    let slashforks = [kat_slashfork()];
-    let namespaces = [false, true].map(|strict| namespace_for_bft_height(&slashforks, BftHeight64(5), strict));
-    assert_eq!(
-        namespaces,
-        [
-            namespace_for_bft_height(&slashforks, BftHeight64(5), false),
-            namespace_for_bft_height(&slashforks, BftHeight64(5), true),
-        ]
-    );
-    assert_eq!(
-        namespaces.map(hex::encode),
-        [
-            "ce18c1c67a30df1d98d3110e8e48e1ab9e67dd77e99fc65289c01b0997d2bc21",
-            "55021f0f72eb4165cb5606a88662025472087dbef91ac8bb1b5cae60b7b15a89",
-        ]
-    );
+    assert_eq!(namespace_for_bft_height(&[kat_slashfork()], BftHeight64(4)).0, [0; 32]);
 }
 
 /// Roster order: stake descending, ties by public key descending, with cumulative stake. Votes
-/// travel by roster index and the proposer is picked by cumulative stake, so every node must
-/// build exactly this order. A terminated finalizer drops out without reordering the rest.
+/// travel by roster index, so every node must build exactly this order. A terminated finalizer drops out without reordering the rest.
 #[test]
 fn kat_tenderlink_roster_order() {
+    // The order follows from stakes and identities alone, so every member names one hot key.
+    let hot_key = zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &[0; 32], 0)
+        .expect("a hot key derives from any seed")
+        .public_key();
     let member = |key: u8, stake: u64| RosterMember {
         pub_key: PubKeyID([key; 32]),
         voting_power: stake,
+        hot_key: Some(zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key: hot_key.clone() }),
         ..Default::default()
     };
     // Learned in an order unlike the sorted one, with ties at 200 and at 100.
     let stakes = [member(2, 100), member(1, 200), member(5, 300), member(4, 100), member(9, 200)];
     let show = |terminated: &HashSet<PubKeyID>| -> Vec<String> {
-        tenderlink_roster_from_internal(&stakes, terminated)
+        tenderlink_roster_for(&stakes, terminated)
             .iter()
             .map(|m| format!("{} {} {}", hex::encode(m.pub_key.0), m.stake, m.cumulative_stake))
             .collect()
@@ -220,18 +173,33 @@ fn kat_bft_decisions_packet_empty() {
     assert_eq!(read_bft_decisions(&packet[1..]), Some(Vec::new()));
 }
 
-/// BFT_DECISIONS with one decision: height u64 LE, then block and fat pointer each u32 LE
-/// length-prefixed. This is also the order the block's own bytes hash in, so the block and
-/// pointer serializations are pinned with it.
+/// BFT_DECISIONS with one decision: height u64 LE, the block (u32 LE length-prefixed) and the fat
+/// pointer (u32 LE length-prefixed). The block and pointer serializations are pinned with it.
+///
+/// The block is 471 bytes: the TFC, whose parent pointer ends with the digest of the signatures,
+/// then its parent's two signatures. The pointer is 60 bytes (`3c000000`), ending in an all-zero
+/// signer bitmap.
 #[test]
 fn kat_bft_decisions_packet_one() {
     let block = kat_block();
-    let fat_pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(10), 0, &[]);
-    let packet = bft_decisions_packet([(10, &block, &fat_pointer)]);
-    assert_eq!(hex::encode(&packet), "4201000a00000000000000cb010000020000000a0000005a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0900000000000000020000800200ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c7e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93cac1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd0400000000010000000400000001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030300105e5fffff071f0404040404040404040404040404040404040404040404040404040404040404030505050100510000000000000500000000000000010000000303030303030303030303030303030303030303030303030303030303030303d2040000000000002e00000021b08013db6d5a70180f78d64267061d2dd52a9078f468d39b5a44a3a46c1dd20a00000000000000000000800000");
-    assert_eq!(hex::encode(block.blake3_hash().0), "21b08013db6d5a70180f78d64267061d2dd52a9078f468d39b5a44a3a46c1dd2");
+    let fat_pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(10), 0, Certificate::EMPTY);
+    let packet = bft_decisions_packet([(BftHeight64(10), &block, &fat_pointer)]);
+    let hash = hex::encode(block.blake3_hash().0);
+    let expected = [
+        "4201000a00000000000000d7010000",
+        "000000000a0000005a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "09000000000000000200008003000000000000000000000000000000aeb4e76404379881d0c139e779d85a6125c4199ca5f5db9a1c5480a19151e154",
+        "7777777777777777777777777777777777777777777777777777777777777777010000000400000001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030300105e5fffff071f0404040404040404040404040404040404040404040404040404040404040404030505050100510000000000000500000000000000010000000303030303030303030303030303030303030303030303030303030303030303d204000000000000",
+        "017e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b01c1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd04",
+        "3c000000",
+        &hash,
+        "0a000000000000000000008000000000000000000000000000000000",
+    ]
+    .concat();
+    assert_eq!(hex::encode(&packet), expected);
+    assert_eq!(hash, "f7e98dd219e1e1e0cb7f97b7876b11e3dd673a3f1327c3ef7a35f9cf817a73cc");
     assert_eq!(
         read_bft_decisions(&packet[1..]),
-        Some(vec![WireDecision { height: 10, block, fat_pointer }])
+        Some(vec![WireDecision { height: BftHeight64(10), block, fat_pointer }])
     );
 }

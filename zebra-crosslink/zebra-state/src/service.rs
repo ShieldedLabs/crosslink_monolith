@@ -24,6 +24,7 @@ use std::{
 };
 
 use futures::future::FutureExt;
+use tokio::sync::watch;
 use tower::{util::BoxService, Service, ServiceExt};
 use tracing::{instrument, Instrument, Span};
 
@@ -31,9 +32,9 @@ use tracing::{instrument, Instrument, Span};
 use tower::buffer::Buffer;
 
 use zebra_chain::{
-    block::{self, CountedHeader, HeightDiff},
+    block::{self, CountedHeader},
     diagnostic::CodeTimer,
-    parameters::{SlashForkSchedule, Network, NetworkUpgrade},
+    parameters::{Network, NetworkUpgrade, ShieldedPoolFreezes, SlashForkSchedule},
     serialization::ZcashSerialize,
     subtree::NoteCommitmentSubtreeIndex,
 };
@@ -43,7 +44,9 @@ use crate::{
         MAX_FIND_BLOCK_HASHES_RESULTS, MAX_FIND_BLOCK_HEADERS_RESULTS, MAX_LEGACY_CHAIN_BLOCKS,
     },
     request::TimedSpan,
-    response::{BondInfoResponse, KnownBlock, NonFinalizedBlocksListener},
+    response::{
+        BondInfoResponse, KnownBlock, MiningCandidateChanges, NonFinalizedBlocksListener,
+    },
     service::{
         block_iter::any_ancestor_blocks,
         chain_tip::{ChainTipBlock, ChainTipChange, ChainTipSender, LatestChainTip},
@@ -53,9 +56,9 @@ use crate::{
         read::find,
         watch_receiver::WatchReceiver,
     },
-    BoxError, CheckpointVerifiedBlock, Config, ReadRequest,
+    AwaitUtxoError, BoxError, CheckpointVerifiedBlock, Config, GetBlockTemplateChainInfo,
+    ReadRequest, ReadResponse, Request, Response, SemanticallyVerifiedBlock, StateInitError,
     ValidateContextError,
-    ReadResponse, Request, Response, SemanticallyVerifiedBlock, StateInitError,
 };
 
 pub mod block_iter;
@@ -70,8 +73,9 @@ pub(crate) mod non_finalized_state;
 mod pending_utxos;
 mod queued_blocks;
 pub(crate) mod read;
-pub mod stake_fixup;
+pub(crate) mod shielded_pool_freeze;
 pub mod staking_replay;
+pub mod staking_pool;
 mod staking_trace;
 mod traits;
 pub mod write;
@@ -112,51 +116,6 @@ pub(crate) struct StateService {
     /// The configured Zcash network.
     network: Network,
 
-    /// The height that we start storing UTXOs from finalized blocks.
-    ///
-    /// This height should be lower than the last few checkpoints,
-    /// so the full verifier can verify UTXO spends from those blocks,
-    /// even if they haven't been committed to the finalized state yet.
-
-    // Queued Blocks
-    //
-    /// Queued blocks for the [`NonFinalizedState`] that arrived out of order.
-    /// These blocks are awaiting their parent blocks before they can do contextual verification.
-
-    /// Queued blocks for the [`FinalizedState`] that arrived out of order.
-    /// These blocks are awaiting their parent blocks before they can do contextual verification.
-    ///
-    /// Indexed by their parent block hash.
-
-    /// Channels to send blocks to the block write task.
-
-    /// The [`block::Hash`] of the most recent block sent on
-    /// `finalized_block_write_sender` or `non_finalized_block_write_sender`.
-    ///
-    /// On startup, this is:
-    /// - the finalized tip, if there are stored blocks, or
-    /// - the genesis block's parent hash, if the database is empty.
-    ///
-    /// If `invalid_block_write_reset_receiver` gets a reset, this is:
-    /// - the hash of the last valid committed block (the parent of the invalid block).
-
-    /// A set of block hashes that have been sent to the block write task.
-    /// Hashes of blocks below the finalized tip height are periodically pruned.
-
-    /// If an invalid block is sent on `finalized_block_write_sender`
-    /// or `non_finalized_block_write_sender`,
-    /// this channel gets the [`block::Hash`] of the valid tip.
-    //
-    // TODO: add tests for finalized and non-finalized resets (#2654)
-
-    /// Receives the hash of every non-finalized block that the write task
-    /// rejected, so the corresponding entry can be removed from
-    /// `non_finalized_block_write_sent_hashes`.
-    ///
-    /// Without this, a rejected same-hash block locks out a later honest
-    /// re-delivery of a block at the same hash as a "duplicate" until restart
-    /// or reorg.
-
     // Pending UTXO Request Tracking
     //
     /// The set of outpoints with pending requests for their associated transparent::Output.
@@ -172,13 +131,6 @@ pub(crate) struct StateService {
     /// TODO: move users of read [`Request`]s to [`ReadStateService`], and remove `read_service`.
     read_service: ReadStateService,
 
-    // Metrics
-    //
-    /// A metric tracking the maximum height that's currently in `finalized_state_queued_blocks`
-    ///
-    /// Set to `f64::NAN` if `finalized_state_queued_blocks` is empty, because grafana shows NaNs
-    /// as a break in the graph.
-
     /// the slash index blocks verification at slashfork activations; set at init
     slashfork_schedule: Arc<SlashForkSchedule>,
 }
@@ -187,9 +139,12 @@ pub(crate) struct StateService {
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum CrosslinkVerdict {
     /// Permanently invalid (e.g. `do_not_include_until_bc_height` violated, or the certificate
-    /// finalizes a block that is not an ancestor of the carrying block's parent, or, before
-    /// FeaturenetUpgrade5, is carried fewer than sigma + 1 blocks above what it finalizes).
+    /// finalizes a block that is not an ancestor of the carrying block's parent).
     Reject,
+    /// The certificate names a quorum, and the signatures that came with the block do not verify. The
+    /// block's hash does not cover them, so this says nothing about the block, which another peer may
+    /// have with good ones.
+    RejectSignatures,
     /// Admit the block.
     Accept {
         /// Whether this block pays PoS issuance. Currently always true and ignored by
@@ -245,6 +200,46 @@ pub struct ReadStateService {
     ///
     /// Used to check for panics when writing blocks.
     block_write_task: Option<Arc<std::thread::JoinHandle<()>>>,
+
+    /// The early mining work on a block that is still being verified, if there is any.
+    ///
+    /// The state only computes it while there are subscribers to this channel.
+    mining_candidate: watch::Sender<Option<MiningCandidate>>,
+
+    #[cfg(test)]
+    status_view_test_pause: Option<Arc<StatusViewTestPause>>,
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+struct StatusViewTestPause {
+    samples: std::sync::atomic::AtomicUsize,
+    entered: std::sync::mpsc::SyncSender<()>,
+    resume: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+/// Early mining work on a block whose proof of work is valid, but which is still being verified.
+#[derive(Clone, Debug)]
+pub(crate) struct MiningCandidate {
+    /// The hash of the block's parent, which was the best tip when the work was computed.
+    parent_hash: block::Hash,
+
+    /// The state information for building a block template on top of the block.
+    chain_info: GetBlockTemplateChainInfo,
+}
+
+#[cfg(any(test, feature = "proptest-impl"))]
+impl MiningCandidate {
+    /// Returns early mining work for tests.
+    pub(crate) fn new_for_tests(
+        parent_hash: block::Hash,
+        chain_info: GetBlockTemplateChainInfo,
+    ) -> Self {
+        Self {
+            parent_hash,
+            chain_info,
+        }
+    }
 }
 
 impl Drop for StateService {
@@ -306,13 +301,15 @@ impl Drop for ReadStateService {
 impl StateService {
     const PRUNE_INTERVAL: Duration = Duration::from_secs(30);
 
-    /// Creates a new state service for the state `config` and `network`.
+    /// Creates a new state service for the state `config` and `network`, with the shielded pool
+    /// freeze heights built into this release for `network`.
     ///
     /// Uses the `max_checkpoint_height` and `checkpoint_verify_concurrency_limit`
     /// to work out when it is near the final checkpoint.
     ///
     /// Returns the read-write and read-only state services,
     /// and read-only watch channels for its best chain tip.
+    #[cfg(any(test, feature = "proptest-impl"))]
     pub async fn new(
         config: Config,
         network: &Network,
@@ -325,16 +322,42 @@ impl StateService {
         ChainTipChange,
         crate::service::write::WriteBlockWorkerTask,
     ) {
+        Self::new_with_debug(
+            config,
+            network,
+            max_checkpoint_height,
+            ShieldedPoolFreezes::builtin(network),
+            checkpoint_verify_concurrency_limit,
+            false,
+        )
+        .await
+    }
+
+    /// Creates state services with optional format checks disabled for corruption tests.
+    async fn new_with_debug(
+        config: Config,
+        network: &Network,
+        max_checkpoint_height: block::Height,
+        shielded_pool_freezes: ShieldedPoolFreezes,
+        _checkpoint_verify_concurrency_limit: usize,
+        debug_skip_format_upgrades: bool,
+    ) -> (
+        Self,
+        ReadStateService,
+        LatestChainTip,
+        ChainTipChange,
+        crate::service::write::WriteBlockWorkerTask,
+    ) {
         let (finalized_state, finalized_tip, timer) = {
             let config = config.clone();
             let network = network.clone();
             tokio::task::spawn_blocking(move || {
                 let timer = CodeTimer::start();
-                let finalized_state = FinalizedState::new(
+                let finalized_state = FinalizedState::new_with_debug(
                     &config,
                     &network,
-                    #[cfg(feature = "elasticsearch")]
-                    true,
+                    debug_skip_format_upgrades,
+                    false,
                 )
                 .expect(
                     "opening the read-write finalized state database failed; check that the \
@@ -344,7 +367,10 @@ impl StateService {
                 timer.finish_desc("opening finalized state database");
 
                 let timer = CodeTimer::start();
-                let finalized_tip = finalized_state.db.tip_block();
+                let finalized_tip = finalized_state
+                    .db
+                    .tip_block()
+                    .expect("the finalized tip must have a complete stored body");
 
                 (finalized_state, finalized_tip, timer)
             })
@@ -379,14 +405,14 @@ impl StateService {
                  blocks above its finalized tip"
             );
         }
-        let _skip_backup_task = config.debug_skip_non_finalized_state_backup_task;
         let (non_finalized_state, non_finalized_state_sender, non_finalized_state_receiver, backup_task) =
             NonFinalizedState::new(network, config.slashfork_schedule.clone())
-                .with_backup(
+                .with_backup_and_shielded_pool_freezes(
                     backup_dir_path.clone(),
                     &finalized_state.db,
                     is_finalized_tip_past_max_checkpoint,
                     config.debug_skip_non_finalized_state_backup_task,
+                    shielded_pool_freezes,
                 )
                 .await;
 
@@ -401,6 +427,7 @@ impl StateService {
 
         let (chain_tip_sender, latest_chain_tip, chain_tip_change) =
             ChainTipSender::new(initial_tip, network);
+        let chain_tip_change = chain_tip_change.with_shielded_pool_freezes(shielded_pool_freezes);
 
         // Crosslink: the writer is handed to the caller rather than spawned. new_network owns it
         // and calls it directly, so every mutation of the chain state happens on one thread in a
@@ -419,11 +446,6 @@ impl StateService {
         let read_service =
             ReadStateService::new(&finalized_state, None, non_finalized_state_receiver);
 
-        let _full_verifier_utxo_lookahead = max_checkpoint_height
-            - HeightDiff::try_from(checkpoint_verify_concurrency_limit)
-                .expect("fits in HeightDiff");
-        let _full_verifier_utxo_lookahead =
-            _full_verifier_utxo_lookahead.unwrap_or(block::Height::MIN);
         let pending_utxos = PendingUtxos::default();
 
         let state = Self {
@@ -530,6 +552,9 @@ impl ReadStateService {
             db: finalized_state.db.clone(),
             non_finalized_state_receiver,
             block_write_task,
+            mining_candidate: watch::Sender::new(None),
+            #[cfg(test)]
+            status_view_test_pause: None,
         };
 
         tracing::debug!("created new read-only state service");
@@ -606,11 +631,11 @@ impl ReadStateService {
 
     /// Return the block identified by `hash_or_height`, searching all non-finalized chains
     /// before falling back to the finalized state.
-    pub fn block_from_any_chain(&self, hash_or_height: crate::HashOrHeight) -> Option<Arc<block::Block>> {
+    pub fn block_from_any_chain(&self, hash_or_height: crate::HashOrHeight) -> Result<Option<Arc<block::Block>>, crate::BlockReadError> {
         self.non_finalized_state_receiver.with_watch_data(|non_finalized_state| {
             for chain in non_finalized_state.chain_iter() {
                 if let Some(contextual) = chain.block(hash_or_height) {
-                    return Some(contextual.block.clone());
+                    return Ok(Some(contextual.block.clone()));
                 }
             }
             self.db.block(hash_or_height)
@@ -620,9 +645,10 @@ impl ReadStateService {
     /// Return the header of the block identified by `hash_or_height`, searching all
     /// non-finalized chains before falling back to the finalized state.
     ///
-    /// Mirrors `block_from_any_chain`, but avoids deserializing the whole block. Needed for
-    /// the crosslink fat-pointer gate, which must resolve a *parent* that may be on a side
-    /// chain rather than the best chain.
+    /// Mirrors `block_from_any_chain`, but avoids deserializing the whole block, for a caller
+    /// that needs only the header of a block that may be on a side chain rather than the best
+    /// chain. The header holds none of the fat pointer, which the block carries after it and
+    /// binds through the header's block commitments.
     pub fn any_chain_block_header(
         &self,
         hash_or_height: crate::HashOrHeight,
@@ -649,27 +675,32 @@ impl ReadStateService {
 
     fn pow_history(
         &self,
-        bft: &crate::new_network::bft::BftChain,
+        source: check::PointerSource<'_>,
         parent: block::Hash,
-        height: block::Height,
         pointer: &block::FatPointerToTFC,
-    ) -> Result<Option<Arc<block::fat_pointer_history::History>>, block::CommitmentError> {
+    ) -> Result<Arc<block::fat_pointer_history::History>, block::CommitmentError> {
         self.non_finalized_state_receiver.with_watch_data(|state| {
             let held = state.chain_iter().find_map(|chain| chain.block(parent.into()));
-            check::pow_history(&self.network, &self.db, held, parent, height, pointer, check::PointerSource::Live(bft))
+            check::pow_history(&self.db, held, parent, pointer, source)
         })
     }
 
     /// Run the commit step's block commitment check early, on the history tree as of `block`'s
     /// parent (#303).
     ///
-    /// Returns `Ok` without checking when the parent has no tree here: a fork below the
-    /// finalized tip, which the commit step refuses.
+    /// Returns `Ok` without checking the commitment when the parent has no tree here: a fork
+    /// below the finalized tip, which the commit step refuses.
     pub(crate) fn block_commitment_is_valid_for_parent(
         &self,
         block: &Arc<block::Block>,
     ) -> Result<(), ValidateContextError> {
         let parent_hash = block.header.previous_block_hash;
+        // There is no tree yet as of a parent below Heartwood's activation, and the commitment
+        // check panics without one for a block above it, so the height must follow the parent's.
+        if let (Some(parent), Some(height)) = (self.known_block(parent_hash), block.coinbase_height()) {
+            check::height_one_more_than_parent_height(parent.height, height)?;
+        }
+        check::fat_pointer_is_null_where_unbindable(block, &self.network)?;
         // A chain keeps the tree as of each of its blocks.
         let history_tree = self.non_finalized_state_receiver.with_watch_data(|non_finalized_state| {
             non_finalized_state
@@ -678,18 +709,34 @@ impl ReadStateService {
                 .or_else(|| (self.db.finalized_tip_hash() == parent_hash).then(|| self.db.history_tree()))
         });
         let Some(history_tree) = history_tree else { return Ok(()) };
-        let height = block.coinbase_height().ok_or_else(||
-            block::CommitmentError::MissingBlockHeight { block_hash: block.hash() })?;
-        let pointer_history = if block::fat_pointer_history::active(&self.network, height) {
-            self.pow_history(
-                &crate::new_network::bft::bft_chain().read().unwrap(),
-                parent_hash, height, &block.fat_pointer_to_tfc,
-            )?
-        } else {
-            None
+        let pointer = &block.fat_pointer_to_tfc;
+        let pointer_history = self.pow_history(
+            check::PointerSource::Live(&crate::new_network::bft::bft_chain().read().unwrap()),
+            parent_hash, pointer,
+        );
+        let pointer_history = match pointer_history {
+            // The cited TFC is not here yet, or the parent's history is not. A block that waits
+            // for its TFC holds its hash's place in the commit queue, and since #417 anyone can
+            // make a copy of a block whose pointer cites a TFC that will never exist. So check
+            // now what the pointer's own bytes decide: the TFC, once here, can only confirm the
+            // leaf those bytes make or refuse the pointer, so a leaf that cannot extend the
+            // parent's history, or a commitment that does not bind it, fails whichever TFC
+            // arrives. Only a block whose commitment binds its pointer goes on waiting.
+            //
+            // A pointer the TFC refuses gets the same comparison, to say what is at fault: the
+            // block, if its commitment binds that pointer, or else this copy of it.
+            Err(error @ (block::CommitmentError::UnavailablePointerHistory | block::CommitmentError::InvalidPointerHistory)) => {
+                let unchecked = self.pow_history(check::PointerSource::Unchecked, parent_hash, pointer)?;
+                check::block_commitment_matches_unrecorded(block.clone(), &self.network, &history_tree, &unchecked)?;
+                return Err(match error {
+                    block::CommitmentError::InvalidPointerHistory => block::CommitmentError::BoundInvalidPointerHistory,
+                    error => error,
+                }.into());
+            }
+            result => result?,
         };
         check::block_commitment_is_valid_for_chain_history(
-            block.clone(), &self.network, &history_tree, pointer_history.as_deref(),
+            block.clone(), &self.network, &history_tree, &pointer_history,
         )
     }
 
@@ -826,7 +873,17 @@ impl ReadStateService {
 
         fin::sample_status_view(
             fin::fin,
-            || self.latest_non_finalized_state(),
+            || {
+                #[cfg(test)]
+                if let Some(pause) = &self.status_view_test_pause {
+                    if pause.samples.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                        pause.entered.send(()).expect("status read observer is present");
+                        pause.resume.lock().unwrap().recv_timeout(std::time::Duration::from_secs(5))
+                            .expect("status read observer resumes the sample");
+                    }
+                }
+                self.latest_non_finalized_state()
+            },
             |chain, marker| fin::marker_on_best(chain, &self.db, marker),
         )
         .ok_or_else(|| std::io::Error::other("could not sample a consistent Crosslink finality view"))
@@ -836,6 +893,37 @@ impl ReadStateService {
     fn latest_best_chain(&self) -> Option<Arc<Chain>> {
         self.non_finalized_state_receiver
             .borrow_mapped(|non_finalized_state| non_finalized_state.best_chain().cloned())
+    }
+
+    /// The certificate that put `identity`'s hot key of `key_version` in force, if this node holds
+    /// it: in a block of the best chain above the finalized tip, or in the finalized state, which
+    /// keeps only each identity's newest. For exporting evidence; consensus never reads
+    /// certificates back.
+    pub fn hot_key_certificate(
+        &self,
+        identity: zcash_primitives::bft::PubKeyID,
+        key_version: u64,
+    ) -> Option<zcash_primitives::bft::hot_key::HotKeyCertificate> {
+        let from_best_chain = self.latest_best_chain().and_then(|chain| {
+            chain
+                .blocks
+                .values()
+                .flat_map(|block| block.block.transactions.iter())
+                .filter_map(|transaction| transaction.staking_action()?.hot_key_certificate().cloned())
+                .find(|certificate| certificate.identity() == identity.0 && certificate.key_version == key_version)
+        });
+        from_best_chain.or_else(|| self.db.finalizer_hot_key_certificate(identity, key_version))
+    }
+
+    /// The hot key `identity` last published on the best chain.
+    pub fn published_hot_key(&self, identity: &zcash_primitives::bft::PubKeyID) -> Option<zcash_primitives::bft::hot_key::PublishedHotKey> {
+        check::published_hot_key(identity, self.latest_best_chain().as_deref(), &self.db)
+    }
+
+    /// The txid of the last conversion of `finalizer`'s rewards on the best chain, or
+    /// [`TxId::NULL`] if it has converted none.
+    pub fn last_reward_conversion(&self, finalizer: &zcash_primitives::bft::PubKeyID) -> TxId {
+        check::last_reward_conversion(finalizer, self.latest_best_chain().as_deref(), &self.db)
     }
 
     /// The chain a block at `height` on the best tip is validated against: the best chain, or
@@ -863,7 +951,9 @@ impl ReadStateService {
                     self.db.history_tree(),
                     self.db.finalized_value_pool(),
                     self.db.all_bonds(),
-                    self.db.all_finalizer_rewards(),
+                    self.db.staking_pool(),
+                    // Validation reads a key the chain holds none for from the finalized state.
+                    std::iter::empty(),
                 ));
                 (chain, finalized_tip_height)
             }
@@ -936,16 +1026,17 @@ impl Service<Request> for StateService {
         poll
     }
 
-    #[instrument(name = "state", skip(self, req))]
+    #[instrument(name = "state", level = "debug", skip(self, req))]
     fn call(&mut self, req: Request) -> Self::Future {
         req.count_metric();
         let span = Span::current();
 
         match req {
-            // Blocks are no longer committed through the state service: new_network owns the
-            // writer and calls it directly. These arms exist only because the unreachable
-            // consensus verifiers still name them.
+            // Blocks are not committed through the state service: new_network owns the writer
+            // and calls it directly. These arms exist only because the unreachable consensus
+            // verifiers name them.
             Request::CommitSemanticallyVerifiedBlock(_)
+            | Request::CommitContextuallyVerifiedBlock(_)
             | Request::CommitCheckpointVerifiedBlock(_) => {
                 async {
                     Err(BoxError::from(
@@ -957,12 +1048,15 @@ impl Service<Request> for StateService {
 
             Request::AwaitUtxo(outpoint) => {
                 let timer = CodeTimer::start();
-                // Prepare the AwaitUtxo future from PendingUxtos.
+                // Prepare the AwaitUtxo future from PendingUtxos.
                 let response_fut = self.pending_utxos.queue(outpoint);
                 // Only instrument `response_fut`, the ReadStateService already
                 // instruments its requests with the same span.
 
-                let response_fut = response_fut.instrument(span).boxed();
+                let response_fut = response_fut
+                    .map(|result| result.map_err(BoxError::from))
+                    .instrument(span)
+                    .boxed();
 
                 // The two in-flight UTXO tiers are gone with the block queue. They existed for
                 // Zebra's concurrent download lookahead: a block could spend an output created by
@@ -983,7 +1077,10 @@ impl Service<Request> for StateService {
                 async move {
                     let req = ReadRequest::AnyChainUtxo(outpoint);
 
-                    let rsp = read_service.oneshot(req).await?;
+                    let rsp = read_service
+                        .oneshot(req)
+                        .await
+                        .map_err(AwaitUtxoError::ReadStateFailed)?;
 
                     // Optional TODO:
                     //  - make pending_utxos.respond() async using a channel,
@@ -1032,6 +1129,11 @@ impl Service<Request> for StateService {
                 .boxed()
             }
 
+            // Early mining work comes from Zebra's block write task, which Crosslink does not run.
+            Request::MiningCandidate(_) => {
+                async { Ok(Response::MiningCandidate(None)) }.boxed()
+            }
+
             // Runs concurrently using the ReadStateService
             Request::Tip
             | Request::Depth(_)
@@ -1051,7 +1153,10 @@ impl Service<Request> for StateService {
             | Request::BondInfo(_)
             | Request::BondInfoForBlock { .. }
             | Request::FinalizerRewardBalance(_)
-            | Request::FinalizerRewardBalances => {
+            | Request::FinalizerRewardBalances
+            | Request::PublishedHotKey(_)
+            | Request::LastRewardConversion(_)
+            | Request::IdentityStakedForBlock { .. } => {
                 // Redirect the request to the concurrent ReadStateService
                 let read_service = self.read_service.clone();
 
@@ -1119,7 +1224,7 @@ impl Service<ReadRequest> for ReadStateService {
         Poll::Ready(Ok(()))
     }
 
-    #[instrument(name = "read_state", skip(self, req))]
+    #[instrument(name = "read_state", level = "debug", skip(self, req))]
     fn call(&mut self, req: ReadRequest) -> Self::Future {
         req.count_metric();
         let timer = CodeTimer::start_desc(req.variant_name());
@@ -1144,6 +1249,27 @@ impl Service<ReadRequest> for ReadStateService {
         };
 
         let request_handler = move || match req {
+            ReadRequest::CheckBestTipHeader { header, height } => {
+                read::difficulty::check_best_tip_header(
+                    &state.latest_non_finalized_state(),
+                    &state.db,
+                    &state.network,
+                    &header,
+                    height,
+                )?;
+                Ok(ReadResponse::ValidBestTipHeader)
+            }
+
+            ReadRequest::CheckBestTipBlockCommitments(block) => {
+                read::difficulty::check_best_tip_block_commitments(
+                    &state.latest_non_finalized_state(),
+                    &state.db,
+                    &state.network,
+                    block,
+                )?;
+                Ok(ReadResponse::ValidBestTipBlockCommitments)
+            }
+
             // Used by the `getblockchaininfo` RPC.
             ReadRequest::UsageInfo => Ok(ReadResponse::UsageInfo(state.db.size())),
 
@@ -1198,16 +1324,13 @@ impl Service<ReadRequest> for ReadStateService {
                 let chain = crate::new_network::bft::bft_chain().read().unwrap();
                 let pointer = crate::new_network::bft::fat_pointer_for_template(
                     &chain,
-                    &state.network.crosslink_parameters(),
                     &state,
                     height.map_or(BlockHeight64(u64::MAX), BlockHeight64::from),
                     tip.map(|(_, hash)| hash),
                 ).ok_or("template parent citation unavailable")?;
-                let history_root = match (requested, height) {
-                    (Some((_, parent)), Some(height)) => state
-                        .pow_history(&chain, parent, height, &pointer)?
-                        .map(|tree| tree.root()),
-                    _ => None,
+                let history_root = match requested {
+                    Some((_, parent)) => Some(state.pow_history(check::PointerSource::Live(&chain), parent, &pointer)?.root()),
+                    None => None,
                 };
                 Ok(ReadResponse::CrosslinkFatPointerToBftChainTip { pointer, history_root })
             }
@@ -1225,13 +1348,13 @@ impl Service<ReadRequest> for ReadStateService {
             // when the chain has revealed one. The roster is cloned once, so every returned
             // address belongs to a member of that one roster; addresses are then resolved from
             // a non-finalized snapshot taken before the finalized-state reads (see
-            // `read::delegation::finalizer_addresses` for why that order loses no block).
+            // `read::bond::finalizer_addresses` for why that order loses no block).
             ReadRequest::CrosslinkRosterWithAddresses => {
                 let roster = crate::new_network::bft::bft_chain().read().unwrap().roster.clone();
                 let non_finalized_state = state.latest_non_finalized_state();
                 let keys: Vec<PubKeyID> = roster.iter().map(|member| member.pub_key).collect();
                 let addresses =
-                    read::delegation::finalizer_addresses(&non_finalized_state, &state.db, &keys);
+                    read::bond::finalizer_addresses(&non_finalized_state, &state.db, &keys);
 
                 Ok(ReadResponse::CrosslinkRosterWithAddresses(
                     roster.into_iter().zip(addresses).collect(),
@@ -1243,7 +1366,7 @@ impl Service<ReadRequest> for ReadStateService {
             ReadRequest::CrosslinkBcTipRoster => {
                 let non_finalized_state = state.latest_non_finalized_state();
                 let (roster, signers) =
-                    read::delegation::bc_tip_roster(&non_finalized_state, &state.db);
+                    read::bond::bc_tip_roster(&non_finalized_state, &state.db)?;
                 Ok(ReadResponse::CrosslinkBcTipRoster { roster, signers })
             }
 
@@ -1312,17 +1435,17 @@ impl Service<ReadRequest> for ReadStateService {
                 state.latest_best_chain(),
                 &state.db,
                 hash_or_height,
-            ))),
+            )?)),
 
             ReadRequest::AnyChainBlock(hash_or_height) => Ok(ReadResponse::Block(read::any_block(
                 state.latest_non_finalized_state().chain_iter(),
                 &state.db,
                 hash_or_height,
-            ))),
+            )?)),
 
             // Like ReadRequest::Block, but searches all non-finalized chains.
             ReadRequest::BlockButAlsoAllChains(hash_or_height) => {
-                let block = state.block_from_any_chain(hash_or_height);
+                let block = state.block_from_any_chain(hash_or_height)?;
 
 
                 Ok(ReadResponse::BlockButAlsoAllChains(block))
@@ -1330,39 +1453,31 @@ impl Service<ReadRequest> for ReadStateService {
 
             // Used by the get_block (raw) RPC and the StateService.
             ReadRequest::BlockAndSize(hash_or_height) => Ok(ReadResponse::BlockAndSize(
-                read::block_and_size(state.latest_best_chain(), &state.db, hash_or_height),
+                read::block_and_size(state.latest_best_chain(), &state.db, hash_or_height)?,
             )),
 
-            // Used by the get_block (verbose) RPC and the StateService.
-            ReadRequest::BlockHeader(hash_or_height) => {
-                let best_chain = state.latest_best_chain();
+            // Used by the get_block (verbosity 0) and indexer::GetBlock RPCs.
+            ReadRequest::RawBlock(hash_or_height) => Ok(ReadResponse::RawBlock(read::raw_block(
+                state.latest_best_chain(),
+                &state.db,
+                hash_or_height,
+            )?)),
 
-                let height = hash_or_height
-                    .height_or_else(|hash| {
-                        read::find::height_by_hash(best_chain.clone(), &state.db, hash)
-                    })
-                    .ok_or_else(|| BoxError::from("block hash or height not found"))?;
-
-                let hash = hash_or_height
-                    .hash_or_else(|height| {
-                        read::find::hash_by_height(best_chain.clone(), &state.db, height)
-                    })
-                    .ok_or_else(|| BoxError::from("block hash or height not found"))?;
-
-                let next_height = height.next()?;
-                let next_block_hash =
-                    read::find::hash_by_height(best_chain.clone(), &state.db, next_height);
-
-                let header = read::block_header(best_chain, &state.db, height.into())
-                    .ok_or_else(|| BoxError::from("block hash or height not found"))?;
-
-                Ok(ReadResponse::BlockHeader {
-                    header,
-                    hash,
-                    height,
-                    next_block_hash,
-                })
+            // Used by the get_block (verbosity 3) RPC.
+            ReadRequest::SpentOutputs(hash_or_height) => {
+                Ok(ReadResponse::SpentOutputs(read::spent_outputs_for_block(
+                    state.latest_best_chain(),
+                    &state.db,
+                    hash_or_height,
+                )?))
             }
+
+            // Used by the get_block (verbose) RPC and the StateService.
+            ReadRequest::BlockHeader(hash_or_height) => read::block::block_header_response(
+                state.latest_best_chain(),
+                &state.db,
+                hash_or_height,
+            ),
 
             // For the get_raw_transaction RPC and the StateService.
             ReadRequest::Transaction(hash) => Ok(ReadResponse::Transaction(
@@ -1375,6 +1490,15 @@ impl Service<ReadRequest> for ReadStateService {
                     &state.db,
                     hash,
                 )))
+            }
+
+            // Used by the get_raw_transaction (verbosity 0) RPC.
+            ReadRequest::AnyChainRawTransaction(hash) => {
+                Ok(ReadResponse::RawTransaction(read::any_raw_transaction(
+                    state.latest_non_finalized_state().chain_iter(),
+                    &state.db,
+                    hash,
+                )?))
             }
 
             // Used by the getblock (verbose) RPC.
@@ -1472,9 +1596,33 @@ impl Service<ReadRequest> for ReadStateService {
                 read::orchard_tree(state.latest_best_chain(), &state.db, hash_or_height),
             )),
 
+            ReadRequest::AnyChainSaplingTree(hash) => {
+                Ok(ReadResponse::SaplingTree(read::any_sapling_tree(
+                    state.latest_non_finalized_state().chain_iter(),
+                    &state.db,
+                    hash,
+                )))
+            }
+
+            ReadRequest::AnyChainOrchardTree(hash) => {
+                Ok(ReadResponse::OrchardTree(read::any_orchard_tree(
+                    state.latest_non_finalized_state().chain_iter(),
+                    &state.db,
+                    hash,
+                )))
+            }
+
             ReadRequest::IronwoodTree(hash_or_height) => Ok(ReadResponse::IronwoodTree(
                 read::ironwood_tree(state.latest_best_chain(), &state.db, hash_or_height),
             )),
+
+            ReadRequest::AnyChainIronwoodTree(hash) => {
+                Ok(ReadResponse::IronwoodTree(read::any_ironwood_tree(
+                    state.latest_non_finalized_state().chain_iter(),
+                    &state.db,
+                    hash,
+                )))
+            }
 
             ReadRequest::SaplingSubtrees { start_index, limit } => {
                 let end_index = limit
@@ -1536,7 +1684,7 @@ impl Service<ReadRequest> for ReadStateService {
             // For the get_address_balance RPC.
             ReadRequest::AddressBalance(addresses) => {
                 let (balance, received) =
-                    read::transparent_balance(state.latest_best_chain(), &state.db, addresses)?;
+                    read::transparent_balance(|| state.latest_best_chain(), &state.db, addresses)?;
                 Ok(ReadResponse::AddressBalance { balance, received })
             }
 
@@ -1544,22 +1692,62 @@ impl Service<ReadRequest> for ReadStateService {
             ReadRequest::TransactionIdsByAddresses {
                 addresses,
                 height_range,
+                max_entries,
             } => read::transparent_tx_ids(
-                state.latest_best_chain(),
+                || state.latest_best_chain(),
                 &state.db,
                 addresses,
                 height_range,
+                max_entries,
             )
             .map(ReadResponse::AddressesTransactionIds),
 
             // For the get_address_utxos RPC.
-            ReadRequest::UtxosByAddresses(addresses) => read::address_utxos(
+            ReadRequest::UtxosByAddresses {
+                addresses,
+                height_range,
+                max_entries,
+            } => read::address_utxos(
                 &state.network,
-                state.latest_best_chain(),
+                || state.latest_best_chain(),
                 &state.db,
                 addresses,
+                height_range,
+                max_entries,
             )
             .map(ReadResponse::AddressUtxos),
+
+            ReadRequest::PqKeyBalance(keys) => {
+                let (balance, received) =
+                    read::pq_key_balance(|| state.latest_best_chain(), &state.db, keys)?;
+                Ok(ReadResponse::PqKeyBalance { balance, received })
+            }
+
+            ReadRequest::TransactionIdsByPqKeys {
+                keys,
+                height_range,
+                max_entries,
+            } => read::pq_key_tx_ids(
+                || state.latest_best_chain(),
+                &state.db,
+                keys,
+                height_range,
+                max_entries,
+            )
+            .map(ReadResponse::PqKeysTransactionIds),
+
+            ReadRequest::UtxosByPqKeys {
+                keys,
+                height_range,
+                max_entries,
+            } => read::pq_key_utxos(
+                || state.latest_best_chain(),
+                &state.db,
+                keys,
+                height_range,
+                max_entries,
+            )
+            .map(ReadResponse::PqKeyUtxos),
 
             ReadRequest::CheckBestChainTipNullifiersAndAnchors(unmined_tx) => {
                 let latest_non_finalized_best_chain = state.latest_best_chain();
@@ -1605,6 +1793,26 @@ impl Service<ReadRequest> for ReadStateService {
                 .map(ReadResponse::ChainInfo)
             }
 
+            // Used by the `getblocktemplate` RPC.
+            ReadRequest::MiningCandidate => {
+                // Early work is only useful while its block's parent is still the best tip.
+                // After that, either the block was committed, and work on it is ordinary work
+                // on the best tip, or another block was, and the block is on a side chain.
+                let candidate = state.mining_candidate.borrow().clone();
+                let tip_hash = state.best_tip().map(|(_, hash)| hash);
+
+                Ok(ReadResponse::MiningCandidate(
+                    candidate
+                        .filter(|candidate| Some(candidate.parent_hash) == tip_hash)
+                        .map(|candidate| candidate.chain_info),
+                ))
+            }
+
+            // Used by the block template updater task.
+            ReadRequest::MiningCandidateChanges => Ok(ReadResponse::MiningCandidateChanges(
+                MiningCandidateChanges(state.mining_candidate.subscribe()),
+            )),
+
             // Used by getmininginfo, getnetworksolps, and getnetworkhashps RPCs.
             ReadRequest::SolutionRate { num_blocks, height } => {
                 let latest_non_finalized_state = state.latest_non_finalized_state();
@@ -1621,15 +1829,19 @@ impl Service<ReadRequest> for ReadStateService {
                         None => return Ok(ReadResponse::SolutionRate(None)),
                     };
 
-                let start_hash = match height {
-                    Some(height) if height < tip_height => read::hash_by_height(
+                let start_height = height.map_or(tip_height, |height| height.min(tip_height));
+                let start_hash = if start_height < tip_height {
+                    read::hash_by_height(
                         latest_non_finalized_state.best_chain(),
                         &state.db,
-                        height,
-                    ),
-                    // use the chain tip hash if height is above it or not provided.
-                    _ => Some(tip_hash),
+                        start_height,
+                    )
+                } else {
+                    Some(tip_hash)
                 };
+                let num_blocks = num_blocks.unwrap_or_else(|| {
+                    NetworkUpgrade::averaging_window_for_height(&state.network, start_height)
+                });
 
                 let solution_rate = start_hash.and_then(|start_hash| {
                     read::difficulty::solution_rate(
@@ -1673,33 +1885,65 @@ impl Service<ReadRequest> for ReadStateService {
                 // TODO: Convert `CommitSemanticallyVerifiedError` to a new `ValidateProposalError`?
                 latest_non_finalized_state.disable_metrics();
 
+                let hash = semantically_verified.hash;
+                let height = semantically_verified.height;
+                let fat_pointer = state.db.with_stored_signatures(semantically_verified.block.fat_pointer_to_tfc.clone());
                 write::validate_and_commit_non_finalized(
                     &state.db,
                     &mut latest_non_finalized_state,
                     semantically_verified,
                 )?;
 
-                Ok(ReadResponse::ValidBlockProposal)
+                // The sync loop admits a block by these rules before the state validates it.
+                let verdict = state.any_chain_citation(best_tip_hash).and_then(|parent_fat_pointer| {
+                    crate::new_network::bft::admit_fat_pointer(
+                        &crate::new_network::bft::bft_chain().read().unwrap(),
+                        &state.network.crosslink_parameters(),
+                        &state,
+                        best_tip_hash,
+                        &parent_fat_pointer,
+                        &fat_pointer,
+                        height,
+                    )
+                });
+                match verdict {
+                    Some(CrosslinkVerdict::Accept { .. }) => {}
+                    Some(CrosslinkVerdict::Reject | CrosslinkVerdict::RejectSignatures) => {
+                        return Err("proposal's fat pointer is older than its parent's, is too early, \
+                                    or does not carry a valid certificate"
+                            .into());
+                    }
+                    None => {
+                        return Err("proposal's fat pointer cannot be checked yet: \
+                                    this node lacks the TFC it names, that TFC's snapshot, \
+                                    or a proof of its certificate"
+                            .into());
+                    }
+                }
+
+                let contextual = latest_non_finalized_state
+                    .find_chain(|chain| chain.non_finalized_tip_hash() == hash)
+                    .expect("successful proposal validation inserted its block")
+                    .tip_block()
+                    .expect("the chain has the proposal at its tip")
+                    .clone();
+
+                Ok(ReadResponse::ValidBlockProposal(Box::new(contextual)))
             }
 
             ReadRequest::TipBlockSize => {
-                // Respond with the length of the obtained block if any.
-                Ok(ReadResponse::TipBlockSize(
-                    state
-                        .best_tip()
-                        .and_then(|(tip_height, _)| {
-                            read::block_info(
-                                state.latest_best_chain(),
-                                &state.db,
-                                tip_height.into(),
-                            )
-                        })
-                        .map(|info| info.size().try_into().expect("u32 should fit in usize"))
-                        .or_else(|| {
-                            find::tip_block(state.latest_best_chain(), &state.db)
-                                .map(|b| b.zcash_serialized_size())
-                        }),
-                ))
+                let size = state
+                    .best_tip()
+                    .and_then(|(tip_height, _)| {
+                        read::block_info(state.latest_best_chain(), &state.db, tip_height.into())
+                    })
+                    .map(|info| info.size().try_into().expect("u32 should fit in usize"));
+                let size = match size {
+                    Some(size) => Some(size),
+                    None => find::tip_block(state.latest_best_chain(), &state.db)?
+                        .map(|block| block.zcash_serialized_size()),
+                };
+                Ok(ReadResponse::TipBlockSize(size))
             }
 
             ReadRequest::NonFinalizedBlocksListener { .. } => {
@@ -1712,7 +1956,7 @@ impl Service<ReadRequest> for ReadStateService {
                     .with_watch_data(|non_finalized_state| {
                         non_finalized_state
                             .best_chain()
-                            .map(|chain| chain.finalizer_rewards.get(&finalizer).copied().unwrap_or(0))
+                            .map(|chain| chain.staking_pool.bank(finalizer))
                     })
                     .unwrap_or_else(|| state.db.finalizer_reward(&finalizer));
 
@@ -1725,7 +1969,10 @@ impl Service<ReadRequest> for ReadStateService {
                     .with_watch_data(|non_finalized_state| {
                         non_finalized_state
                             .best_chain()
-                            .map(|chain| chain.finalizer_rewards.iter().map(|(k, v)| (*k, *v)).collect::<Vec<_>>())
+                            .map(|chain| {
+                                let pool = &chain.staking_pool;
+                                pool.stakes().into_iter().map(|(finalizer, _)| (finalizer, pool.bank(finalizer))).collect::<Vec<_>>()
+                            })
                     })
                     .unwrap_or_else(|| state.db.all_finalizer_rewards());
                 banks.retain(|(_, v)| *v != 0);
@@ -1734,11 +1981,27 @@ impl Service<ReadRequest> for ReadStateService {
                 Ok(ReadResponse::FinalizerRewardBalances(banks))
             }
 
+            ReadRequest::PublishedHotKey(identity) => {
+                let chain = state.latest_best_chain();
+                Ok(ReadResponse::PublishedHotKey(check::published_hot_key(&identity, chain.as_deref(), &state.db)))
+            }
+
+            ReadRequest::LastRewardConversion(finalizer) => {
+                let chain = state.latest_best_chain();
+                Ok(ReadResponse::LastRewardConversion(check::last_reward_conversion(&finalizer, chain.as_deref(), &state.db)))
+            }
+
+            // The chain the block extends carries every bond and bank the finalized state holds; an
+            // empty state has none.
+            ReadRequest::IdentityStakedForBlock { identity, height } => Ok(ReadResponse::IdentityStaked(
+                state.chain_for_block_at(height).is_some_and(|chain| check::bond::has_stake(&identity, &chain, &state.db)),
+            )),
+
             // Snapshot first: the helper then reads the database, and a block committed between
-            // the two would otherwise be in neither (see `read::delegation::finalizer_addresses`).
+            // the two would otherwise be in neither (see `read::bond::finalizer_addresses`).
             ReadRequest::FinalizerAddresses(keys) => {
                 let non_finalized_state = state.latest_non_finalized_state();
-                Ok(ReadResponse::FinalizerAddresses(read::delegation::finalizer_addresses(
+                Ok(ReadResponse::FinalizerAddresses(read::bond::finalizer_addresses(
                     &non_finalized_state,
                     &state.db,
                     &keys,
@@ -1749,7 +2012,7 @@ impl Service<ReadRequest> for ReadStateService {
                 // A block's bond rules read its parent chain, which also carries every bond and
                 // reward bank the finalized state has.
                 let invalid = match state.chain_for_block_at(height) {
-                    Some(chain) => check::delegation::invalid_staking_actions(&staking_actions, height, &chain, &state.db),
+                    Some(chain) => check::bond::invalid_staking_actions(&staking_actions, height, &chain, &state.db),
                     // An empty state has no bonds, so only a create can be valid, and a template
                     // for the genesis block carries no mempool transactions anyway.
                     None => Vec::new(),
@@ -1760,13 +2023,13 @@ impl Service<ReadRequest> for ReadStateService {
 
             ReadRequest::BondInfo(bond_key) => {
                 let chain = state.latest_best_chain();
-                let bond_info = read::delegation::delegation_bond(&state.db, chain.as_deref(), &bond_key);
+                let bond_info = read::bond::bond(&state.db, chain.as_deref(), &bond_key);
                 Ok(ReadResponse::BondInfo(bond_info.map(|info| bond_info_response(info, chain.as_deref(), &state.db))))
             }
 
             ReadRequest::BondInfoForBlock { bond_key, height } => {
                 let chain = state.chain_for_block_at(height);
-                let bond_info = read::delegation::delegation_bond(&state.db, chain.as_deref(), &bond_key);
+                let bond_info = read::bond::bond(&state.db, chain.as_deref(), &bond_key);
                 Ok(ReadResponse::BondInfo(bond_info.map(|info| bond_info_response(info, chain.as_deref(), &state.db))))
             }
 
@@ -1824,6 +2087,9 @@ impl Service<ReadRequest> for ReadStateService {
 /// The state uses the `max_checkpoint_height` and `checkpoint_verify_concurrency_limit`
 /// to work out when it is near the final checkpoint.
 ///
+/// The returned [`ChainTipChange`] resets at the `shielded_pool_freezes` heights, which must be
+/// the ones that the verifiers apply.
+///
 /// To share access to the state, wrap the returned service in a `Buffer`,
 /// or clone the returned [`ReadStateService`].
 ///
@@ -1834,6 +2100,7 @@ pub async fn init(
     config: Config,
     network: &Network,
     max_checkpoint_height: block::Height,
+    shielded_pool_freezes: ShieldedPoolFreezes,
     checkpoint_verify_concurrency_limit: usize,
 ) -> (
     BoxService<Request, Response, BoxError>,
@@ -1843,11 +2110,13 @@ pub async fn init(
     crate::service::write::WriteBlockWorkerTask,
 ) {
     let (state_service, read_only_state_service, latest_chain_tip, chain_tip_change, block_writer) =
-        StateService::new(
+        StateService::new_with_debug(
             config,
             network,
             max_checkpoint_height,
+            shielded_pool_freezes,
             checkpoint_verify_concurrency_limit,
+            false,
         )
         .await;
 
@@ -1877,14 +2146,7 @@ pub fn init_read_only(
     ),
     StateInitError,
 > {
-    let finalized_state = FinalizedState::new_with_debug(
-        &config,
-        network,
-        true,
-        #[cfg(feature = "elasticsearch")]
-        false,
-        true,
-    )?;
+    let finalized_state = FinalizedState::new_with_debug(&config, network, true, true)?;
     let (non_finalized_state_sender, non_finalized_state_receiver) =
         tokio::sync::watch::channel(NonFinalizedState::new(network, Default::default()));
 
@@ -1929,6 +2191,7 @@ pub fn spawn_init(
     config: Config,
     network: &Network,
     max_checkpoint_height: block::Height,
+    shielded_pool_freezes: ShieldedPoolFreezes,
     checkpoint_verify_concurrency_limit: usize,
 ) -> tokio::task::JoinHandle<(
     BoxService<Request, Response, BoxError>,
@@ -1943,6 +2206,7 @@ pub fn spawn_init(
             config,
             &network,
             max_checkpoint_height,
+            shielded_pool_freezes,
             checkpoint_verify_concurrency_limit,
         )
         .await
@@ -1958,10 +2222,16 @@ pub async fn init_test(
 ) -> Buffer<BoxService<Request, Response, BoxError>, Request> {
     // TODO: pass max_checkpoint_height and checkpoint_verify_concurrency limit
     //       if we ever need to test final checkpoint sent UTXO queries
-    let (state_service, _, _, _, _block_writer) =
-        StateService::new(Config::ephemeral(), network, block::Height::MAX, 0).await;
+    let (state_service, _, _, _) = arbitrary::init_committing(
+        Config::ephemeral(),
+        network,
+        block::Height::MAX,
+        ShieldedPoolFreezes::builtin(network),
+        0,
+    )
+    .await;
 
-    Buffer::new(BoxService::new(state_service), 1)
+    Buffer::new(state_service, 1)
 }
 
 /// Initializes a state service with an ephemeral [`Config`] and a buffer with a single slot,
@@ -1979,10 +2249,17 @@ pub async fn init_test_services(
 ) {
     // TODO: pass max_checkpoint_height and checkpoint_verify_concurrency limit
     //       if we ever need to test final checkpoint sent UTXO queries
-    let (state_service, read_state_service, latest_chain_tip, chain_tip_change, _block_writer) =
-        StateService::new(Config::ephemeral(), network, block::Height::MAX, 0).await;
+    let (state_service, read_state_service, latest_chain_tip, chain_tip_change) =
+        arbitrary::init_committing(
+            Config::ephemeral(),
+            network,
+            block::Height::MAX,
+            ShieldedPoolFreezes::builtin(network),
+            0,
+        )
+        .await;
 
-    let state_service = Buffer::new(BoxService::new(state_service), 1);
+    let state_service = Buffer::new(state_service, 1);
 
     (
         state_service,
@@ -1993,20 +2270,20 @@ pub async fn init_test_services(
 }
 
 
-/// Process a delegation bond from a staking action.
+/// Process a bond from a staking action.
 ///
-/// Updates the chain's delegation bond state based on the staking action kind:
-/// - CreateNewDelegationBond: creates new bond
-/// - BeginDelegationUnbonding: looks up bond from self.delegation_bonds, updates status,
-///   decreases staking_bonded pool, increases staking_unbonded pool
-/// - WithdrawDelegationBond: looks up bond from self.delegation_bonds and updates status
+/// Updates the bond records and the staking pool based on the staking action kind:
+/// - Create: creates a new bond, whose record keeps its deposit
+/// - Unbond: fixes the bond's value, which its record keeps, and marks it unbonding
+/// - Withdraw: removes the bond
+/// - Redelegate: aims the bond at another finalizer
+/// - ConvertFinalizerReward: moves part of a bank into a new bond
 ///
-/// expects a non-empty bond_retargets
-pub fn update_chain_tip_with_delegation_bond(
-    chain_value_pools: &mut zebra_chain::value_balance::ValueBalance<zebra_chain::amount::NonNegative>,
-    delegation_bonds: &mut HashMap<finalized_state::disk_format::BondKey, (finalized_state::disk_format::DelegationBond, non_finalized_state::BondStatusInChain)>,
-    bond_retargets: &mut Vec<HashMap<finalized_state::disk_format::BondKey, PubKeyID>>,
-    finalizer_rewards: &mut HashMap<PubKeyID, u64>,
+/// The value pools are settled from the staking pool at the end of the block.
+pub fn update_chain_tip_with_bond(
+    bonds: &mut HashMap<finalized_state::disk_format::BondKey, (finalized_state::disk_format::Bond, non_finalized_state::BondStatusInChain)>,
+    pool: &mut staking_pool::StakingPool,
+    chain_id: &[u8; 32],
     staking_action: &zcash_primitives::transaction::StakingAction,
     transaction_hash: &zebra_chain::transaction::Hash,
     transaction_location: finalized_state::disk_format::TransactionLocation,
@@ -2014,526 +2291,158 @@ pub fn update_chain_tip_with_delegation_bond(
     use zcash_primitives::transaction::StakingActionKind;
 
     let bond_key = staking_action.bond_key();
+    if staking_action.kind() == StakingActionKind::ConvertFinalizerReward {
+        let finalizer = staking_action.target_finalizer(chain_id);
+        let bank = pool.bank(finalizer);
+        if bank < staking_action.amount_zats() {
+            return Err(ValidateContextError::InvalidBond(format!(
+                "finalizer {finalizer:?} bank of {bank} cannot cover a conversion of {}",
+                staking_action.amount_zats()
+            )));
+        }
+    }
+    let unbonded_value = staking_pool::apply_staking_action(pool, chain_id, staking_action);
 
     match staking_action.kind() {
-        StakingActionKind::CreateNewDelegationBond => {
+        StakingActionKind::Create => {
             // Extract bond data
             // Note: amount validation should have been done during contextual validation
             let amount = zebra_chain::amount::Amount::try_from(staking_action.amount_zats())
                 .expect("bond amount should have been validated");
-            let target_finalizer = staking_action.target_finalizer_pk();
+            let target_finalizer = staking_action.target_finalizer(chain_id);
 
-            let bond = finalized_state::disk_format::DelegationBond::new(
+            let bond = finalized_state::disk_format::Bond::new(
                 amount,
                 target_finalizer,
                 transaction_location,
+                TxId::from(*transaction_hash),
             );
 
             // Insert as active bond
             // Note: duplicate bond check should have been done during contextual validation
-            let previous = delegation_bonds.insert(bond_key, (bond, non_finalized_state::BondStatusInChain::Active));
+            let previous = bonds.insert(bond_key, (bond, non_finalized_state::BondStatusInChain::Active));
             assert!(
                 previous.is_none(),
-                "duplicate delegation bond should have been rejected during validation"
+                "duplicate bond should have been rejected during validation"
             );
         }
-        StakingActionKind::BeginDelegationUnbonding => {
-            let (bond, status) = delegation_bonds.get_mut(&bond_key)
+        StakingActionKind::Unbond => {
+            let (bond, status) = bonds.get_mut(&bond_key)
                 .expect("bond must exist in chain (should have been validated)");
             *status = non_finalized_state::BondStatusInChain::Unbonding { unbonded_at: transaction_location };
-            let bond = *bond;
-
-            // Decrease staking_bonded pool by bond amount
-            let current_bonded = chain_value_pools.staking_bonded_amount();
-            let new_bonded = (current_bonded - bond.amount)
-                .map_err(|e| ValidateContextError::InvalidDelegationBond(
-                        format!("staking_bonded pool underflow when unbonding: {:?}", e)
-                ))?;
-            chain_value_pools.set_staking_bonded_amount(new_bonded);
-
-            // Increase staking_unbonded pool by bond amount
-            let current_unbonded = chain_value_pools.staking_unbonded_amount();
-            let new_unbonded = (current_unbonded + bond.amount)
-                .map_err(|e| ValidateContextError::InvalidDelegationBond(
-                        format!("staking_unbonded pool overflow when unbonding: {:?}", e)
-                ))?;
-            chain_value_pools.set_staking_unbonded_amount(new_unbonded);
+            let value = unbonded_value.expect("an unbond fixes the bond's value");
+            bond.amount = zebra_chain::amount::Amount::try_from(value).expect("a bond's value is within the supply");
         }
-        StakingActionKind::WithdrawDelegationBond => {
-            let (_bond, status) = delegation_bonds.get_mut(&bond_key)
+        StakingActionKind::Withdraw => {
+            let (_bond, status) = bonds.remove(&bond_key)
                 .expect("bond must exist in chain (should have been validated)");
-            let non_finalized_state::BondStatusInChain::Unbonding { unbonded_at } = *status else {
-                panic!("withdrawn bond should have been validated to be unbonding");
-            };
-            *status = non_finalized_state::BondStatusInChain::Withdrawn {
-                withdrawn_at: transaction_location,
-                unbonded_at: Some(unbonded_at),
-            };
+            assert!(
+                matches!(status, non_finalized_state::BondStatusInChain::Unbonding { .. }),
+                "withdrawn bond should have been validated to be unbonding"
+            );
         }
-        StakingActionKind::RetargetDelegationBond => {
+        StakingActionKind::Redelegate => {
             // Get the old target first (immutable borrow)
             let old_target = {
-                let (bond, _status) = delegation_bonds.get(&bond_key)
+                let (bond, _status) = bonds.get(&bond_key)
                     .expect("bond must exist in chain (should have been validated)");
                 bond.target_finalizer
             };
 
             // The transaction names both endpoints and contextual validation
             // checked `from` against the bond's current target, so by the time a
-            // block is applied the two must agree — the retarget chain is fully
+            // block is applied the two must agree — the redelegate chain is fully
             // derivable by replaying transactions in either direction.
             assert_eq!(
-                staking_action.from_finalizer_address().expect("retarget carries from").pub_key,
+                staking_action.from_finalizer_address().expect("redelegate carries from").identity(chain_id),
                 old_target,
-                "retarget from_finalizer should have been validated against the bond's current target"
+                "redelegate from_finalizer should have been validated against the bond's current target"
             );
 
-            // Record the pre-block target for this bond (only if not already recorded in this block)
-            // This allows us to restore the original target on revert
-            let retargets_this_block = bond_retargets.last_mut()
-                .expect("bond_retargets should have been initialized for this block");
-            retargets_this_block.entry(bond_key).or_insert(old_target);
-
             // Update only target_finalizer (not created_at or amount)
-            let new_target = staking_action.target_finalizer_pk();
-            let (bond, _status) = delegation_bonds.get_mut(&bond_key)
+            let new_target = staking_action.target_finalizer(chain_id);
+            let (bond, _status) = bonds.get_mut(&bond_key)
                 .expect("bond must exist in chain");
             bond.target_finalizer = new_target;
         }
-        StakingActionKind::ConvertFinalizerRewardToDelegationBond => {
-            // The bank pays for the bond. Pool balances move through the transaction's
-            // own value balance (finalizer_rewards -> staking_bonded), so only the
-            // per-finalizer ledger and the bond set change here.
-            let finalizer = staking_action.target_finalizer_pk();
+        StakingActionKind::ConvertFinalizerReward => {
+            // The bank pays for the bond, in the staking pool. The transaction's own value balance
+            // moves the value from finalizer_rewards to staking_delegated.
+            let finalizer = staking_action.target_finalizer(chain_id);
             let amount_zats = staking_action.amount_zats();
-            let bank = finalizer_rewards.get_mut(&finalizer)
-                .expect("finalizer reward balance should have been validated");
-            *bank = bank.checked_sub(amount_zats)
-                .expect("finalizer reward balance should have been validated to cover the conversion");
-
             let amount = zebra_chain::amount::Amount::try_from(amount_zats)
                 .expect("bond amount should have been validated");
-            let bond = finalized_state::disk_format::DelegationBond::new(amount, finalizer, transaction_location);
-            let previous = delegation_bonds.insert(bond_key, (bond, non_finalized_state::BondStatusInChain::Active));
+            let bond = finalized_state::disk_format::Bond::new(amount, finalizer, transaction_location, TxId::from(*transaction_hash));
+            let previous = bonds.insert(bond_key, (bond, non_finalized_state::BondStatusInChain::Active));
             assert!(
                 previous.is_none(),
-                "duplicate delegation bond should have been rejected during validation"
+                "duplicate bond should have been rejected during validation"
             );
         }
-        StakingActionKind::Null => {}
+        // A certificate touches no bond: `Chain` keeps hot keys itself.
+        StakingActionKind::PublishHotKey | StakingActionKind::Null => {}
     }
 
     if staking_action.spends().is_some() {
-        let (bond, _status) = delegation_bonds.get_mut(&bond_key)
-            .expect("a spent bond must exist in chain (should have been validated)");
-        bond.bond_txid = Some(TxId::from(*transaction_hash));
+        // A withdrawal removed its bond.
+        if let Some((bond, _status)) = bonds.get_mut(&bond_key) {
+            bond.bond_txid = TxId::from(*transaction_hash);
+        }
     }
 
     Ok(())
 }
 
-use finalized_state::disk_format::{BondKey, DelegationBond};
+use finalized_state::disk_format::{BondKey, Bond};
 use non_finalized_state::BondStatusInChain;
 use std::collections::BTreeSet;
 use zcash_primitives::bft::{PubKeyID};
 use zcash_primitives::transaction::TxId;
 
 fn bond_info_response(
-    (bond, status): (DelegationBond, finalized_state::disk_format::BondStatus),
+    (bond, status): (Bond, finalized_state::disk_format::BondStatus),
     chain: Option<&non_finalized_state::Chain>,
     finalized_state: &ZebraDb,
 ) -> BondInfoResponse {
     use finalized_state::disk_format::BondStatus;
     BondInfoResponse {
-        bond_txid: check::delegation::bond_txid(&bond, chain, finalized_state),
+        bond_txid: bond.bond_txid,
         amount: bond.amount,
         status,
         last_action_height: match status {
-            BondStatus::Active | BondStatus::Burned => bond.created_at.height,
+            BondStatus::Active => bond.created_at.height,
             BondStatus::Unbonding { unbonded_at } => unbonded_at.height,
-            BondStatus::Withdrawn { withdrawn_at } => withdrawn_at.height,
         },
         target_finalizer: bond.target_finalizer,
         chain_finalized_height: match status {
-            BondStatus::Unbonding { .. } => check::delegation::chain_finalized_height(chain, finalized_state),
-            BondStatus::Active | BondStatus::Withdrawn { .. } | BondStatus::Burned => None,
+            BondStatus::Unbonding { .. } => check::bond::chain_finalized_height(chain, finalized_state),
+            BondStatus::Active => None,
         },
     }
 }
 
-pub fn burn_delegation_bonds(delegation_bonds: &mut HashMap<BondKey, (DelegationBond, BondStatusInChain)>, burn_set: &BTreeSet<BondKey>) -> Vec<(BondKey, BondStatusInChain)> {
-    let mut reverts = Vec::new();
-    for bond_key in burn_set {
-        if let Some((_, status)) = delegation_bonds.get_mut(bond_key) {
-            // The slash analysis window is sized so that no bond in a burn set can withdraw
-            // before the activation block, on any calendar `StakingParameters::is_valid`
-            // accepts, so a withdrawn one means the window or the staking delays changed
-            // without it.
-            if matches!(status, non_finalized_state::BondStatusInChain::Withdrawn { .. }) {
-                tracing::error!("burning a withdrawn bond: {}", bond_key);
-                debug_assert!(false, "burning a withdrawn bond: {}", bond_key);
-            }
-            reverts.push((*bond_key, *status));
-            *status = non_finalized_state::BondStatusInChain::Burned;
-        }
-    }
-    reverts
+/// Removes every bond of `burn_set`, and returns each as it was, for [`BurnedValue`] and for a
+/// revert to put back.
+pub fn burn_bonds(bonds: &mut HashMap<BondKey, (Bond, BondStatusInChain)>, burn_set: &BTreeSet<BondKey>) -> Vec<(BondKey, (Bond, BondStatusInChain))> {
+    burn_set.iter().filter_map(|bond_key| bonds.remove_entry(bond_key)).collect()
 }
 
-/// Empties the reward bank of every slashed finalizer, so a slash burns the commission it
-/// banked along with the bonds delegated to it. The value stays in the `finalizer_rewards`
-/// pool, locked like a burned bond's in `staking_bonded`. Returns each emptied bank's prior
-/// balance, for a revert to add back.
-///
-/// The bank is set to zero, not removed: a chain's banks shadow the finalized state's, and
-/// a missing entry would let the finalized balance show through.
-pub fn burn_finalizer_banks<'a>(finalizer_rewards: &mut HashMap<PubKeyID, u64>, finalizers: impl IntoIterator<Item = &'a PubKeyID>) -> Vec<(PubKeyID, u64)> {
-    let mut reverts = Vec::new();
-    for finalizer in finalizers {
-        if let Some(bank) = finalizer_rewards.get_mut(finalizer) {
-            if *bank != 0 {
-                reverts.push((*finalizer, *bank));
-                *bank = 0;
-            }
-        }
-    }
-    reverts
-}
 
 
 /// The staking reward every block at `height` pays (variable reward disabled): the block subsidy's
 /// `pos_subsidy`, which the consensus check withheld from the miner. Zero before activation.
-pub fn pos_block_reward(height: block::Height, network: &Network) -> u64 {
-    use zebra_chain::parameters::subsidy::{block_subsidy, pos_subsidy};
-    let subsidy = block_subsidy(height, network).unwrap_or_default();
-    pos_subsidy(height, network, subsidy).map(u64::from).unwrap_or_default()
-}
-
-/// A position that shares a block's PoS issuance: an active bond, or a roster finalizer's
-/// reward bank, a virtual bond on itself. The derived order, bonds before banks and then by
-/// key, breaks ties between equal amounts when picking who takes the rounding remainder.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum StakeHolder {
-    Bond(BondKey),
-    Bank(PubKeyID),
-}
-
-#[cfg(test)]
-mod stake_holder_tests {
-    use super::{BondKey, PubKeyID, StakeHolder};
-
-    /// The remainder holder rule both issuance paths use, `amount > a || (amount == a &&
-    /// holder < h)`, against the (key, is_bank) expressions it replaced: the current path's,
-    /// and the legacy path's two loops, which see bonds first and then banks.
-    #[test]
-    fn remainder_tie_break_matches_the_key_and_bool_rules() {
-        let keys = [[0u8; 32], [1; 32], [2; 32]];
-        let holder = |key: [u8; 32], is_bank: bool| if is_bank { StakeHolder::Bank(PubKeyID(key)) } else { StakeHolder::Bond(BondKey(key)) };
-        let mut cases = 0;
-        for (key, is_bank, amount) in keys.iter().flat_map(|&k| [(k, false), (k, true)]).flat_map(|(k, b)| [(k, b, 1u64), (k, b, 2)]) {
-            for (k, b, a) in keys.iter().flat_map(|&k| [(k, false), (k, true)]).flat_map(|(k, b)| [(k, b, 1u64), (k, b, 2)]) {
-                let typed = amount > a || (amount == a && holder(key, is_bank) < holder(k, b));
-                let current = amount > a || (amount == a && ((b && !is_bank) || (b == is_bank && key < k)));
-                let legacy = amount > a || (amount == a && if is_bank { b && key < k } else { b || key < k });
-                assert_eq!(typed, current, "{key:?} {is_bank} {amount} against {k:?} {b} {a}");
-                assert_eq!(typed, legacy, "{key:?} {is_bank} {amount} against {k:?} {b} {a}");
-                cases += 1;
-            }
-        }
-        assert_eq!(cases, 144);
-
-        let (bond, bank) = (holder([2; 32], false), holder([0; 32], true));
-        assert!(bond < bank, "at equal amounts a bond beats a bank, whatever the keys");
-        assert!(holder([0; 32], false) < holder([1; 32], false), "of two bonds the smaller key wins");
-        assert!(holder([0; 32], true) < holder([1; 32], true), "of two banks the smaller key wins");
-    }
-}
-
-/// Legacy (before `FeaturenetUpgrade1`) PoS issuance payout, kept bit-for-bit
-/// for consensus compatibility. See [`update_bonds_with_pos_issuance`].
 ///
-/// Pays one block's PoS issuance. Each active bond earns its stake-weighted share of
-/// `bond_reward_total`; of that share, one part in [`FINALIZER_COMMISSION_DIVISOR`]
-/// (rounded down) is the commission credited to the bond's target finalizer in
-/// `finalizer_rewards`, and the rest is added to the bond.
-///
-/// Every finalizer's reward bank is a virtual bond targeting that finalizer: it
-/// weighs in the stake total exactly like a bond of the same amount and earns the
-/// same share. Its commission would go to the very same bank, so the bank is simply
-/// credited its whole share.
-///
-/// Only finalizers in the active roster are paid into their banks. The roster is
-/// the top `active_roster_max_n` (a network parameter) finalizers by total stake (bonds plus bank, ties
-/// to the larger key) as of this block's bond state, the same ordering tenderlink
-/// applies to the aggregated-stakes snapshot. A bond pointed at a finalizer outside
-/// the roster keeps its whole reward, and such a finalizer's bank (if it has one from
-/// earlier) neither weighs nor earns until it is back in. This keeps the number of
-/// banks bounded by the roster size instead of by the number of distinct targets.
-///
-/// Returns the amounts actually paid, per bond and per finalizer, so a revert can
-/// undo exactly what was done without recomputing. Both are empty when nothing is
-/// at stake.
-fn update_bonds_with_pos_issuance_legacy(
-    active_roster_max_n: usize,
-    bond_reward_total: u64,
-    delegation_bonds: &mut HashMap<finalized_state::disk_format::BondKey, (finalized_state::disk_format::DelegationBond, non_finalized_state::BondStatusInChain)>,
-    finalizer_rewards: &mut HashMap<PubKeyID, u64>,
-    ) -> (Vec<(BondKey, u64)>, Vec<(PubKeyID, u64)>)
-{
-    use zebra_chain::amount::Amount;
-    use crate::constants::FINALIZER_COMMISSION_DIVISOR;
-
-    // The active roster: rank every finalizer by what it would show in the
-    // aggregated-stakes snapshot (active bonds targeting it plus its bank).
-    let in_roster: std::collections::HashSet<PubKeyID> = {
-        let mut stakes: HashMap<PubKeyID, u64> = HashMap::new();
-        for (bond, status) in delegation_bonds.values() {
-            if *status == non_finalized_state::BondStatusInChain::Active {
-                *stakes.entry(bond.target_finalizer).or_insert(0) += bond.amount.zatoshis() as u64;
-            }
-        }
-        for (finalizer, bank) in finalizer_rewards.iter() {
-            if *bank != 0 {
-                *stakes.entry(*finalizer).or_insert(0) += bank;
-            }
-        }
-        let mut ranked: Vec<(u64, PubKeyID)> = stakes.into_iter().map(|(k, v)| (v, k)).collect();
-        ranked.sort_by_key(|&(stake, key)| std::cmp::Reverse((stake, key)));
-        ranked.iter().take(active_roster_max_n).map(|&(_, key)| key).collect()
-    };
-
-    /*
-       Note(Sam): This is inspired from Andrews earlier code. We will use the fact the integer division only rounds
-       down to make sure we do not accidentally mint zats. We first identify the biggest bond, this bond will recieve the remainder.
-    */
-    // The stake set is the active bonds plus the non-empty banks. One [StakeHolder] ordering
-    // picks the remainder holder deterministically: largest amount, then bonds before banks,
-    // then the smallest key.
-    let mut total_staked_zats = 0u64;
-    let mut max_staker: Option<StakeHolder> = None;
-    let mut biggest = 0u64;
-    for (bond_key, (bond, status)) in delegation_bonds.iter() {
-        if *status != non_finalized_state::BondStatusInChain::Active { continue; }
-        let amount = bond.amount.zatoshis() as u64;
-        total_staked_zats += amount;
-        let holder = StakeHolder::Bond(*bond_key);
-        if amount > biggest || (amount == biggest && max_staker.map_or(true, |h| holder < h)) {
-            max_staker = Some(holder);
-            biggest = amount;
-        }
-    }
-    for (finalizer, bank) in finalizer_rewards.iter() {
-        if *bank == 0 || !in_roster.contains(finalizer) { continue; }
-        total_staked_zats += bank;
-        let holder = StakeHolder::Bank(*finalizer);
-        if *bank > biggest || (*bank == biggest && max_staker.map_or(true, |h| holder < h)) {
-            max_staker = Some(holder);
-            biggest = *bank;
-        }
-    }
-    let Some(max_staker) = max_staker else {
-        return (Vec::new(), Vec::new());
-    };
-    // Bonds can hold zero zats, so stake can exist and still total zero. Shares are proportional
-    // to stake and `share` divides by the total, so there is nothing to pay: the reward goes
-    // unpaid and is burned, as for a block that pays no stakers.
-    if total_staked_zats == 0 {
-        return (Vec::new(), Vec::new());
-    }
-
-    let mut so_far_payed_reward = 0u64;
-
-    // The split is per bond rather than off the top so a finalizer's commission is
-    // exactly the sum over its own delegators; the two vectors always sum to
-    // `bond_reward_total`.
-    let mut reward_per_bond: Vec<(BondKey, u64)> = Vec::new();
-    let mut commission_per_finalizer: HashMap<PubKeyID, u64> = HashMap::new();
-    fn pay(
-        reward_per_bond: &mut Vec<(BondKey, u64)>,
-        commission_per_finalizer: &mut HashMap<PubKeyID, u64>,
-        in_roster: &std::collections::HashSet<PubKeyID>,
-        bond_key: BondKey,
-        bond: &mut finalized_state::disk_format::DelegationBond,
-        reward: u64,
-    ) {
-        let commission = if in_roster.contains(&bond.target_finalizer) { reward / FINALIZER_COMMISSION_DIVISOR } else { 0 };
-        let to_bond = reward - commission;
-        bond.amount = (bond.amount + Amount::new(to_bond as i64)).unwrap();
-        reward_per_bond.push((bond_key, to_bond));
-        if commission > 0 {
-            *commission_per_finalizer.entry(bond.target_finalizer).or_insert(0) += commission;
-        }
-    }
-
-    let share = |amount: u64| -> u64 {
-        let mul: u128 = (amount as u128) * (bond_reward_total as u128);
-        (mul / (total_staked_zats as u128)) as u64
-    };
-
-    for (bond_key, (bond, bond_status)) in delegation_bonds.iter_mut() {
-        if *bond_status == non_finalized_state::BondStatusInChain::Active && StakeHolder::Bond(*bond_key) != max_staker {
-            let reward = share(bond.amount.zatoshis() as u64);
-            so_far_payed_reward += reward;
-            pay(&mut reward_per_bond, &mut commission_per_finalizer, &in_roster, *bond_key, bond, reward);
-        }
-    }
-    for (finalizer, bank) in finalizer_rewards.iter() {
-        if *bank != 0 && in_roster.contains(finalizer) && StakeHolder::Bank(*finalizer) != max_staker {
-            let reward = share(*bank);
-            so_far_payed_reward += reward;
-            *commission_per_finalizer.entry(*finalizer).or_insert(0) += reward;
-        }
-    }
-
-    // Biggest position gets the remainder.
-    let remainder = bond_reward_total - so_far_payed_reward;
-    match max_staker {
-        StakeHolder::Bond(bond_key) => {
-            let (bond, _status) = delegation_bonds.get_mut(&bond_key).expect("checked earlier");
-            pay(&mut reward_per_bond, &mut commission_per_finalizer, &in_roster, bond_key, bond, remainder);
-        }
-        StakeHolder::Bank(finalizer) => {
-            *commission_per_finalizer.entry(finalizer).or_insert(0) += remainder;
-        }
-    }
-
-    let commission_per_finalizer: Vec<(PubKeyID, u64)> = commission_per_finalizer.into_iter().collect();
-    for (finalizer, commission) in &commission_per_finalizer {
-        *finalizer_rewards.entry(*finalizer).or_insert(0) += commission;
-    }
-
-    (reward_per_bond, commission_per_finalizer)
-}
-
-/// Pays one block's PoS issuance, `bond_reward_total`.
-///
-/// Before `FeaturenetUpgrade1` this is the legacy per-bond 90/10 split
-/// ([`update_bonds_with_pos_issuance_legacy`]). From that height on, the issuance is split
-/// once at the top: one part in [`FINALIZER_COMMISSION_DIVISOR`] (rounded down) is the
-/// finalizer pool and the rest is the bond pool.
-///
-/// * The bond pool is shared by all active bonds and the non-empty banks of roster
-///   finalizers (a bank is a virtual bond) in proportion to their amounts, with no regard to
-///   whether a bond's target finalizer is in the active roster. A bank's share is credited to
-///   the bank. The rounding remainder goes to the biggest of them.
-/// * The finalizer pool is shared by the finalizers in the active roster (top
-///   the network's `active_roster_max_n` by active bonds plus bank) in proportion to that same stake, and
-///   credited to their banks. The rounding remainder goes to the biggest roster finalizer.
-///
-/// A pool with nobody to pay is left unpaid (burned). Returns the amounts actually paid, per
-/// bond and per finalizer, so a revert can undo exactly what was done.
-pub fn update_bonds_with_pos_issuance(
-    network: &Network,
+/// `parent_pools` are the chain value pools after the block's parent, which the subsidy depends on
+/// once the NSM reissues.
+pub fn pos_block_reward(
     height: block::Height,
-    bond_reward_total: u64,
-    delegation_bonds: &mut HashMap<finalized_state::disk_format::BondKey, (finalized_state::disk_format::DelegationBond, non_finalized_state::BondStatusInChain)>,
-    finalizer_rewards: &mut HashMap<PubKeyID, u64>,
-    ) -> (Vec<(BondKey, u64)>, Vec<(PubKeyID, u64)>)
-{
-    use zebra_chain::amount::Amount;
-    use crate::constants::FINALIZER_COMMISSION_DIVISOR;
-    let active_roster_max_n = network.crosslink_parameters().active_roster_max_n;
-
-    use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
-    if !network.is_nu_active(NetworkUpgrade::FeaturenetUpgrade1, height.0.into()) {
-        return update_bonds_with_pos_issuance_legacy(active_roster_max_n, bond_reward_total, delegation_bonds, finalizer_rewards);
-    }
-
-    let finalizer_pool = bond_reward_total / FINALIZER_COMMISSION_DIVISOR;
-    let bond_pool = bond_reward_total - finalizer_pool;
-
-    // Stake per finalizer as of this block's state (active bonds plus bank), before any
-    // payment below, and the roster ranked from it exactly as in the legacy path.
-    let mut stakes: HashMap<PubKeyID, u64> = HashMap::new();
-    for (bond, status) in delegation_bonds.values() {
-        if *status == non_finalized_state::BondStatusInChain::Active {
-            *stakes.entry(bond.target_finalizer).or_insert(0) += bond.amount.zatoshis() as u64;
-        }
-    }
-    for (finalizer, bank) in finalizer_rewards.iter() {
-        if *bank != 0 {
-            *stakes.entry(*finalizer).or_insert(0) += bank;
-        }
-    }
-    let mut ranked: Vec<(u64, PubKeyID)> = stakes.into_iter().map(|(k, v)| (v, k)).collect();
-    ranked.sort_by_key(|&(stake, key)| std::cmp::Reverse((stake, key)));
-    let roster: Vec<(u64, PubKeyID)> = ranked.into_iter().take(active_roster_max_n).collect();
-
-    // Bond pool: every active bond plus every non-empty roster bank (a bank is a virtual
-    // bond), stake-weighted. The remainder goes to the biggest staker (ties: bonds before
-    // banks, then the smallest key). A bank's share is credited to the bank.
-    let mut reward_per_bond: Vec<(BondKey, u64)> = Vec::new();
-    let mut bank_rewards: HashMap<PubKeyID, u64> = HashMap::new();
-    let roster_set: std::collections::HashSet<PubKeyID> = roster.iter().map(|&(_, k)| k).collect();
-    let mut total_staked = 0u64;
-    let mut biggest: Option<(StakeHolder, u64)> = None;
-    let mut consider = |holder: StakeHolder, amount: u64| {
-        if biggest.map_or(true, |(h, a)| amount > a || (amount == a && holder < h)) {
-            biggest = Some((holder, amount));
-        }
-    };
-    for (bond_key, (bond, status)) in delegation_bonds.iter() {
-        if *status != non_finalized_state::BondStatusInChain::Active { continue; }
-        let amount = bond.amount.zatoshis() as u64;
-        total_staked += amount;
-        consider(StakeHolder::Bond(*bond_key), amount);
-    }
-    for (finalizer, bank) in finalizer_rewards.iter() {
-        if *bank == 0 || !roster_set.contains(finalizer) { continue; }
-        total_staked += bank;
-        consider(StakeHolder::Bank(*finalizer), *bank);
-    }
-    if let (Some((biggest_key, _)), true) = (biggest, total_staked > 0) {
-        let share = |amount: u64| ((amount as u128 * bond_pool as u128) / total_staked as u128) as u64;
-        let mut paid = 0u64;
-        for (bond_key, (bond, status)) in delegation_bonds.iter_mut() {
-            if *status != non_finalized_state::BondStatusInChain::Active { continue; }
-            let reward = share(bond.amount.zatoshis() as u64);
-            paid += reward;
-            bond.amount = (bond.amount + Amount::new(reward as i64)).unwrap();
-            reward_per_bond.push((*bond_key, reward));
-        }
-        for (finalizer, bank) in finalizer_rewards.iter() {
-            if *bank == 0 || !roster_set.contains(finalizer) { continue; }
-            let reward = share(*bank);
-            paid += reward;
-            *bank_rewards.entry(*finalizer).or_insert(0) += reward;
-        }
-        let remainder = bond_pool - paid;
-        if remainder > 0 {
-            match biggest_key {
-                StakeHolder::Bond(key) => {
-                    let (bond, _) = delegation_bonds.get_mut(&key).expect("checked earlier");
-                    bond.amount = (bond.amount + Amount::new(remainder as i64)).unwrap();
-                    match reward_per_bond.iter_mut().find(|(k, _)| *k == key) {
-                        Some((_, r)) => *r += remainder,
-                        None => reward_per_bond.push((key, remainder)),
-                    }
-                }
-                StakeHolder::Bank(key) => *bank_rewards.entry(key).or_insert(0) += remainder,
-            }
-        }
-    }
-
-    // Finalizer pool: roster members by stake (roster is sorted biggest first, ties to the
-    // larger key, so the biggest is the first entry). Remainder to the biggest.
-    let roster_stake: u64 = roster.iter().map(|&(stake, _)| stake).sum();
-    if roster_stake > 0 {
-        let mut paid = 0u64;
-        for &(stake, finalizer) in &roster {
-            let reward = ((stake as u128 * finalizer_pool as u128) / roster_stake as u128) as u64;
-            paid += reward;
-            *bank_rewards.entry(finalizer).or_insert(0) += reward;
-        }
-        *bank_rewards.entry(roster[0].1).or_insert(0) += finalizer_pool - paid;
-    }
-
-    // One entry per finalizer: its bank's total credit from both pools.
-    bank_rewards.retain(|_, r| *r > 0);
-    let commission_per_finalizer: Vec<(PubKeyID, u64)> = bank_rewards.into_iter().collect();
-    for (finalizer, reward) in &commission_per_finalizer {
-        *finalizer_rewards.entry(*finalizer).or_insert(0) += reward;
-    }
-
-    (reward_per_bond, commission_per_finalizer)
+    network: &Network,
+    parent_pools: zebra_chain::value_balance::ValueBalance<zebra_chain::amount::NonNegative>,
+) -> Result<u64, zebra_chain::parameters::subsidy::SubsidyError> {
+    use zebra_chain::parameters::subsidy::{block_subsidy_with_parent_pools, pos_subsidy};
+    let subsidy = block_subsidy_with_parent_pools(height, network, parent_pools)?;
+    Ok(pos_subsidy(height, network, subsidy)?.into())
 }
+
+
+

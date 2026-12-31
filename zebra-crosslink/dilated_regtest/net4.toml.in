@@ -27,11 +27,15 @@ max_connections_per_ip = 1
 network = "Regtest"
 peerset_initial_target_size = 25
 
+# Regtest starts no upgrade after Canopy unless one is named here. NU8 brings NU5 through NU7 with it.
+[network.testnet_parameters.activation_heights]
+NU8 = 1
+
 # The same short staking calendar as run.sh's node0.toml.in.
 [network.testnet_parameters.crosslink]
-bootstrap_staking_height = 150
-bootstrap_roster_height = 300
-bootstrap_activation_height = 450
+bootstrap_activation_height = 150
+bootstrap_roster_offset = 150
+bootstrap_finality_offset = 1151
 staking_period = 150
 staking_day_window = 70
 staking_action_delay = 75
@@ -47,7 +51,6 @@ delete_old_database = true
 ephemeral = false
 seed_file = "@OUT@/seed@N@/state.seed"
 bft_public_address = "127.0.0.1:@BFT@"
-disable_shipped_slashforks = true
 network_identity_seed_string = "@SEED@"
 network_local_port = @NET@
 network_initial_peers = [@PEERS@]

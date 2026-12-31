@@ -1,0 +1,11 @@
+# scene empty
+# Before the node names its chain, a finalizer address cannot be checked, so the Stake dialog
+# takes none and says why where the reason for a refused address goes.
+settle 300
+click "Stake"
+expect "Waiting for the node"
+expect "No finalizer address pasted"
+clipboard zfintest1qgqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszgxcxk62e5cex92en2tzmyx8szqfqa272
+click "Paste Address"
+expect "No finalizer address pasted"
+shot stake_no_chain

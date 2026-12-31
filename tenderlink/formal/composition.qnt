@@ -1,4 +1,4 @@
-// Two-height configuration/parent composition boundary, not a D28 refinement.
+// Two-height configuration/parent composition boundary, not a tenderlink refinement.
 // One certificate round per context: fixed-height cross-round locking belongs
 // to kernel.qnt. Quorum agreement is ASSERTED below, never an action guard.
 module compositionBase {

@@ -24,7 +24,7 @@ pub trait Model {
     fn name(&self) -> String;
 
     fn create(&mut self, bond: BondId, amount: u64, finalizer: FinId);
-    fn retarget(&mut self, bond: BondId, to: FinId);
+    fn redelegate(&mut self, bond: BondId, to: FinId);
     /// The bond starts unbonding: its value is fixed and returned, it stops earning and stops
     /// counting toward its finalizer's stake, and the model holds the value until [`Model::withdraw`].
     fn unbond(&mut self, bond: BondId) -> u64;
@@ -33,7 +33,7 @@ pub trait Model {
     /// A slash burns the bond, active or unbonding; returns the value burned (counted in
     /// [`Ledger::burned`]).
     fn burn(&mut self, bond: BondId) -> u64;
-    /// `ConvertFinalizerRewardToDelegationBond`: moves `amount` zats from `finalizer`'s bank
+    /// `ConvertFinalizerReward`: moves `amount` zats from `finalizer`'s bank
     /// into a new bond aimed at `finalizer`. The caller has checked `amount <= self.bank(finalizer)`,
     /// as the node's check does.
     fn convert(&mut self, bond: BondId, finalizer: FinId, amount: u64) {

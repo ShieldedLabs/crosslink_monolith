@@ -2,8 +2,10 @@
 //! efficient operations.
 use std::{
     collections::{HashMap, VecDeque},
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+use tokio::time::Instant;
 
 use zebra_chain::transaction;
 
@@ -54,7 +56,7 @@ impl EvictionList {
         if self.len() >= self.max_size {
             self.pop_front();
         }
-        let value = zebra_debug_time::std_instant_now();
+        let value = zebra_debug_time::instant_now();
         let old_value = self.unique_entries.insert(key, value);
         // It should be impossible for an already-evicted transaction to be evicted
         // again since transactions are not added to the mempool if they are evicted,
@@ -139,7 +141,7 @@ impl EvictionList {
     /// Returns if `evicted_at` is considered expired considering the current
     /// time and the configured eviction time.
     fn has_expired(&self, evicted_at: &Instant) -> bool {
-        let now = zebra_debug_time::std_instant_now();
+        let now = zebra_debug_time::instant_now();
         (now - *evicted_at) > self.eviction_memory_time
     }
 }

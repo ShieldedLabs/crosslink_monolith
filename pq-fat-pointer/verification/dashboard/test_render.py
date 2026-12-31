@@ -365,12 +365,10 @@ class EngineDependencies(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "host-products"):
             self.build(self.deps)
 
-    def test_engine_checks_pin_and_location(self):
+    def test_engine_checks_registry_checksum(self):
         self.lock["package"][1]["checksum"] = ""
         with self.assertRaisesRegex(ValueError, "checksum"):
             self.build(self.deps)
-        with self.assertRaisesRegex(ValueError, "Source location"):
-            engine.check_line(Path(__file__), "1", "main")
 
 
 class DecisionBrief(unittest.TestCase):

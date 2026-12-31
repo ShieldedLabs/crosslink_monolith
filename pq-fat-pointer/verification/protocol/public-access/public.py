@@ -27,7 +27,7 @@ def stage(fixtures, dest):
     want = {stem + ext for stem in STEMS for ext in (".public", ".v4")}
     dest.mkdir()
     for manifest in (HERE.parent / "v4.sha256", HERE.parent / "small.sha256",
-                     ROOT / "engine/measurements/blake3/full.sha256"):
+                     ROOT / "verification/fixtures/full.sha256"):
         for line in manifest.read_text().splitlines():
             digest, name = line.split()
             if name in want:

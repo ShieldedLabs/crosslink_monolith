@@ -91,3 +91,25 @@ Trust boundary
   It takes an already supplied result and independently justified history.
   No honest generation, extractor, prior issuance, adaptive, classical or
   quantum end-to-end security claim follows from these checks.
+
+Apple Silicon replay · 22 December 2026
+  dev at e4003a0474a064d54452417f7e736788880b5ca5. MacBook Pro Mac16,6, Apple M4 Max,
+  macOS 27.0 (26A428), native arm64.
+  Lean 4.35.0, arm64-apple-darwin24.6.0, eb6cafb7290e8bd5f2937522d8d804f58f02bafc
+  rustc 1.100.1 (20ddd0171 2026-11-25), cargo 1.100.1 (3acc79c0c 2026-11-05)
+  No Leap, Charon or Aeneas on this machine. Run through apple/mac.sh, which starts
+  the unmodified scripts with bash -O extglob and a GNU-style ln on the path.
+  The stock model build printed declarations.txt byte for byte and
+  leanchecker --fresh passed for RecAudit. The full-parent build printed
+  full/declarations.txt byte for byte and its leanchecker runs passed.
+  apple/RecGuard.lean was built in the same new project as the replayed model.
+  apple/GuardAudit.lean printed apple/declarations.txt, 116 lines and 41 checked
+  declarations with the same three axioms, and leanchecker --fresh passed for it.
+  cases.sh passed: observations matched cases.sha256, recorded on x86-64 Linux.
+  The comparison steps of compare.sh passed against agreement.txt with the stack
+  at the macOS hard limit of 65,520 KiB. The negative control was rejected at
+  call 0, column 12.
+  Not run here: the host replay, extraction, Leap, and check.sh as one command.
+  apple/regress.py: 22 children and 17 parents accepted by separate processes,
+  169 altered inputs rejected with exit 1, 5 prover refusals. See apple/README.md.
+

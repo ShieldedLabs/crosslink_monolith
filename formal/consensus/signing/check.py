@@ -21,6 +21,10 @@ ADVANCES = ((4, 2), (5, 0))
 RESULTS = ("Retained", "Applied", "Success")
 MODES = ("Reference", "CompactLive", "Guided")
 HEX = re.compile("[a-f0-9]{64}")
+WITNESS_ROWS = {
+    "Case", "Advance", "Pair", "Installed", "Applied", "Retained", "SignerReturned",
+    "Handoff", "Crash", "Stopped", "Periodic", "Service", "End",
+}
 
 
 def require(ok, reason):
@@ -71,6 +75,7 @@ def event(line):
 
 def observations(body):
     # Compare engine probes with independently decoded bytes and the test sink.
+    # Keep the probe events for replay and consume their independent witnesses.
     rows = []
     lines = iter(body)
     for line in lines:
@@ -78,11 +83,22 @@ def observations(body):
             expected = line.replace("Installed ", "Persist ", 1)
             line = next(lines, None)
             require(line == expected, "checkpoint disagrees with installed bytes")
+        elif line.startswith("Call "):
+            call = event(line)
+            signed = next(lines, "")
+            require(signed.startswith("Signed "), "missing signer result")
+            result = event(signed)
+            require(result["vote"] == call["vote"], "signer result disagrees with its call")
+            require(next(lines, None) == f"SignerReturned {call['vote']['phase']}",
+                    "signature probe disagrees with the completed signer call")
+            rows.extend([call, result])
+            continue
         elif line.startswith("Publish "):
             expected = line.replace("Publish ", "Handoff ", 1)
             require(next(lines, None) == expected, "publication disagrees with sink")
         else:
-            require(not line.startswith("Persist "), "unconfirmed checkpoint")
+            require(not line.startswith(("Persist ", "Signed ", "SignerReturned ")),
+                    "checkpoint or signer observation lacks its matching event")
         rows.append(event(line))
     return rows
 
@@ -236,18 +252,67 @@ def check(cases, label, violation=None, suite="P-026"):
     expect(result, label, violation=violation, states=len(cases))
 
 
-def probe_controls(text):
-    markers = ("Installed", "Persist", "Call", "Signed", "Restore", "Publish", "Handoff",
+def verify_witness(text, witness):
+    require(witness.startswith("SigningWitness 1\n") and witness.endswith("\n"),
+            "missing or incomplete signing witness manifest")
+    observed = [line for line in text.splitlines()
+                if line and line.split(maxsplit=1)[0] in WITNESS_ROWS]
+    require(observed and observed == witness.splitlines()[1:],
+            "signing capture differs from the independent case manifest")
+    return len(observed)
+
+
+def probe_controls(text, witness):
+    markers = ("Installed", "Persist", "Call", "Signed", "SignerReturned", "Restore", "Publish", "Handoff",
                "Applied", "Retained", "WriteError", "Stopped")
-    for marker in markers:
-        lines = text.splitlines(keepends=True)
-        del lines[next(i for i, line in enumerate(lines) if line.split()[0] == marker)]
+    source = text.splitlines(keepends=True)
+
+    def reject(lines, control):
+        require(lines != source, f"control changed nothing: {control}")
         try:
             parse("".join(lines))
         except ValueError:
-            continue
-        raise AssertionError(f"accepted missing {marker} observation")
-    print(f"Missing observations rejected for all {len(markers)} event types")
+            return
+        raise AssertionError(f"accepted {control}")
+
+    for marker in markers:
+        lines = source.copy()
+        del lines[next(i for i, line in enumerate(lines) if line.split()[0] == marker)]
+        reject(lines, f"missing {marker} observation")
+
+    for marker, index in (("Installed", 1), ("Handoff", -1), ("SignerReturned", 1)):
+        lines = source.copy()
+        at = next(i for i, line in enumerate(lines) if line.split()[0] == marker)
+        fields = lines[at].split()
+        if marker == "SignerReturned":
+            fields[index] = "C" if fields[index] == "V" else "V"
+        else:
+            value = fields[index]
+            fields[index] = value[:-1] + ("0" if value[-1] != "0" else "1")
+        lines[at] = " ".join(fields) + "\n"
+        reject(lines, f"altered {marker} witness")
+
+    lines = source.copy()
+    at = next(i for i, line in enumerate(lines) if line.startswith("Publish "))
+    require(lines[at + 1].startswith("Handoff "), "fixture lacks adjacent handoff")
+    lines[at], lines[at + 1] = lines[at + 1], lines[at]
+    reject(lines, "reordered publish and handoff")
+
+    # Removing both halves of a redundant checkpoint preserves the local
+    # pairwise join. The separate manifest must still see the missing effect.
+    at = next(i for i in range(len(source) - 3) if source[i].startswith("Installed ")
+              and source[i + 1].startswith("Persist ") and source[i:i+2] == source[i+2:i+4])
+    omitted = "".join(source[:at] + source[at+2:])
+    parse(omitted)
+    try:
+        verify_witness(omitted, witness)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("accepted missing paired installed/persist observation")
+
+    print(f"Missing observations rejected for all {len(markers)} event types; "
+          "altered, reordered and jointly missing witnesses rejected")
 
 
 def controls(cases):
@@ -352,20 +417,28 @@ def replay(cases, suite):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--replay", type=Path, help="use an existing signing_recovery_boundaries trace")
+    parser.add_argument("--witness", type=Path, help="independent manifest from the same capture")
     parser.add_argument("--property", choices=SUITES)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--model-only", action="store_true")
     group.add_argument("--engine-only", action="store_true")
     group.add_argument("--controls-only", action="store_true")
     args = parser.parse_args()
+    if bool(args.replay) != bool(args.witness):
+        parser.error("--replay and --witness must be supplied together")
     suites = [args.property] if args.property else SUITES
     if not (args.engine_only or args.controls_only):
         for suite in suites:
             model(suite)
     if args.model_only:
         sys.exit()
-    text = args.replay.read_text() if args.replay else engine_capture(
-        ["signing_recovery_boundaries"], "SIGNING_TRACE")["SIGNING_TRACE"]
+    if args.replay:
+        text, witness = args.replay.read_text(), args.witness.read_text()
+    else:
+        captured = engine_capture(
+            ["signing_recovery_boundaries"], "SIGNING_TRACE", "SIGNING_WITNESS_TRACE")
+        text, witness = captured["SIGNING_TRACE"], captured["SIGNING_WITNESS_TRACE"]
+    print(f"Matched {verify_witness(text, witness)} independent manifest observations.", flush=True)
     cases = parse(text)
     for kind in ("Persist", "Signed", "Publish", "WriteError", "Applied", "Retained"):
         print(kind, sum(r["kind"] == kind for rows in cases.values() for r in rows), flush=True)
@@ -378,4 +451,4 @@ if __name__ == "__main__":
             else:
                 controls(cases)
     if not args.engine_only:
-        probe_controls(text)
+        probe_controls(text, witness)

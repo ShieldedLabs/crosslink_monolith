@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile unchanged D28 Rust guard slices against explicit, non-cryptographic shims.
+"""Compile unchanged tenderlink Rust guard slices against explicit, non-cryptographic shims.
 
 Run from any directory with Python 3 and rustc. Only a temporary directory beside
 this file is written, and it is removed on exit. No cargo, network, real keys,
@@ -15,8 +15,8 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 SOURCES = {
-    "api": ROOT / "tenderlink/src/d28.rs",
-    "core": ROOT / "tenderlink/src/d28/core.rs",
+    "api": ROOT / "tenderlink/src/engine.rs",
+    "core": ROOT / "tenderlink/src/engine/core.rs",
 }
 TEXT = {name: path.read_text() for name, path in SOURCES.items()}
 

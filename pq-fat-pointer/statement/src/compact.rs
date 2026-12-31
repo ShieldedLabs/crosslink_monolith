@@ -5,17 +5,18 @@
 
 use super::{derive, parent, Check, Context, Hash, Statement, MAX};
 use bincode::Options;
+use pq_blincs::{PK_BYTES, SIG_BYTES};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const STATEMENT: usize = 238;
-pub const ROW: usize = 64;
-pub const HINT: usize = 80;
-pub const BATCH_LIMIT: usize = 214 + (MAX as usize) * (9 + ROW + 8 + pq_blincs::SIG_BYTES);
+pub const ROW: usize = PK_BYTES + 8 + 32;
+pub const HINT: usize = 144;
+pub const BATCH_LIMIT: usize = 214 + (MAX as usize) * (8 + ROW + 1 + 8 + SIG_BYTES);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Member {
-    pub key: [u8; pq_blincs::PK_BYTES],
+    pub key: [u8; PK_BYTES],
     pub stake: u64,
     pub finalizer: [u8; 32],
 }
@@ -23,18 +24,18 @@ pub struct Member {
 impl Member {
     pub fn wire(self) -> [u8; ROW] {
         let mut row = [0; ROW];
-        row[..24].copy_from_slice(&self.key);
-        row[24..32].copy_from_slice(&self.stake.to_le_bytes());
-        row[32..].copy_from_slice(&self.finalizer);
+        row[..PK_BYTES].copy_from_slice(&self.key);
+        row[PK_BYTES..PK_BYTES + 8].copy_from_slice(&self.stake.to_le_bytes());
+        row[PK_BYTES + 8..].copy_from_slice(&self.finalizer);
         row
     }
 
     pub fn parse(row: &[u8]) -> Check<Self> {
         let row: &[u8; ROW] = row.try_into().map_err(|_| "bad member length")?;
         Ok(Self {
-            key: row[..24].try_into().unwrap(),
-            stake: u64::from_le_bytes(row[24..32].try_into().unwrap()),
-            finalizer: row[32..].try_into().unwrap(),
+            key: row[..PK_BYTES].try_into().unwrap(),
+            stake: u64::from_le_bytes(row[PK_BYTES..PK_BYTES + 8].try_into().unwrap()),
+            finalizer: row[PK_BYTES + 8..].try_into().unwrap(),
         })
     }
 }
@@ -193,13 +194,13 @@ impl Batch {
         length(&mut data, context.seats.into())?;
         let mut rows = Vec::with_capacity(context.seats.into());
         for _ in 0..context.seats {
-            length(&mut data, pq_blincs::PK_BYTES as u64)?;
+            length(&mut data, PK_BYTES as u64)?;
             let member = Member::parse(take(&mut data, ROW)?)?;
             let signature = match take(&mut data, 1)?[0] {
                 0 => None,
                 1 => {
-                    length(&mut data, pq_blincs::SIG_BYTES as u64)?;
-                    Some(take(&mut data, pq_blincs::SIG_BYTES)?.to_vec())
+                    length(&mut data, SIG_BYTES as u64)?;
+                    Some(take(&mut data, SIG_BYTES)?.to_vec())
                 }
                 _ => return Err("bad signature tag"),
             };
@@ -230,7 +231,7 @@ impl Batch {
             members.push(m);
             total += u128::from(m.stake);
             let selected = self.context.selected(i as u16);
-            let wanted = selected.then_some(pq_blincs::SIG_BYTES);
+            let wanted = selected.then_some(SIG_BYTES);
             if row.signature.as_ref().map(Vec::len) != wanted {
                 return Err("signature length or bitmap mismatch");
             }

@@ -21,6 +21,7 @@ CHANNELS = ("BFT_SNAPSHOT_TRACE", "BFT_ROSTER_TRACE", "BFT_FINALITY_TRACE")
 CASES = ("every_prefix_rebuilds_the_same_voting_context",
          "a_mismatched_stored_certificate_cannot_restart_voting",
          "a_bad_certificate_cannot_mark_an_absent_snapshot_as_decided",
+         "snapshot_arrival_does_not_release_a_bad_stored_certificate",
          "external_rejection_keeps_the_verified_prefix")
 
 
@@ -130,10 +131,44 @@ if __name__ == "__main__":
     group.add_argument("--model-only", action="store_true")
     group.add_argument("--storage-only", action="store_true")
     group.add_argument("--node-only", action="store_true")
+    group.add_argument("--native-only", action="store_true")
+    group.add_argument("--native-recording-only", action="store_true")
+    group.add_argument("--native-continuation-only", action="store_true")
+    group.add_argument("--native-handover-only", action="store_true")
+    parser.add_argument("--output", type=Path)
     options = parser.parse_args()
+    if options.native_handover_only:
+        sys.path.insert(0, str(HERE.parent / "catchup"))
+        from native_handover import WIRE_CASE, run
+        run(options.output, WIRE_CASE)
+        raise SystemExit(0)
+    if options.native_continuation_only:
+        sys.path.insert(0, str(HERE.parent / "catchup"))
+        from native_continuation import recording_controls
+        recording_controls(options.output)
+        raise SystemExit(0)
+    if options.native_only or options.native_recording_only:
+        sys.path.insert(0, str(HERE.parent / "catchup"))
+        from native_composition import run, recording_controls
+        if options.native_recording_only:
+            recording_controls(options.output)
+        else:
+            run(options.output)
+        raise SystemExit(0)
     if not (options.storage_only or options.node_only):
         expect(tlc(HERE / "History.tla", HERE / "History.cfg", SPEC), "recovery", states=21)
+        from handover import model
+        model()
     if not (options.model_only or options.node_only):
         storage()
     if not (options.model_only or options.storage_only):
         nodes()
+    if not (options.model_only or options.storage_only or options.node_only):
+        sys.path.insert(0, str(HERE.parent / "catchup"))
+        from native_composition import run, recording_controls
+        run()
+        recording_controls()
+        from native_continuation import recording_controls as continuation_recordings
+        continuation_recordings(options.output)
+        from native_handover import WIRE_CASE, run as handover
+        handover(case=WIRE_CASE)

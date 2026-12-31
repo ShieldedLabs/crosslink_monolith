@@ -1,0 +1,74 @@
+{
+  "dot": {
+    "sysroot": "default",
+    "start_from": [
+      "crate::packed_dot"
+    ],
+    "include": [],
+    "opaque": [
+      "crate::ops"
+    ],
+    "crate": "rust_pack_dot"
+  },
+  "coefficient": {
+    "sysroot": "default",
+    "start_from": [
+      "crate::coefficients"
+    ],
+    "include": [
+      "crate::ops::E",
+      "crate::ops::HashLayout",
+      "crate::ops::BlakeOpening"
+    ],
+    "opaque": [
+      "crate::ops"
+    ],
+    "crate": "rust_pack_coeff"
+  },
+  "tape": {
+    "sysroot": "default",
+    "start_from": [
+      "crate::verify"
+    ],
+    "include": [
+      "crate::ops::E",
+      "crate::ops::VerifierError",
+      "crate::ops::BlakeOpening",
+      "crate::ops::HashLayout"
+    ],
+    "opaque": [
+      "crate::ops"
+    ],
+    "crate": "rust_pack_verify_tape"
+  },
+  "points": {
+    "sysroot": "default",
+    "start_from": [
+      "crate::verify_points"
+    ],
+    "include": [
+      "crate::ops::E",
+      "crate::ops::VerifierError",
+      "crate::ops::HashLayout"
+    ],
+    "opaque": [
+      "crate::ops"
+    ],
+    "crate": "rust_pack_points"
+  },
+  "reduce": {
+    "sysroot": null,
+    "start_from": [],
+    "include": [
+      "crate::ops::Circuit",
+      "crate::ops::StackShape",
+      "crate::ops::Error",
+      "crate::ops::Reduction",
+      "crate::ops::BlakeOpening"
+    ],
+    "opaque": [
+      "crate::ops"
+    ],
+    "crate": "rust_reduce_stack"
+  }
+}

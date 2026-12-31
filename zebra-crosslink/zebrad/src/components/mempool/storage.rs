@@ -54,6 +54,7 @@ pub(crate) const MAX_EVICTION_MEMORY_ENTRIES: usize = 40_000;
 /// or lock times. These rejections are only valid for the current tip.
 ///
 /// Each committed block clears these rejections, because new blocks can supply missing inputs.
+/// It keeps the transactions refused for their shielded pool, which no block changes.
 #[derive(Error, Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "proptest-impl"), derive(Arbitrary))]
 #[allow(dead_code)]
@@ -96,6 +97,11 @@ pub enum SameEffectsTipRejectionError {
         "transaction rejected because another transaction in the mempool already converts its finalizer's reward bank"
     )]
     RewardBankConflict,
+
+    #[error(
+        "transaction removed because a hot-key certificate of a higher version for the same identity replaced it"
+    )]
+    SupersededHotKeyCertificate,
 }
 
 /// Transactions rejected based only on their effects (spends, outputs, transaction header).
@@ -146,6 +152,11 @@ pub enum RejectionError {
 #[derive(Error, Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "proptest-impl"), derive(Arbitrary))]
 pub enum NonStandardTransactionError {
+    #[error(
+        "transaction exceeds the {} byte standard size limit",
+        policy::MAX_STANDARD_TX_SIZE
+    )]
+    TransactionTooLarge,
     #[error("transaction is dust")]
     IsDust,
     #[error("transaction scriptSig is too large")]
@@ -164,6 +175,92 @@ pub enum NonStandardTransactionError {
     TooManySigops,
     #[error("transaction has non-standard inputs")]
     NonStandardInputs,
+    #[error("transaction uses the {0} pool, which mempool.reject_shielded_pools refuses")]
+    #[cfg_attr(any(test, feature = "proptest-impl"), proptest(skip))]
+    RejectedShieldedPool(config::ShieldedPool),
+}
+
+/// Checks that a transaction's serialized size does not exceed [`policy::MAX_STANDARD_TX_SIZE`]
+/// ([ZIP 273]).
+///
+/// This limit applies to all mempool transactions, including those without post-quantum inputs.
+/// The mempool runs this before verification, and again when it stores a transaction.
+///
+/// [ZIP 273]: https://zips.z.cash/zip-0273#relay-policy
+pub(crate) fn check_standard_transaction_size(
+    tx: &UnminedTx,
+) -> Result<(), NonStandardTransactionError> {
+    if tx.size > policy::MAX_STANDARD_TX_SIZE {
+        return Err(NonStandardTransactionError::TransactionTooLarge);
+    }
+
+    Ok(())
+}
+
+/// Checks that a transaction's outputs are standard, like the output checks in zcashd's
+/// `IsStandardTx()`:
+/// <https://github.com/zcash/zcash/blob/v6.11.0/src/policy/policy.cpp#L108-L132>
+///
+/// The mempool runs this before verification, and again when it stores a transaction.
+pub(crate) fn check_standard_outputs(
+    transaction: &Transaction,
+    max_datacarrier_bytes: u32,
+) -> Result<(), NonStandardTransactionError> {
+    // Rule: outputs must be standard script kinds, with special handling for OP_RETURN.
+    let mut data_out_count = 0u32;
+
+    for output in transaction.outputs() {
+        let lock_script = &output.lock_script;
+        let script_len = lock_script.as_raw_bytes().len();
+
+        match policy::standard_script_kind(lock_script) {
+            // Rule: output script must be standard (P2PKH/P2SH/P2PK/multisig/OP_RETURN).
+            None => return Err(NonStandardTransactionError::ScriptPubKeyNonStandard),
+            Some(solver::ScriptKind::NullData { .. }) => {
+                // Rule: OP_RETURN script size is limited.
+                // Cast is safe: u32 always fits in usize on 32-bit and 64-bit platforms.
+                if script_len > max_datacarrier_bytes as usize {
+                    return Err(NonStandardTransactionError::DataCarrierTooLarge);
+                }
+                // Rule: count OP_RETURN outputs to enforce the one-output limit.
+                data_out_count += 1;
+            }
+            Some(solver::ScriptKind::MultiSig { pubkeys, .. }) => {
+                // Rule: multisig must be at most 3-of-3 for standardness.
+                // Note: This check is technically subsumed by the unconditional BareMultiSig
+                // rejection below, but we keep it to distinguish the two error reasons
+                // (ScriptPubKeyNonStandard for >3 keys vs BareMultiSig for valid multisig).
+                if pubkeys.len() > policy::MAX_STANDARD_MULTISIG_PUBKEYS {
+                    return Err(NonStandardTransactionError::ScriptPubKeyNonStandard);
+                }
+                // Rule: bare multisig outputs are non-standard (fIsBareMultisigStd = false).
+                return Err(NonStandardTransactionError::BareMultiSig);
+            }
+            Some(_) => {
+                // Rule: non-OP_RETURN outputs must not be dust.
+                if output.is_dust() {
+                    return Err(NonStandardTransactionError::IsDust);
+                }
+            }
+        }
+    }
+
+    // Rule: only one OP_RETURN output is permitted.
+    if data_out_count > 1 {
+        return Err(NonStandardTransactionError::MultiOpReturn);
+    }
+
+    // Rule: post-quantum (PQ) outputs must not be dust. The legacy dust formula, applied to the
+    // 42 bytes of a PQ output, makes a PQ output below 57 zatoshis dust.
+    if transaction
+        .pq_outputs()
+        .iter()
+        .any(transparent::PqOutput::is_dust)
+    {
+        return Err(NonStandardTransactionError::IsDust);
+    }
+
+    Ok(())
 }
 
 /// Represents a set of transactions that have been removed from the mempool, either because
@@ -194,7 +291,7 @@ pub struct Storage {
 
     /// The set of transactions rejected due to bad authorizations, or for other
     /// reasons, and their rejection reasons. These rejections only apply to the
-    /// current tip.
+    /// current tip, except for the transactions refused for their shielded pool.
     ///
     /// Only transactions with the exact [`UnminedTxId`] are invalid.
     tip_rejected_exact: HashMap<UnminedTxId, ExactTipRejectionError>,
@@ -262,11 +359,22 @@ impl Storage {
     /// This checks are applied before inserting a transaction in `AcceptToMemoryPool`:
     /// <https://github.com/zcash/zcash/blob/v6.11.0/src/main.cpp#L1819>
     ///
-    /// Currently, we implement: per-transaction sigops limit, standard input script checks,
-    /// input scriptSig size/push-only checks, standard output script checks (including OP_RETURN
-    /// limits), and dust checks.
+    /// Currently, we implement: maximum standard transaction size, per-transaction sigops limit,
+    /// standard input script checks, input scriptSig size/push-only checks, standard output script
+    /// checks (including OP_RETURN limits), and dust checks.
+    ///
+    /// For post-quantum (PQ) inputs and outputs, we implement the relay policy of [ZIP 273]:
+    /// the 320,000-byte limit on the size of a whole transaction (for every transaction), the PQ
+    /// input script size limit, PQ checks in the sigops limit, PQ output dust checks, and spends
+    /// of PQ outputs of unmined transactions.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
     fn reject_if_non_standard_tx(&mut self, tx: &VerifiedUnminedTx) -> Result<(), MempoolError> {
         use zcash_script::script::{self, Evaluable as _};
+
+        if let Err(rejection_error) = check_standard_transaction_size(&tx.transaction) {
+            return self.reject_non_standard(tx, rejection_error);
+        }
 
         let transaction = tx.transaction.transaction.as_ref();
         let spent_outputs = &tx.spent_outputs;
@@ -289,6 +397,15 @@ impl Storage {
                 return self
                     .reject_non_standard(tx, NonStandardTransactionError::ScriptSigNotPushOnly);
             }
+        }
+
+        // Rule: post-quantum (PQ) input scripts must be within the standard PQ size limit. The
+        // legacy size and push-only rules above don't apply to PQ inputs.
+        if transaction
+            .pq_unlock_scripts()
+            .any(|script| script.len() > policy::MAX_STANDARD_PQ_SCRIPTSIG_SIZE)
+        {
+            return self.reject_non_standard(tx, NonStandardTransactionError::ScriptSigTooLarge);
         }
 
         if !spent_outputs.is_empty() {
@@ -318,67 +435,18 @@ impl Storage {
                 return self.reject_non_standard(tx, NonStandardTransactionError::TooManySigops);
             }
         } else {
-            // No spent outputs available (e.g. shielded-only transaction).
-            // Only check legacy sigops.
-            if tx.legacy_sigop_count > policy::MAX_STANDARD_TX_SIGOPS {
+            // No legacy spent outputs (e.g. a shielded-only transaction, or one whose inputs are
+            // all PQ). The P2SH count holds only the signature checks of PQ inputs, so check the
+            // total.
+            if tx.block_sigop_count() > policy::MAX_STANDARD_TX_SIGOPS {
                 return self.reject_non_standard(tx, NonStandardTransactionError::TooManySigops);
             }
         }
 
-        // Rule: outputs must be standard script kinds, with special handling for OP_RETURN.
-        let mut data_out_count = 0u32;
-
-        for output in transaction.outputs() {
-            let lock_script = &output.lock_script;
-            let script_len = lock_script.as_raw_bytes().len();
-            let script_kind = policy::standard_script_kind(lock_script);
-
-            match script_kind {
-                None => {
-                    // Rule: output script must be standard (P2PKH/P2SH/P2PK/multisig/OP_RETURN).
-                    return self.reject_non_standard(
-                        tx,
-                        NonStandardTransactionError::ScriptPubKeyNonStandard,
-                    );
-                }
-                Some(solver::ScriptKind::NullData { .. }) => {
-                    // Rule: OP_RETURN script size is limited.
-                    // Cast is safe: u32 always fits in usize on 32-bit and 64-bit platforms.
-                    if script_len > self.max_datacarrier_bytes as usize {
-                        return self.reject_non_standard(
-                            tx,
-                            NonStandardTransactionError::DataCarrierTooLarge,
-                        );
-                    }
-                    // Rule: count OP_RETURN outputs to enforce the one-output limit.
-                    data_out_count += 1;
-                }
-                Some(solver::ScriptKind::MultiSig { pubkeys, .. }) => {
-                    // Rule: multisig must be at most 3-of-3 for standardness.
-                    // Note: This check is technically subsumed by the unconditional BareMultiSig
-                    // rejection below, but we keep it to distinguish the two error reasons
-                    // (ScriptPubKeyNonStandard for >3 keys vs BareMultiSig for valid multisig).
-                    if pubkeys.len() > policy::MAX_STANDARD_MULTISIG_PUBKEYS {
-                        return self.reject_non_standard(
-                            tx,
-                            NonStandardTransactionError::ScriptPubKeyNonStandard,
-                        );
-                    }
-                    // Rule: bare multisig outputs are non-standard (fIsBareMultisigStd = false).
-                    return self.reject_non_standard(tx, NonStandardTransactionError::BareMultiSig);
-                }
-                Some(_) => {
-                    // Rule: non-OP_RETURN outputs must not be dust.
-                    if output.is_dust() {
-                        return self.reject_non_standard(tx, NonStandardTransactionError::IsDust);
-                    }
-                }
-            }
-        }
-
-        // Rule: only one OP_RETURN output is permitted.
-        if data_out_count > 1 {
-            return self.reject_non_standard(tx, NonStandardTransactionError::MultiOpReturn);
+        if let Err(rejection_error) =
+            check_standard_outputs(transaction, self.max_datacarrier_bytes)
+        {
+            return self.reject_non_standard(tx, rejection_error);
         }
 
         Ok(())
@@ -455,22 +523,29 @@ impl Storage {
 
         // Then, we try to insert into the pool. If this fails the transaction is rejected.
         let mut result = Ok(unmined_tx_id);
-        if let Err(rejection_error) = self.verified.insert(
+        match self.verified.insert(
             tx,
             spent_mempool_outpoints,
             &mut self.pending_outputs,
             height,
         ) {
-            tracing::debug!(
-                ?tx_id,
-                ?rejection_error,
-                stored_transaction_count = ?self.verified.transaction_count(),
-                "insertion error for transaction",
-            );
+            Ok(replaced) => {
+                for replaced in replaced {
+                    self.reject(replaced.transaction.id, SameEffectsTipRejectionError::SupersededHotKeyCertificate.into());
+                }
+            }
+            Err(rejection_error) => {
+                tracing::debug!(
+                    ?tx_id,
+                    ?rejection_error,
+                    stored_transaction_count = ?self.verified.transaction_count(),
+                    "insertion error for transaction",
+                );
 
-            // We could return here, but we still want to check the mempool size
-            self.reject(unmined_tx_id, rejection_error.clone().into());
-            result = Err(rejection_error.into());
+                // We could return here, but we still want to check the mempool size
+                self.reject(unmined_tx_id, rejection_error.clone().into());
+                result = Err(rejection_error.into());
+            }
         }
 
         // Once inserted, we evict transactions over the pool size limit per [ZIP-401];
@@ -565,15 +640,15 @@ impl Storage {
             .collect();
         let sprout_nullifiers: HashSet<_> = transactions
             .iter()
-            .flat_map(|transaction| transaction.sprout_nullifiers())
+            .flat_map(|tx| tx.sprout_nullifiers().collect::<Vec<_>>())
             .collect();
         let sapling_nullifiers: HashSet<_> = transactions
             .iter()
-            .flat_map(|transaction| transaction.sapling_nullifiers())
+            .flat_map(|tx| tx.sapling_nullifiers().collect::<Vec<_>>())
             .collect();
         let orchard_nullifiers: HashSet<_> = transactions
             .iter()
-            .flat_map(|transaction| transaction.orchard_nullifiers())
+            .flat_map(|tx| tx.orchard_nullifiers().collect::<Vec<_>>())
             .collect();
         let ironwood_nullifiers: HashSet<_> = transactions
             .iter()
@@ -590,17 +665,16 @@ impl Storage {
                     .any(|outpoint| spent_outpoints.contains(&outpoint))
                     || tx
                         .sprout_nullifiers()
-                        .any(|nullifier| sprout_nullifiers.contains(nullifier))
+                        .any(|nf| sprout_nullifiers.contains(&nf))
                     || tx
                         .sapling_nullifiers()
-                        .any(|nullifier| sapling_nullifiers.contains(nullifier))
+                        .any(|nf| sapling_nullifiers.contains(&nf))
                     || tx
                         .orchard_nullifiers()
-                        .any(|nullifier| orchard_nullifiers.contains(nullifier))
-                    // `ironwood_nullifiers()` yields owned `ironwood::Nullifier`s.
+                        .any(|nf| orchard_nullifiers.contains(&nf))
                     || tx
                         .ironwood_nullifiers()
-                        .any(|nullifier| ironwood_nullifiers.contains(&nullifier)))
+                        .any(|nf| ironwood_nullifiers.contains(&nf)))
                 .then_some(tx_id)
             })
             .collect();
@@ -657,8 +731,19 @@ impl Storage {
     }
 
     /// Clears rejections that only apply to the current tip.
+    ///
+    /// Keeps the transactions refused for their shielded pool: the node refuses them until it
+    /// restarts, and forgetting them would download each of them again after every block.
+    /// [`Self::limit_rejection_list_memory()`] still bounds how many are kept.
     pub fn clear_tip_rejections(&mut self) {
-        self.tip_rejected_exact.clear();
+        self.tip_rejected_exact.retain(|_, error| {
+            matches!(
+                error,
+                ExactTipRejectionError::FailedStandard(
+                    NonStandardTransactionError::RejectedShieldedPool(_)
+                )
+            )
+        });
         self.tip_rejected_same_effects.clear();
         self.update_rejected_metrics();
     }
@@ -699,9 +784,12 @@ impl Storage {
         self.verified.transaction_dependencies()
     }
 
-    /// Returns a [`transparent::Output`] created by a mempool transaction for the provided
+    /// Returns a [`transparent::CreatedOutput`] created by a mempool transaction for the provided
     /// [`transparent::OutPoint`] if one exists, or None otherwise.
-    pub fn created_output(&self, outpoint: &transparent::OutPoint) -> Option<transparent::Output> {
+    pub fn created_output(
+        &self,
+        outpoint: &transparent::OutPoint,
+    ) -> Option<transparent::CreatedOutput> {
         self.verified.created_output(outpoint)
     }
 
@@ -741,6 +829,7 @@ impl Storage {
         tx_ids.into_iter().filter_map(|tx_id| {
             self.transactions()
                 .get(&tx_id.mined_id())
+                .filter(|tx| tx.transaction.id == tx_id)
                 .map(|tx| &tx.transaction)
         })
     }
@@ -812,18 +901,12 @@ impl Storage {
             }
             RejectionError::SameEffectsChain(e) => {
                 let eviction_memory_time = self.eviction_memory_time;
-                let rejected = self
-                    .chain_rejected_same_effects
+                self.chain_rejected_same_effects
                     .entry(e)
                     .or_insert_with(|| {
                         EvictionList::new(MAX_EVICTION_MEMORY_ENTRIES, eviction_memory_time)
-                    });
-                // Crosslink can mine one transaction id twice: before FeaturenetUpgrade2 a
-                // replayed staking transaction is valid in a later block. Its rejection is already
-                // remembered, and the list refuses a second entry for an id.
-                if !rejected.contains_key(&tx_id.mined_id()) {
-                    rejected.insert(tx_id.mined_id());
-                }
+                    })
+                    .insert(tx_id.mined_id());
             }
             RejectionError::NonStandardTransaction(e) => {
                 // Non-standard transactions are rejected based on their exact
@@ -906,6 +989,9 @@ impl Storage {
             TransactionDownloadVerifyError::Invalid { error, .. }  => {
                 self.reject(tx_id, ExactTipRejectionError::FailedVerification(error).into())
             }
+
+            // Rejected as non-standard before verification, cached like the storage-time check.
+            TransactionDownloadVerifyError::NonStandard(error) => self.reject(tx_id, error.into()),
         }
     }
 
@@ -964,7 +1050,9 @@ impl Storage {
 }
 
 /// Returns how `a` and `b` conflict, if they do: the same check as [`Storage::conflict`], between
-/// two transactions instead of one and the mempool.
+/// two transactions instead of one and the mempool, and the same both ways round. Two hot-key
+/// certificates for one identity conflict only at one version: of two different versions the
+/// mempool keeps the higher, whichever it is given first.
 pub fn transactions_conflict(a: &UnminedTx, b: &UnminedTx) -> Option<SameEffectsTipRejectionError> {
     fn overlap<T: Eq + std::hash::Hash>(a: impl Iterator<Item = T>, mut b: impl Iterator<Item = T>) -> bool {
         let a: HashSet<T> = a.collect();
@@ -980,6 +1068,14 @@ pub fn transactions_conflict(a: &UnminedTx, b: &UnminedTx) -> Option<SameEffects
         return Some(SameEffectsTipRejectionError::SpendConflict);
     }
     let (a, b) = (a.staking_action()?, b.staking_action()?);
+    match (a.hot_key_certificate(), b.hot_key_certificate()) {
+        (Some(a), Some(b)) => {
+            return (a.identity() == b.identity() && a.key_version == b.key_version)
+                .then_some(SameEffectsTipRejectionError::BondActionConflict);
+        }
+        (Some(_), None) | (None, Some(_)) => return None,
+        (None, None) => {}
+    }
     if a.bond_key() == b.bond_key() {
         return Some(SameEffectsTipRejectionError::BondActionConflict);
     }
@@ -1010,12 +1106,12 @@ impl Storage {
     ///
     /// Must be called every time the rejected lists change.
     fn update_rejected_metrics(&mut self) {
-        metrics::gauge!("mempool.rejected.transaction.ids",)
-            .set(self.rejected_transaction_count() as f64);
+        let rejected_count = self.rejected_transaction_count();
+        metrics::gauge!("mempool.rejected.transaction.ids",).set(rejected_count as f64);
         // This is just an approximation.
         // TODO: make it more accurate #2869
         let item_size = size_of::<(transaction::Hash, SameEffectsTipRejectionError)>();
         metrics::gauge!("mempool.rejected.transaction.ids.bytes",)
-            .set((self.rejected_transaction_count() * item_size) as f64);
+            .set((rejected_count * item_size) as f64);
     }
 }

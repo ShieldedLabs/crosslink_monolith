@@ -1,8 +1,9 @@
 //! A layered reduction for the packed BLAKE3 circuit. The first sumcheck
 //! has already folded the call dimension. Reduce the parallel carry gates,
 //! then the linear wiring back to a single 64-slice ring opening.
+use crate::checked_eq::eq_table_checked;
 use fiat_shamir_prover::ProverState;
-use lean_vm_core::cpu::{from_scalar, to_scalar};
+use crate::pcs::{from_scalar, to_scalar};
 use native_blake3::engine::{Reduction, TRIPLES, Triple, transpose, wires};
 use primitives::{
     field::{F192 as F, F192Unreduced, mul2},
@@ -61,12 +62,14 @@ pub(super) fn read_layer(
     mut claim: F,
 ) -> Result<(Vec<F>, F), VerifierError> {
     let mut point = Vec::with_capacity(log);
-    for _ in 0..log {
+    let mut remaining = log;
+    while remaining != 0 {
         let a = from_scalar(t.next_scalar()?);
         let c = from_scalar(t.next_scalar()?);
         let r = from_scalar(t.sample());
         claim = a + r * (claim + c + r * c);
         point.push(r);
+        remaining -= 1;
     }
     Ok((point, claim))
 }
@@ -85,8 +88,19 @@ fn xof_weights(beta: F) -> [F; 4] {
 }
 
 fn wiring(r: &Reduction, gates: &[F], memory: &[F], beta: F, xof: bool) -> (Vec<F>, F) {
+    wiring_with(r, gates, memory, beta, xof, eq_table_serial)
+}
+
+fn wiring_with(
+    r: &Reduction,
+    gates: &[F],
+    memory: &[F],
+    beta: F,
+    xof: bool,
+    table: impl Fn(&[F]) -> Vec<F>,
+) -> (Vec<F>, F) {
     let b2 = beta * beta;
-    let weights: Vec<_> = eq_table_serial(gates)
+    let weights: Vec<_> = table(gates)
         .into_iter()
         .zip(r.weights())
         .map(|(eq, &rho)| {
@@ -103,7 +117,7 @@ fn wiring(r: &Reduction, gates: &[F], memory: &[F], beta: F, xof: bool) -> (Vec<
         .as_chunks_mut::<128>()
         .0
         .iter_mut()
-        .zip(eq_table_serial(memory))
+        .zip(table(memory))
     {
         let mut base = w * b2 * beta;
         for limb in pair.as_chunks_mut::<64>().0 {
@@ -133,10 +147,6 @@ fn opening(
         memory_point: mem.iter().map(to_scalar).collect(),
         memory_values: [limbs[0], limbs[1], F::ZERO].map(|x| to_scalar(&x)),
     }
-}
-
-pub fn prove(ps: &mut ProverState, r: &Reduction, folded: &[F]) -> BlakeOpening {
-    prove_scaled(ps, r, folded, F::ONE)
 }
 
 // In a zero-padded trace the IV is present only on active calls.
@@ -183,10 +193,6 @@ pub(super) fn prove_outputs(
     ps.add_scalars(&slices);
     opening(r, point, slices, mem, [low, high])
 }
-pub fn verify(t: &mut Transcript<'_>, r: &Reduction) -> Result<BlakeOpening, VerifierError> {
-    verify_scaled(t, r, F::ONE)
-}
-
 pub fn verify_scaled(
     t: &mut Transcript<'_>,
     r: &Reduction,
@@ -215,7 +221,7 @@ pub(super) fn verify_outputs(
         }
     }
     let beta = from_scalar(t.sample());
-    let (linear, constant) = wiring(r, &gates, &mem, beta, xof);
+    let (linear, constant) = wiring_with(r, &gates, &mem, beta, xof, eq_table_checked);
     let mut claim =
         active * constant + x + beta * (y + beta * (z + beta * (limbs[0] + beta * limbs[1])));
     if xof {
@@ -234,7 +240,7 @@ pub(super) fn verify_outputs(
         .as_chunks::<LANES>()
         .0
         .iter()
-        .zip(eq_table_serial(&point))
+        .zip(eq_table_checked(&point))
     {
         let dot = block
             .iter()
@@ -256,6 +262,33 @@ mod tests {
     use super::*;
     use native_blake3::engine::FOLDED;
     use verifier::Digest;
+
+    #[test]
+    fn transpose_matches_forward_blake3() {
+        let f = |i: usize| {
+            let n = (i as u64 + 1).wrapping_mul(0x9e3779b97f4a7c15);
+            F::new(n, n.rotate_left(11), n.rotate_right(15))
+        };
+        let vals: Vec<_> = (0..FOLDED).map(f).collect();
+        let weights: Vec<_> = (0..TRIPLES)
+            .map(|i| Triple {
+                x: f(3 * i + 1),
+                y: f(3 * i + 2),
+                z: f(3 * i + 3),
+            })
+            .collect();
+        let mut triples = vec![Triple::default(); TRIPLES];
+        wires(&vals, F::ONE, &mut triples);
+        let forward: F = weights
+            .iter()
+            .zip(triples)
+            .map(|(a, b)| a.x * b.x + a.y * b.y + a.z * b.z)
+            .sum();
+        let (adj, c) = transpose(&weights);
+        assert_eq!(adj.len(), FOLDED);
+        let reverse: F = adj.into_iter().zip(vals).map(|(a, b)| a * b).sum();
+        assert_eq!(forward, reverse + c);
+    }
 
     // Construct a single equality weight directly, low bit first.
     fn basis(t: &[F], i: usize) -> F {

@@ -5,7 +5,7 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use crate::Pczt;
+use crate::{Pczt, common::determine_lock_time};
 
 pub struct Combiner {
     pczts: Vec<Pczt>,
@@ -18,15 +18,37 @@ impl Combiner {
     }
 
     /// Combines the PCZTs.
+    ///
+    /// Returns [`Error::IncompatibleLockTimes`] if the PCZTs describe a V7 transaction
+    /// and no type of lock time satisfies every legacy and PQ transparent input of the
+    /// combined PCZT.
     pub fn combine(self) -> Result<Pczt, Error> {
-        self.pczts
+        for pczt in &self.pczts {
+            pczt.validate().map_err(Error::InvalidPczt)?;
+        }
+        let combined = self
+            .pczts
             .into_iter()
             .try_fold(None, |acc, pczt| match acc {
                 None => Ok(Some(pczt)),
                 Some(acc) => merge(acc, pczt).map(Some),
             })
             .transpose()
-            .unwrap_or(Err(Error::NoPczts))
+            .unwrap_or(Err(Error::NoPczts))?;
+        // Merging never removes an input or a flag violation, so an invalid
+        // intermediate result leaves the final one invalid.
+        combined.validate().map_err(Error::InvalidPczt)?;
+        if combined.global.is_v7()
+            && determine_lock_time(
+                &combined.global,
+                &combined.transparent.inputs,
+                &combined.transparent.pq_inputs,
+            )
+            .is_none()
+        {
+            return Err(Error::IncompatibleLockTimes);
+        }
+        Ok(combined)
     }
 }
 
@@ -106,7 +128,15 @@ pub(crate) fn merge_map<K: Ord, V: PartialEq>(
 
 /// Errors that can occur while combining PCZTs.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
+    /// A PCZT violates a transaction-wide invariant.
+    InvalidPczt(crate::ValidationError),
+    /// No PCZTs were given to combine.
     NoPczts,
+    /// The PCZTs set the same field to conflicting values, or one adds inputs or
+    /// outputs that the other's modification flags forbid.
     DataMismatch,
+    /// The merged V7 legacy and PQ inputs have no common lock-time type.
+    IncompatibleLockTimes,
 }

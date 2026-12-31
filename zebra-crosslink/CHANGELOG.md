@@ -1,53 +1,155 @@
-# CHANGELOG
+# Changelog
 
-All notable changes to Zebra are documented in this file.
+All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [Zebra 8.0.1](https://github.com/ZcashFoundation/zebra/releases/tag/v8.0.1) - 2026-12-16
+
+### Fixed
+
+- Fixed initial peer selection to prioritize custom seed entries over built-in DNS results and cached peers. Zebra prefers the network's default P2P port within each group.
+- Fixed the end of support warning and halt messages to give the last supported Mainnet block instead of the estimated release height.
+- Fixed a startup issue where addresses Zebra had never reached could displace responsive peers in the cache.
+
+## [Zebra 8.0.0](https://github.com/ZcashFoundation/zebra/releases/tag/v8.0.0) - 2026-12-15
+
+### Network Upgrade
+
+- Scheduled Mainnet NU8 at block 3,685,000. Upgrade before that block to follow Mainnet. The 8% ZCG funding stream moves to the Future Dev and Legal Defense Fund Lockbox, and the Deferred lockbox continues receiving 12%. If your miner address has only a Sapling receiver, configure a transparent or Orchard receiver before restarting.
+
+### Added
+
+- Added `preciousblock` to prefer a known non-finalized tip among equal-work chains, with the last call winning and preferences lost on restart.
+- Added the `consensus.shielded_pool_freeze_heights` config, which adopts a shielded pool freeze from a freeze announcement under the draft ZIP "Emergency Freeze of Shielded Pools". Zebra checks its stored blocks against the freeze heights at startup, and `getblockchaininfo` reports them. See the [Shielded Pool Freezes](https://zebra.zfnd.org/user/shielded-pool-freeze.html) page.
+- Allowed post-quantum transparent inputs in the mempool to spend unmined post-quantum outputs per ZIP 273.
+- Added mining to a post-quantum (PQ) receiver, such as a Bonsai key: from NU8, block templates pay the PQ receiver of `mining.miner_address` with a PQ output in the V7 coinbase transaction when the address has no Orchard receiver that the coinbase can pay. Zebra refuses to start with an address whose only payable receiver is a PQ receiver on a network with no NU8 activation height.
+
+### Changed
+
+- Rejected unsupported transaction versions in the mempool before UTXO lookups or output waits, avoided penalizing lagging pre-NU6.3 peers during the activation grace window, and scored peer misbehaviour for internal double-spends, oversized expiry heights, miner fee overflows, and unsupported transaction versions in blocks. An early-relayed compact block that fails one of these checks uses up the relaying peer's one unscored failure for its parent block, as other transaction failures do.
+- Rejected unmined transactions above 320,000 serialized bytes from the mempool as non-standard ([ZIP 273](https://zips.z.cash/zip-0273)), without penalizing peers. Blocks up to 2,000,000 bytes remain valid.
+- Counted one ZIP 317 logical action per 800 post-quantum input bytes instead of 160 in mempool relay, mempool eviction, and `getblocktemplate` transaction selection, from NU8 ([ZIP 273](https://zips.z.cash/zip-0273), [ZIP 317](https://zips.z.cash/zip-0317) Revision 3, [zcash/zips#1559](https://github.com/zcash/zips/pull/1559)). A single-key post-quantum spend now needs a fee of 4,000 zatoshis instead of 20,000, so wallet spends that pay 10,000 zatoshis are no longer rejected as unpaid.
+- Updated the pinned zcashd-compat sidecar to [`zebra-compat-v1.4.0`](https://github.com/ZcashFoundation/zcashd/releases/tag/zebra-compat-v1.4.0), which follows the NU8 network upgrade. Earlier sidecar builds cannot follow Testnet past NU8 at height 4,726,000, or Mainnet past NU8 at height 3,685,000. `zcashd_source = "embedded"` and the installer's `split-binary` mode now download this build.
+- This release stops around 12 January 2027, 19:00 UTC, after Mainnet block 3,777,123, which is after NU8 activates at block 3,685,000. It logs an end of support warning for the last 7 days, from about 5 January 2027 (after block 3,752,931). Upgrade to the next release before it stops.
+
+### Fixed
+
+- Fixed `getblocksubsidy` to return `"fundingstreams": []` when no direct funding streams are active, so mining pools can always iterate the field.
+- Fixed address parsing to reject Sapling, TEX and unified addresses whose Bech32 or Bech32m encoding has invalid padding, as ZIP 173, ZIP 316 and ZIP 320 require. This applies to `mining.miner_address` and to RPCs such as `z_validateaddress`.
+
+### Security
+
+- Fixed a denial of service where one request with a very long address string could keep a node thread busy for minutes or hours. It affected the built-in lightwalletd gRPC server, which needs no authentication, and the `validateaddress`, `z_validateaddress`, `z_converttex`, `generatetoaddress`, `getaddressbalance`, `getaddresstxids` and `getaddressutxos` RPCs ([GHSA-7vxv-9632-vrcj](https://github.com/ZcashFoundation/zebra/security/advisories/GHSA-7vxv-9632-vrcj)).
+
+## [Zebra 8.0.0-rc.1](https://github.com/ZcashFoundation/zebra/releases/tag/v8.0.0-rc.1) - 2026-12-11
+
+### Changed
+
+- From NU8 activation, mempool relay, mempool eviction, and `getblocktemplate` transaction selection apply [ZIP 317](https://zips.z.cash/zip-0317) Revision 3 ([zcash/zips#1553](https://github.com/zcash/zips/pull/1553)): transparent input logical actions divide by 160 bytes instead of 150 across all transaction versions, and V7 legacy transparent inputs ([ZIP 248](https://zips.z.cash/zip-0248)) include their 2-byte `TransparentSighashInfo`. A single-key post-quantum spend ([ZIP 273](https://zips.z.cash/zip-0273)) now counts 50 logical actions instead of 53.
+- Accepted the all-uppercase form of the Bech32 and Bech32m Sapling, TEX and Unified Address strings that `validateaddress`, `z_validateaddress` and the `mining.miner_address` setting already accept. Mixed-case strings are still rejected. These also now parse a Revision 0 Unified Address that holds a post-quantum P2SH receiver beside an Orchard receiver.
+
+### Fixed
+
+- Rejected trailing bytes after a transaction in `sendrawtransaction` and lightwalletd `SendTransaction` with deserialization error code `-22` instead of silently dropping them.
+- Fixed the authorizing data commitment of V7 transactions that spend transparent or post-quantum inputs, which [ZIP 248](https://zips.z.cash/zip-0248) now hashes under the `ZTxAuthTransH_v7` personalization. Their `authdigest` changes in `getrawtransaction`, `getblock` and `getblocktemplate`, and so do the block commitments of the NU8 blocks that contain them. NU8 is already active on Testnet, and Zebra 8.0.0-rc.0 rejects the first NU8 block that holds such a transaction and follows a separate chain from there, so upgrade from 8.0.0-rc.0. Testnet nodes that ran Zebra 7.x or 8.0.0-rc.0 past NU8 activation may need to delete their Testnet state and resync. This release still stops running on Mainnet after block 3,680,355, about 15 December.
+- Fixed a node abort when `invalidateblock` removes a block at or below the height where its chain last forked.
+
+## [Zebra 8.0.0-rc.0](https://github.com/ZcashFoundation/zebra/releases/tag/v8.0.0-rc.0) - 2026-12-10
+
+### Network Upgrade
+
+- Scheduled NU8 ([ZIP 280](https://zips.z.cash/zip-0280)) on public Testnet at block 4,726,000. Upgrade before this height to follow Testnet. NU8 activates V7 transactions ([ZIP 248](https://zips.z.cash/zip-0248)) with explicit fees ([ZIP 2002](https://zips.z.cash/zip-2002)), post-quantum transparent spends ([ZIP 273](https://zips.z.cash/zip-0273) and [ZIP 274](https://zips.z.cash/zip-0274)), the removal of value from circulation ([ZIP 233](https://zips.z.cash/zip-0233)), and the closing of the Sapling pool to new value ([ZIP 219](https://zips.z.cash/zip-0219)). If your public Testnet configuration pins the previous activation schedule, remove the explicit activation table to inherit the updated defaults. If your mining address has only a Sapling receiver, configure a transparent or Orchard receiver before restarting. The zcashd-compat sidecar does not support NU8, so its `zcashd` stops following Testnet at this height ([#12819](https://github.com/ZcashFoundation/zebra/issues/12819)).
 
 ### Breaking Changes
 
-- D28's signing image, `tenderlink_d28.img` and `tenderlink_d28.journal` beside the seed, is the
-  finalizer's only signing state; `tenderlink.wal` is no longer used, and its records are not
-  moved out of the state. A running node holds `tenderlink_d28.lock` beside them locked, so two
-  nodes cannot sign from one image. D28 is held back only by an `import-chain`'s last TFC, and a
-  node no longer generates a new seed beside a D28 image or journal.
+- A TFC carries 30 PoW headers above the block it finalizes, where it carried 4, so finality trails
+  the tip by 31 blocks or more, about 13 minutes. A TFC takes about 45 KB. Merge only for a new
+  chain.
+- Post-quantum finalizer keys change the consensus rules; merge only for a new chain. A hot-key
+  certificate is valid only if its hot key is a hybrid Ed25519 and ML-DSA-44 key whose Ed25519
+  half decodes and is not of small order; a certificate for any other key is refused. A block may
+  carry a hot-key certificate only while its identity has stake, after the block's earlier staking
+  actions: an active bond targets it or its finalizer reward bank is non-empty. A certificate
+  before the bond that targets its identity, or after a redelegate or unbond that leaves it no bond
+  and an empty bank, is refused. A roster snapshot keeps the full hot keys of the
+  first twice the roster size of finalizers with a usable key, in roster order, and the key
+  versions of the rest, whatever slash forks a node is configured with; a roster built from it is
+  the one every finalizer's full key would give while slash forks leave out at most a roster's
+  worth of those finalizers.
+- The state database format is 40.0.0: finalizer addresses are 48-byte zfinv2 addresses, a
+  stored block's fat pointer is its fixed part and a signer bitmap, a roster
+  snapshot row holds the hot keys of the first twice the roster size of finalizers with a usable
+  key, in roster order and whatever slash forks the node is configured with, and the key versions
+  of the others, and the `pow_certificate_history` column family holds the proof-of-work
+  certificate history's roots by height and its frontier. A decided TFC is stored with the digest
+  of its parent's signatures. The signatures of every certificate, a TFC's or a PoW block's, are in
+  the `certificate_signatures` column family alone, by the fat pointer's 60 bytes; a certificate
+  taken on a proof has none there.
+  A 39.x or older database is not opened or converted; the node starts a new one and resyncs.
+- A node follows a reorganization up to 1000 blocks deep, as Zebra does, where the limit was 99.
+  A network must leave more than 1000 blocks between the height that picks the first roster and the
+  height where BFT starts. A custom test network with a smaller gap does not start. Nightly leaves
+  101, for testing: a reorganization there deeper than 100 blocks could change the first roster
+  after BFT has started. Merge only for a new chain.
+- Crosslink is one network upgrade, `Crosslink`, with consensus branch ID `0xc9c6a952`. Every
+  Crosslink rule holds from its activation height, 150 on Nightly, and below it a block follows
+  Zcash's rules. The first roster and the start of BFT are offsets from that height, 150 and 251 on
+  Nightly. In `[network.testnet_parameters.crosslink]`, delete `bootstrap_staking_height` and
+  `bootstrap_roster_height`, set `bootstrap_activation_height` to the height where staking opens, and
+  set `bootstrap_roster_offset` and `bootstrap_finality_offset`. Merge only for a new chain.
+- A block may be 2,000,000 bytes, the Zcash limit, where it was 100,000. A transaction too large to
+  parse is reported as larger than the largest block. Merge only for a new chain
+  ([#168](https://github.com/ShieldedLabs/crosslink_monolith/issues/168),
+  [#457](https://github.com/ShieldedLabs/crosslink_monolith/issues/457)).
+- `state.slashforks` takes only finalizer identities, each as 64 hex characters, in
+  `terminated_finalizers`. `state.network_checkpoint` is unset by default.
+- A finalizer's record of what its key signed is `tenderlink.img` and `tenderlink.journal`, beside the
+  seed, so deleting or rebuilding the state keeps it. A running node holds `tenderlink.lock` beside
+  them locked, so two nodes cannot sign from one image. After an `import-chain`, tenderlink starts
+  above the last TFC the file holds. A node does not generate a new seed beside an image or journal.
   `import-chain --keep-identity` runs on the configured seed and its signing image in place. The
   database no longer creates, reads or writes the `tenderlink_wal_by_height` column family (an
   existing one is left in place, unused). Merge only for a new chain.
+- Every finalizer of a network must run this release: tenderlink's messages between finalizers, and
+  what a finalizer signs in a proposal, have changed. Tenderlink's memory is bounded.
 - A decided TFC is stored, synced and exported as its block and its certificate (fat pointer)
   only. The database no longer writes the `bft_proposal_sigs_by_height` column family (an existing
   one is left in place, unused). `BFT_DECISIONS` items are the height, the block and the fat
-  pointer, without the proposal-signature count, the valid round or the signatures, and the
-  `CAPABILITY_BFT_VALID_ROUND` hello capability is gone. Chain prefix files no longer carry
-  proposal signatures; older files still load, their signatures ignored. An imported prefix TFC
-  above the genesis is admitted on its certificate's quorum. Merge only for a new chain.
+  pointer, without the proposal-signature count, the valid round or the proposal signatures. The
+  signatures of the first block's parent follow it, and every later block's parent certificate is
+  the decision before. The `CAPABILITY_BFT_VALID_ROUND` hello capability is gone. Chain prefix
+  files no longer carry proposal signatures, and a file from an older release does not load. An
+  imported prefix TFC above the genesis is admitted on its certificate's quorum. Merge only for a
+  new chain.
+- A PoW block's bytes have the first 60 bytes of its fat pointer, everywhere: on the disk, between
+  peers and over RPC. The finalizers' signatures follow the block where they are sent with it, and
+  do not count toward the block size limit. `getblock` with verbosity 0 returns the block without
+  them, and `submitblock` takes the block with or without them. The block request and block chunk
+  messages say in one byte whether the signatures are wanted. Merge only for a new chain.
 - lightwallet_server serves gRPC over TLS by default, with a self-signed certificate for
-  `crosslink-node` that wallets pin from STP discovery. Use `crosslink.lightwallet_server_tls_cert_file`,
-  `..._tls_key_file` and `..._tls_server_name` for your own certificate, or
-  `crosslink.lightwallet_server_plaintext = true` for plain text on loopback.
+  `crosslink-node` that wallets pin from STP discovery. Use `lightwalletd.tls_cert_file`,
+  `lightwalletd.tls_key_file` and `lightwalletd.tls_server_name` for your own certificate, or
+  `lightwalletd.plaintext = true` for plain text on loopback.
 - zebrad is a headless full node: the visualizer window, the built-in wallet, the node's `wallet_*`
   JSON-RPCs (`get_wallet_ufvk`, `wallet_staking_action`, `wallet_staking_positions`,
   `wallet_spendable_funds`, `wallet_basic_send`, `wallet_merge_notes`), `request_faucet_donation`
   and the lightwalletd `RequestFaucetDonation` call are gone; the wallet app provides them.
-  `--headless` and `crosslink.disable_the_headless_wallet` are accepted and ignored. Wallets reach
-  the node over lightwalletd gRPC and its new STP endpoint (`crosslink.stp_listen_addr`,
-  `crosslink.stp_seed`, `crosslink.stp_control_keys`), whose address zebrad prints at startup.
+  `--headless` and `crosslink.disable_the_headless_wallet` are gone too, and zebrad does not start
+  while either is set. Wallets reach
+  the node over lightwalletd gRPC and its new STP endpoint (`stp.listen_addr`,
+  `stp.seed`, `stp.control_keys`), whose address zebrad prints at startup.
 - The finalizer key is now derived from all 256 bits of `secret.seed`, so every finalizer gets a
   new key and address; merge only for a new Nightly or Featurenet chain. The
-  `crosslink.explicit_bft_key_seed` config option is replaced by `crosslink.explicit_bft_key_secret`,
-  a 32-byte secret in hex, and the `ConvertFinalizerRewardToDelegationBond` staking request drops
-  `finalizer_key_seed` and converts the node's own finalizer reward.
-- The Crosslink wallet/default-finalizer seed file location has been changed to
-  `<application directory>/crosslink/<chain>/secret.seed`. Existing users must stop
-  the node, back up `secret.seed`, and run `zebrad --config <node.toml> migrate-seed`
-  with their usual configuration and environment before restarting. Custom cache
-  roots require an absolute `crosslink.seed_file` outside the cache. Migration
-  preserves the seed bytes and verifies the new file before removing the old copy.
-  Back up the new file; chain data cannot recover it. BFT signing history remains
-  in the cache: moving the seed does not make deleting a finalizer's cache safe.
+  `crosslink.explicit_bft_key_seed` config option is gone: write the 32 bytes to the file that
+  `state.seed_file` names ([#464](https://github.com/ShieldedLabs/crosslink_monolith/issues/464)).
+  The `ConvertFinalizerReward` staking request drops `finalizer_key_seed` and
+  converts the node's own finalizer reward.
+- The wallet and finalizer seed is in `crosslink/<chain>/secret.seed` under the local data
+  directory. A node makes a new seed there at its first start, so to keep your keys on a new chain,
+  copy your old `secret.seed` there first. A custom `state.cache_dir` requires an absolute
+  `state.seed_file` outside it. Back the seed up; chain data cannot recover it.
 - APE builds on Windows refuse seed operations rather than rely on Unix mode bits
   that do not enforce Windows ACLs. Use a native Windows build for the protected seed store.
 - Updated zebrad's mempool transaction downloader for zebra-consensus's transaction-verifier API
@@ -62,6 +164,19 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   ([#11097](https://github.com/ZcashFoundation/zebra/pull/11097)).
 
 ### Added
+
+- Certificate proofs: a node proves the certificates of its chain and serves the proofs to peers,
+  and asks peers for proofs while it syncs and checks them. It does both in processes of its own
+  executable, `zebrad certificate-proofs`, at a lower priority. Proofs need BLINCS hot keys. A
+  syncing node fetches decided TFCs, and PoW blocks buried 2000 deep, without signatures, and takes
+  a proof in their place; with no proof it fetches the signatures.
+- On x86-64, zebrad needs a CPU with AVX2, BMI2, FMA, AES and PCLMULQDQ (Intel Haswell, AMD Zen, or
+  later). It checks at start and names what is missing.
+- `explicit_bft_intent_counter` in `[state]`, for development: the intent counter an earlier
+  grind found for the node's seed on the chain. The node
+  takes it when its candidate passes the stamp, and grinds otherwise or when it is unset, and
+  logs which counter it took (`finalizer.intent_counter`). The identity depends on the counter,
+  so changing or removing it can change the finalizer's identity and address.
 
 - Crosslink's peer traffic can be capped with `network_max_upload_bytes_per_second` and
   `network_max_download_bytes_per_second` in `[state]` (0, the default, means no cap). Over the
@@ -81,7 +196,7 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - Prometheus metrics now separate peer connection attempts and terminal outcomes by network,
   direction, address family, lifecycle stage, and bounded outcome. Version-message metrics also
   report the bounded self-reported implementation class without using peer IPs or raw user agents
-  as labels.
+  as labels ([#11135](https://github.com/ZcashFoundation/zebra/pull/11135)).
 - New `getdeprecationinfo` RPC returning the block height and estimated time at which this
   release will halt for end of support, in zcashd's `end_of_service` format. The `end_of_service`
   object is only present on Mainnet, where end of support is enforced
@@ -92,6 +207,9 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- lightwalletd's `GetLightdInfo` names a Regtest chain `regtest`, as lightwalletd names zcashd's,
+  not `test`. The wallet takes the network from it and writes and reads finalizer addresses in
+  the node's text form (`zfinregtest1` on Regtest).
 - Zebra and Crosslink write structured logfmt diagnostics, one event per line. Console
   logs still go to stdout by default, and `tracing.log_file` selects a file. Terminals
   show severity in colour. Pipes and configured log files use plain logfmt by default. During sync,
@@ -105,25 +223,6 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - Batch PoW sync progress announcements to peers far ahead of the local chain,
   reducing overlapping historical hash windows and upload traffic during catch-up
   (#471).
-
-- Tenderlink's WAL, the record of what a finalizer's key signed at each recent height, moves from
-  the state to a file in the seed's directory, `tenderlink.wal`, with each record unchanged.
-  Deleting or rebuilding the state, as a resync does, no longer loses it, so a finalizer whose
-  state was deleted can no longer sign again at a height it signed before. The file names the
-  key it records and is locked while its node runs. The first start of this release moves a
-  node's records out of its state and clears them there; a height where both places already held
-  different records is one the node signs nothing at. A finalizer must not go back to an earlier
-  release afterwards: an earlier release reads the WAL from the state, which is now empty. A node
-  no longer generates a new seed beside an existing WAL.
-
-- Finalizers run D28, a BFT engine with bounded memory, in place of tenderlink's earlier engine,
-  and every finalizer of a network must run it. D28 keeps what its key signed in
-  `tenderlink_d28.img` and `tenderlink_d28.journal`, beside `tenderlink.wal`, so deleting or
-  rebuilding the state keeps them too. It starts only above the highest height in the WAL and
-  above the heights an `import-chain` is loading.
-
-- `import-chain --keep-identity` runs on the configured node's seed and its WAL in place, and
-  takes no `--seed-file`; it copied the seed before, which left two WALs for one key.
 
 - `wallet_staking_action` returns a JSON object, `{"txid", "kind", "bond_key"}`, and
   `wallet_basic_send` returns `{"txid"}`, in place of strings that were not valid JSON. Txids
@@ -139,23 +238,27 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   `FindBlocks` response, allowing nodes near the chain tip to continue advancing
   ([#11165](https://github.com/ZcashFoundation/zebra/pull/11165)).
 - Peer-set, crawler-handshake, and address-book gauges now include a `network` label, so Mainnet
-  and Testnet values no longer overwrite each other in processes that run both networks.
+  and Testnet values no longer overwrite each other in processes that run both networks
+  ([#11135](https://github.com/ZcashFoundation/zebra/pull/11135)).
 
 ### Fixed
 
+- Require Tenderlink recovery after a vote-signing callback error, preserving its durable
+  signing choice.
+- Refresh prospective-finalizer connection protection when BFT advances across a slashfork
+  boundary even if the best PoW tip is unchanged, and correct its height conversion.
+- Reject peer-set targets whose derived connection limits overflow or exceed startup channel
+  capacities, with a configuration error instead of a startup panic.
+- Correct network-height estimates at exact block boundaries and when the
+  local clock is behind the tip timestamp, including across Blossom activation.
 - Crosslink now excludes zero-stake finalizers when a snapshot also contains positive stakes.
   If nobody has stake, the previous voting stakes still carry forward.
 - After the reorganization limit stops BFT, a restart preserves the snapshot named by the
   newest held TFC. Local finality stays fixed as proof of work continues.
 - Crosslink finalizes the roster block when the best chain reaches activation, even before a
   block cites a certificate. On startup, a node past activation fills in a missing marker.
-- Tenderlink signs nothing below the highest height in its WAL at a height it holds no record of.
-  The WAL keeps only its last 64 heights, so a node resumed with its key and WAL while its chain
-  is behind, as `import-chain --keep-identity` leaves it, could otherwise sign again at a height
-  its key signed long ago. It follows the others there until it passes that height.
-
-- `import-chain` reads the file before the node starts, and up to the last TFC the file loads
-  tenderlink signs nothing at a height it holds no WAL record of. A node with its key could
+- `import-chain` reads the file before the node starts, and tenderlink signs nothing up to the
+  last TFC the file loads. A node with its key could
   otherwise decide a TFC of its own at a height the file was about to load. A file that cannot be
   read now stops `import-chain` before the node starts, with status 1 under `--exit` and 2
   otherwise.
@@ -167,11 +270,6 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   the TFCs written each way (Koh Wei Jie, PR #472;
   [#469](https://github.com/ShieldedLabs/crosslink_monolith/issues/469)).
 
-- `import-chain --keep-identity` runs on the configured node's tenderlink WAL, the record of
-  what its key signed, so the rebuilt node cannot sign a height and round its key already signed
-  with another value. It copied only the seed, and a rebuilt node could vote again at the height
-  the old one was signing when it stopped.
-
 - TFC decisions keep the valid round their proposal signatures were made in: the database stores
   it (format 32, which opens a format 31 database without a resync, though an older release then
   needs a full resync), and peers that advertise it send it with the decisions they serve, so a
@@ -181,9 +279,6 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   Before, the proposal signatures of every re-proposal fetched from peers were dropped, since
   checking them needs the valid round they cover
   ([#469](https://github.com/ShieldedLabs/crosslink_monolith/issues/469)).
-
-- `import-chain --keep-identity` refuses when the configured node has neither a tenderlink WAL
-  file nor a state to read one from: with no WAL, what its key signed is unknown.
 
 - `getinfo.connections`, `getnetworkinfo.connections`, `getpeerinfo`, and health checks now
   report the same connected STP peers as the GUI, rather than the disabled legacy network.
@@ -203,17 +298,19 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   (`get_tfl_roster_zats`, `get_tfl_roster_with_addresses`, `get_tfl_roster_zec`) print
   finalizer keys and stake txids byte-reversed too, so every key an RPC prints can be passed back
   ([#309](https://github.com/ShieldedLabs/crosslink_monolith/issues/309)).
-- RPCs name finalizers by their verified `zfinv1` address, the form `target_finalizer` takes, so
-  a delegator can stake to or retarget at a finalizer the RPCs list. `get_tfl_roster_zats` fills
-  each member's `finalizer_address` (it was always null), as `get_tfl_roster_with_addresses`,
-  now the same RPC kept for existing callers, does; it is null only for a key no staking action
-  on chain has revealed an address for. `wallet_staking_positions` and `get_tfl_recency_status`
-  add a `finalizer_addresses` object mapping each finalizer key they list to its address or
-  null; their other fields are unchanged. `getfinalizerrewardbalance` takes a `zfinv1` address,
-  refused as an invalid parameter unless it verifies as a stake target does at the tip height.
-  Raw finalizer keys stay beside the addresses and are still accepted, but are deprecated, as is
-  `get_tfl_roster_zec` in favour of `get_tfl_roster_zats`. Signer keys in fat pointers and
-  conflicting-quorum evidence stay raw keys
+- RPCs name finalizers by their zfinv2 address (`zfin`, `zfintest` or `zfinregtest`, then
+  bech32m), the form `target_finalizer` takes, so a delegator can stake to or redelegate at a
+  finalizer the RPCs list. `get_tfl_roster_zats` fills each member's `finalizer_address` (it was
+  always null), as `get_tfl_roster_with_addresses`, now the same RPC kept for existing callers,
+  does; it is null only for an identity no staking action on chain has revealed an address for.
+  `wallet_staking_positions` and `get_tfl_recency_status` add a `finalizer_addresses` object
+  mapping each identity they list to its address or null; their other fields are unchanged.
+  Staking actions in JSON carry an address as 96 hex characters, `K` then `r`.
+  `getfinalizerrewardbalance` takes a zfinv2 address, refused as an invalid parameter unless its
+  checksum, network, version, length and work stamp on the chain check, or a finalizer's identity.
+  It returns an object, `{"balance", "last_conversion"}`, where it returned the balance alone.
+  `get_tfl_roster_zec` is deprecated in favour of `get_tfl_roster_zats`. Signers in
+  conflicting-quorum evidence stay raw identities
   ([#310](https://github.com/ShieldedLabs/crosslink_monolith/issues/310)).
 - `import-chain` counts an instruction that does not parse among those that did not do what the
   file expects. It was skipped, and the summary could still say `all as the file expects`
@@ -247,14 +344,13 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - `getblocksubsidy` now returns NU6-era funding stream metadata (recipient names and
   specification URLs) for NU6.1 and later upgrades. Amounts and addresses were never
   affected ([#11172](https://github.com/ZcashFoundation/zebra/pull/11172)).
-
 - Reject blocks whose total chain value pool balance would exceed `MAX_MONEY`,
   enforcing the cap on the total monetary base
-  ([#10817](https://github.com/ZcashFoundation/zebra/pull/10817))
+  ([#10817](https://github.com/ZcashFoundation/zebra/pull/10817)).
 - Banning a misbehaving peer now removes every address book entry for that IP, and a banned IP is
   never selected as a reconnection candidate. Previously an entry on a different port could survive
   the ban and occupy the first candidate slot until the node restarted
-  ([#11134](https://github.com/ZcashFoundation/zebra/issues/11134)).
+  ([#11173](https://github.com/ZcashFoundation/zebra/pull/11173)).
 
 ### Security
 
@@ -263,7 +359,23 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   IPv4 address. Previously the mapped address became the peer set key, so a ban issued for that
   peer's IPv4 address did not disconnect it while it stayed connected, and the same peer counted
   twice towards the per-IP inbound connection limit
-  ([#10695](https://github.com/ZcashFoundation/zebra/issues/10695)).
+  ([#11129](https://github.com/ZcashFoundation/zebra/pull/11129)).
+- Prevent a peer from delaying tip discovery by answering a block download with a canonical header
+  and a rewritten coinbase height. Zebra now re-requests the hash immediately instead of waiting for
+  a later sync round to rediscover it, and scores the peer when a parent block Zebra already holds
+  proves the claimed height wrong
+  ([GHSA-g95h-hw6g-pvgv](https://github.com/ZcashFoundation/zebra/security/advisories/GHSA-g95h-hw6g-pvgv)).
+  Thanks to @zakura-security for reporting the issue.
+- Blocks above the sync lookahead height limit no longer score the peer that served
+  them, since that request is routed to an unrelated honest peer — scoring it let a
+  malicious `FindBlocks` responder get honest peers banned during initial block
+  download
+  ([GHSA-qhr3-cvch-5fh2](https://github.com/ZcashFoundation/zebra/security/advisories/GHSA-qhr3-cvch-5fh2)).
+- Peers that gossip consensus-invalid blocks are scored for misbehavior again. The inbound
+  download cleanup only recognized `VerifyBlockError`, but the gossiped block verifier is a
+  `BlockVerifierRouter`, which returns `RouterError`, so no score was ever applied and such
+  peers were never banned
+  ([GHSA-8hh2-hrf2-cqf4](https://github.com/ZcashFoundation/zebra/security/advisories/GHSA-8hh2-hrf2-cqf4)).
 
 ## [Zebra 6.2.3](https://github.com/ZcashFoundation/zebra/releases/tag/v6.2.3) - 2026-07-27
 

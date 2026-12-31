@@ -8,7 +8,7 @@ height start without clearing rows. The report lists the Rust connection duties.
 No constructor assumes the final redundancy claim, no-Expired invariant, or
 absence of a quorum. `driveExit` is the negation of the actual bottom guard.
 -/
-namespace D28RxTimeout
+namespace TenderlinkRxTimeout
 
 variable {Signer Value : Type}
 abbrev Row (Signer Value : Type) := Signer → Option Value
@@ -218,4 +218,4 @@ theorem merged_call_union_disabled [DecidableEq Signer]
 #print axioms mergeAll_covers
 #print axioms invariant_trace
 #print axioms post_drive_union_disabled
-end D28RxTimeout
+end TenderlinkRxTimeout

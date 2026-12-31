@@ -1,6 +1,35 @@
 module
+public import WhirReplay
+public import WhirFold
+public import WhirStructural
+public import WhirEntry
+public import WhirFinal
+public import NativeOutcomes
+public import NativeEquations
+public import NativeEntry
+public import NativeOpeningLaw
+public import NativeSecond
+public import NativeInitialExit
+public import WhirGlue
+public import NativeCaller
 
 public import FullParent
+public import NativeSchedule
+public import ReaderBatch
+public import MerkleBounds
+public import ReadCapture
+public import ReadLogs
+public import ReaderSamples
+public import FrontReader
+public import FrontOod
+public import RootHistory
+public import MerkleRebuild
+public import NativeClimb
+public import NativeWalk
+public import NativeBack
+public import NativeFirst
+public import NativeLeafHash
+public import RelayTape
 public import Blake3Application
 public import FlatPublicView
 

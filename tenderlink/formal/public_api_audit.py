@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Neutral D28 source inventory/drift checks; not a Rust control-flow proof.
+"""Neutral tenderlink source inventory/drift checks; not a Rust control-flow proof.
 
 Reads only the four named Engine implementation blocks and emits JSON to stdout.
 The brace extractor is trusted for these reviewed bodies, not a general Rust lexer.
@@ -11,11 +11,11 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[2]
-FILES = ["tenderlink/src/d28.rs", "tenderlink/src/d28/core.rs",
-         "tenderlink/src/d28/recovery.rs", "tenderlink/src/d28/gossip.rs"]
-COMPANIONS = ["tenderlink/src/d28/runtime.rs", "tenderlink/src/d28/durable.rs",
-              "tenderlink/src/d28/atomic.rs", "tenderlink/src/d28/chain.rs",
-              "tenderlink/src/d28/runtime/payload.rs"]
+FILES = ["tenderlink/src/engine.rs", "tenderlink/src/engine/core.rs",
+         "tenderlink/src/engine/recovery.rs", "tenderlink/src/engine/gossip.rs"]
+COMPANIONS = ["tenderlink/src/engine/runtime.rs", "tenderlink/src/engine/durable.rs",
+              "tenderlink/src/engine/atomic.rs", "tenderlink/src/engine/chain.rs",
+              "tenderlink/src/engine/runtime/payload.rs"]
 PUBLIC = {
     "boot", "emission", "set_emission", "storage", "into_storage", "view",
     "prevotes", "precommits", "is_active", "local_index", "checkpoint",

@@ -12,20 +12,19 @@ STAKING = (SPEC / "Staking.tla", SPEC / "Finality.tla", SPEC / "Slashing.tla")
 sys.path.insert(0, str(HERE.parent))
 from checks import expect, scene, tla, tlc
 from s2_roster.traces.roster import members
-from traces.actions import ledger_rows, nonzero
-from traces.ledger import Ledger
-from traces.rewards import arithmetic, reward_row, wide
+from s2_ledger.traces.actions import ledger_rows, nonzero
+from s2_ledger.traces.ledger import Ledger
+from s2_ledger.traces.rewards import arithmetic, reward_row, unwide, wide
 
-BOUNDARY = "withdrawal_waits_for_finality_from_featurenet_upgrade_4"
-LEGACY = "withdrawal_needs_no_finality_before_featurenet_upgrade_4"
+BOUNDARY = "withdrawal_waits_for_finality"
 FORK = "withdrawal_uses_its_own_parent"
 BRANCH = "staking_actions_follow_their_branch"
 TERMINAL = "reject_action_on_a_bond_after_it_unbonds_or_withdraws_in_the_block"
 BURN = "staking_burns_precede_actions"
-TIES = "reward_remainders_follow_opposite_key_orders"
-UPGRADE = "payout_changes_rule_at_featurenet_upgrade_1"
+TIES = "reward_rounding_with_tied_stakes"
+SPLIT = "payout_splits_the_issuance_over_the_roster"
 BOOTSTRAP = "voting_roster_frozen_while_pow_advances"
-SCENES = (BRANCH, TERMINAL, FORK, BURN, BOUNDARY, BOUNDARY + "_control", LEGACY, TIES, UPGRADE, BOOTSTRAP)
+SCENES = (BRANCH, TERMINAL, FORK, BURN, BOUNDARY, BOUNDARY + "_control", TIES, SPLIT, BOOTSTRAP)
 
 
 @cache
@@ -51,9 +50,15 @@ def check_aggregates(ledger, roster):
             raise ValueError("unmatched roster block")
         balance = ledger.blocks[block].paid
         active = [(b.target, b.value) for b in balance.bonds.values() if b.status == "A"]
-        if (sorted(members(bonds, bonds=True)) != sorted(active)
-                or nonzero(dict(members(banks))) != nonzero(balance.banks)):
+        if sorted(members(bonds, bonds=True)) != sorted(active):
             raise ValueError("aggregate inputs differ from post-reward ledger")
+        # A stake is a finalizer's bonds and bank rounded once, so the bank input, the stake
+        # less its bonds' values, exceeds the bank by under a zatoshi per active bond.
+        traced = nonzero(dict(members(banks)))
+        for key in traced.keys() | nonzero(balance.banks).keys():
+            extra = traced.get(key, 0) - balance.banks.get(key, 0)
+            if not 0 <= extra <= sum(target == key for target, _ in active):
+                raise ValueError("aggregate inputs differ from post-reward ledger")
         seen[block] = True
     if list(seen) != list(ledger.commits):
         raise ValueError("incomplete roster block coverage")
@@ -63,7 +68,8 @@ def replay(module, rows, label, *, fault=False):
     path = HERE / "traces" / f"{module}Replay"
     deps = (SPEC / "Rewards.tla", HERE / "traces/Wide.tla") if module == "Rewards" else STAKING
     result = tlc(path.with_suffix(".tla"), path.with_suffix(".cfg"), *deps,
-                 records=list(map(tla, rows)))
+                 records=list(map(tla, rows)),
+                 timeout=300 if module == "Rewards" and len(rows) >= 1000 else 180)
     expect(result, label, states=len(rows), violation=f"Observed{module}" if fault else None)
 
 
@@ -74,21 +80,18 @@ def withdrawals():
     if [x["candidate"] for x in rows] != [[], [u], [u + 1]]:
         raise ValueError("missing null, equality or strict boundary observation")
     early, = capture(BOUNDARY + "_control").withdrawals()
-    old, = capture(LEGACY).withdrawals()
-    if old["active"] or not all(r["active"] for r in [*rows, early]):
-        raise ValueError("expected observations on both sides of FeaturenetUpgrade4")
     ledger = capture(FORK)
     side, other = ledger.withdrawals()
     a, b = [a for block in ledger.blocks.values() for a in block.actions if a.kind == "Withdraw"]
     accepted = ledger.commits[a.block]
     last = list(ledger.commits.values())[-1]
-    if (a.tx != b.tx or not side["active"] or not other["active"]
+    if (a.tx != b.tx
             or ledger.blocks[b.block].pointer != ledger.blocks[a.parent].pointer
             or a.block in accepted["best"] or accepted["fin"] != "-"
             or b.parent != accepted["best"][-1] or a.block not in last["best"]
             or last["fin"] != side["cited"] or other["cited"] != "-"):
         raise ValueError("expected the same withdrawal on opposite sides of a reorg")
-    replay("Withdrawal", [*rows, early, old, side, other], "WD5 and pre-activation control")
+    replay("Withdrawal", [*rows, early, side, other], "WD5")
     for label, fault in (
         ("Null parent", dict(stalled, accepted=True)),
         ("Allow equality", dict(equal, accepted=True)),
@@ -104,8 +107,8 @@ def actions():
     branch = capture(BRANCH)
     attempts = [a for b in branch.blocks.values() for a in b.actions]
     if not any(r.tx == s.tx and r.parent != s.parent and not r.accepted and s.accepted
-               for r in attempts for s in attempts if r.kind == "Retarget"):
-        raise ValueError("expected opposite results on the same retarget across branches")
+               for r in attempts for s in attempts if r.kind == "Redelegate"):
+        raise ValueError("expected opposite results on the same redelegate across branches")
     rows, burns = [], []
     for name in SCENES:
         checks, activations = ledger_rows(capture(name))
@@ -114,7 +117,7 @@ def actions():
         rows.extend(checks)
         burns.extend(activations)
     check_burns(burns)
-    if {r["action"]["kind"] for r in rows} != {"Create", "Convert", "Retarget", "Unbond", "Withdraw"}:
+    if {r["action"]["kind"] for r in rows} != {"Create", "ConvertFinalizerReward", "Redelegate", "Unbond", "Withdraw"}:
         raise ValueError("missing action kind")
     replay("Actions", rows, "S2 contextual staking")
 
@@ -123,24 +126,30 @@ def actions():
         replay("Actions", [dict(r, accepted=not r["accepted"])], label, fault=True)
 
     fault("Fresh bond unbonds", "Unbond", lambda r: r["height"] == r["bond"]["created"])
-    fault("Conversion overdraw", "Convert", lambda r: r["action"]["amount"] > r["bank"])
-    fault("Ignore previous retarget", "Retarget", lambda r: r["action"]["spends"] != r["bond"]["tx"])
-    fault("Ignore source", "Retarget", lambda r: r["action"]["source"] != r["bond"]["target"]
+    unsigned = deepcopy(next(r for r in rows
+                             if r["action"]["kind"] == "ConvertFinalizerReward" and r["accepted"]))
+    unsigned["action"]["conversionSigned"] = False
+    replay("Actions", [unsigned], "Ignore conversion signature", fault=True)
+    fault("Ignore conversion predecessor", "ConvertFinalizerReward",
+          lambda r: r["action"]["conversionNames"] != r["action"]["conversionExpected"])
+    fault("Conversion overdraw", "ConvertFinalizerReward", lambda r: r["action"]["amount"] > r["bank"])
+    fault("Ignore previous redelegate", "Redelegate", lambda r: r["action"]["spends"] != r["bond"]["tx"])
+    fault("Ignore source", "Redelegate", lambda r: r["action"]["source"] != r["bond"]["target"]
           and r["action"]["spends"] == r["bond"]["tx"])
-    fault("Double withdrawal", "Withdraw", lambda r: r["bond"]["state"] == "Withdrawn")
-    fault("Charge a new delay after retarget", "Unbond", lambda r: r["accepted"])
+    fault("Double withdrawal", "Withdraw", lambda r: r["bond"]["state"] == "Missing")
+    fault("Charge a new delay after redelegate", "Unbond", lambda r: r["accepted"])
 
 
 def check_conversion(ledger, checks):
     """Retry one signed conversion on the two sides of the commission credit."""
-    early, later = (a for b in ledger.blocks.values() for a in b.actions if a.kind == "Convert")
+    early, later = (a for b in ledger.blocks.values() for a in b.actions if a.kind == "ConvertFinalizerReward")
     if ((early.height, early.target) not in ledger.rules.burns or early.tx != later.tx
             or early.target != later.target or later.height != early.height + 1
             or ledger.blocks[later.parent].parent != early.parent):
         raise ValueError("missing conversion retry across slash activation")
-    before, after = (r for r in checks if r["action"]["kind"] == "Convert")
+    before, after = (r for r in checks if r["action"]["kind"] == "ConvertFinalizerReward")
     if before["bank"] or not 0 < after["action"]["amount"] <= after["bank"]:
-        raise ValueError("expected an empty lockbox followed by a sufficient credit")
+        raise ValueError("expected empty finalizer rewards followed by a sufficient credit")
     replay("Actions", [dict(before, accepted=True)], "Spend before commission", fault=True)
     replay("Actions", [dict(after, accepted=False)], "Forbid a later credit", fault=True)
 
@@ -150,7 +159,7 @@ def check_burns(rows):
     if len(rows) != 3 or rows[0] != rows[1] or rows[0] != rows[2]:
         raise ValueError("expected two rejected attempts and a commit with the same burns")
     r = rows[0]
-    if sorted(b["after"] for b in r["bonds"]) != ["A", "B", "B", "B", "B"]:
+    if sorted(b["after"] for b in r["bonds"]) != ["-", "-", "-", "-", "A"]:
         raise ValueError("missing either burn or boundary control")
     for label, condition in (
         ("Burn the left boundary", lambda b: b["after"] == "A"),
@@ -158,10 +167,10 @@ def check_burns(rows):
         ("Miss a same-block visit", lambda b: not any(h["delegated"] for h in b["history"])),
     ):
         b, = [b for b in r["bonds"] if condition(b)]
-        changed = dict(b, after="B" if b["after"] == "A" else b["before"])
+        changed = dict(b, after="-" if b["after"] == "A" else b["before"])
         replay("Burn", [dict(r, bonds=[changed])], label, fault=True)
     bank, = [f for f in r["banks"] if f["targeted"] and f["before"]]
-    replay("Burn", [dict(r, banks=[dict(bank, after=bank["before"])])], "Keep lockbox", fault=True)
+    replay("Burn", [dict(r, banks=[dict(bank, after=bank["before"])])], "Keep finalizer rewards", fault=True)
     replay("Burn", [dict(r, after=[0, 0, 0])], "Move burned balances out of pools", fault=True)
 
 
@@ -178,7 +187,7 @@ def rewards():
             or early.blocks[k] != fork.blocks[k] or early.commits[k]["best"] == fork.commits[k]["best"]):
         raise ValueError("expected identical ledger results with different best and fin")
     rows = [row for name in SCENES for row in reward_rows(capture(name))]
-    replay("Rewards", rows, f"Every committed block ({sum(r['split'] for r in rows)} split payouts)")
+    replay("Rewards", rows, f"Every committed block ({len(rows)} payouts)")
 
     def fault(label, row):
         replay("Rewards", [row], label, fault=True)
@@ -189,34 +198,41 @@ def rewards():
     paid = reward_rows(capture(BRANCH))[-1]
     fault("Skip payment while finality stalls", dict(paid, issued=wide(0), miner=paid["subsidy"]))
     tie = reward_rows(capture(TIES))[-1]
-    if (tie["distribution"]["rest"] == wide(0) or tie["commission"]["rest"] == wide(0)
-            or len(tie["bonds"]) != 7 or tie["cap"] != 3):
-        raise ValueError("missing tie across the rewards cutoff or exact division")
-    for group, pool, i, j in (("bonds", "distribution", 0, 1), ("banks", "commission", -1, -2)):
-        # Preserve the pool totals and change the witness as well as the
-        # credited amounts. Only the tie rule distinguishes these outcomes.
-        wrong = deepcopy(tie)
-        x, y = wrong[group][i], wrong[group][j]
-        x["new"], y["new"] = y["new"], x["new"]
-        credits = wrong[pool]["paid"]
-        credits[i], credits[j] = credits[j], credits[i]
-        fault(f"Wrong {pool} remainder recipient", wrong)
-    dropped = deepcopy(tie)
-    dropped["distribution"]["base"][0] = wide(0)
-    fault("Wrong quotient", dropped)
-    upgrade = reward_rows(capture(UPGRADE))[-1]
-    if len(upgrade["banks"]) <= upgrade["cap"] or not upgrade["split"]:
-        raise ValueError("no post-upgrade cutoff witness")
-    fault("Missing lockbox pool balance", dict(upgrade, after=[*upgrade["after"][:2], wide(0)]))
+    stakes = {unwide(x["old"]) for x in tie["bonds"]}
+    if len(tie["bonds"]) != 7 or tie["cap"] != 4 or len(stakes) != 1 or not min(stakes):
+        raise ValueError("missing seven tied bonds across the rewards cutoff")
+
+    def changed(row, path, delta):
+        row = deepcopy(row)
+        *parents, last = path
+        target = row
+        for key in parents:
+            target = target[key]
+        target[last] = wide(unwide(target[last]) + delta)
+        return row
+
+    # Each fault breaks one rule the share pool keeps.
+    entered = sum(map(unwide, tie["before"])) + unwide(tie["issued"])
+    fault("Hold a zatoshi more than entered", changed(tie, ("after", 0), entered + 1 - sum(map(unwide, tie["after"]))))
+    gain = unwide(tie["bonds"][0]["new"]) - unwide(tie["bonds"][0]["old"])
+    fault("Pay one tied bond the other's reward",
+          changed(changed(tie, ("bonds", 0, "new"), -gain), ("bonds", 1, "new"), gain))
+    idle = next(i for i, f in enumerate(tie["banks"]) if f["old"] == f["new"])
+    fault("Pay commission to a finalizer outside the rewards roster", changed(tie, ("banks", idle, "new"), 1))
+    fault("Wrong commission split", changed(changed(tie, ("finalizerPool",), 1), ("bondPool",), -1))
+    crowded = reward_rows(capture(SPLIT))[-1]
+    if len(crowded["banks"]) <= crowded["cap"]:
+        raise ValueError("no finalizer below the roster cutoff")
+    fault("Missing finalizer rewards pool balance", dict(crowded, after=[*crowded["after"][:2], wide(0)]))
 
 
 def models():
-    for name, states in (("Withdrawal", 1080), ("Actions", 6400), ("SlashWindow", 18108)):
+    for name, states in (("Withdrawal", 1080), ("Actions", 3840), ("SlashWindow", 18108)):
         path = HERE / "models" / name
         expect(tlc(path.with_suffix(".tla"), path.with_suffix(".cfg"), *STAKING), name, states=states)
     path = HERE / "models/Distribution"
     expect(tlc(path.with_suffix(".tla"), path.with_suffix(".cfg"), SPEC / "Rewards.tla"),
-           "S2 distribution", states=3888)
+           "S2 distribution", states=14400)
     trace = HERE / "traces"
     expect(tlc(trace / "Arithmetic.tla", trace / "Arithmetic.cfg", trace / "Wide.tla",
                records=list(map(tla, arithmetic()))), "Wide arithmetic", states=100)

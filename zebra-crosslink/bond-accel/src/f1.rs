@@ -185,7 +185,7 @@ impl Model for F1 {
         self.earning += amount as u128;
     }
 
-    fn retarget(&mut self, bond: BondId, to: FinId) {
+    fn redelegate(&mut self, bond: BondId, to: FinId) {
         let (principal, entry, from) = self.bonds[&bond];
         self.sub(from, principal, entry);
         self.add(to, principal, entry);

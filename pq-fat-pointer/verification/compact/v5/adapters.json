@@ -1,0 +1,184 @@
+{
+  "handwritten": {
+    "RustAdapters/FunsExternal.lean": "8968afa1a91d27dcbdc012e79f0c03776aec8b700cea48aa9b82894feb4223f9",
+    "RustAdapters/TypesExternal.lean": "1c4f075c47f6b6d55ceec33932adc12b52b9d04190a0fc17b630c89159eeb3b0"
+  },
+  "model": {
+    "RustAdapters/Funs.lean": "923251ee2c1838aea3053c64e0d6bda9732a454fbea85ecde48d618857e148b5",
+    "RustAdapters/Types.lean": "e4b886018b6405cd3ea41fa98b390124487543d55fc4ca1ffb556f3e99117f85"
+  },
+  "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
+  "projector_sha256": "bcd2d8b9feef63a90d2650776caa4ca5623b3e06098d77b9c4dacb97e1d2c9ab",
+  "scope": "Pinned v5 first-pass adapters with explicit imported methods",
+  "translation": {
+    "aeneas": [
+      "-backend",
+      "lean",
+      "-namespace",
+      "RustAdapters",
+      "-loops-to-rec",
+      "-warnings-as-errors",
+      "-abort-on-error",
+      "-no-progress-bar",
+      "-split-files",
+      "-all-computable"
+    ],
+    "charon": [
+      "--sysroot",
+      "default",
+      "--preset=aeneas",
+      "--start-from",
+      "crate::v5",
+      "--opaque",
+      "crate::typed",
+      "--opaque",
+      "crate::read_ood",
+      "--opaque",
+      "crate::v5::intro",
+      "--opaque",
+      "crate::v5::geometry",
+      "--opaque",
+      "crate::v5::phase",
+      "--opaque",
+      "crate::v5::level",
+      "--opaque",
+      "crate::v5::outer",
+      "--include",
+      "crate::v5::geometry::PositionError",
+      "--include",
+      "crate::typed::E"
+    ],
+    "inputs": {
+      "lib.rs": {
+        "full": "cc3f3773ddf0b4f572c9a6a19d8348014558f4d3dc227690dff0fe3311a31578",
+        "path": "compact/src/lib.rs",
+        "projection": "927efe3e1718bcd1d2365ba7e6a6a549e3072dd3587369d31de147b9f6efe80c",
+        "retained": [
+          [
+            720,
+            744
+          ]
+        ]
+      },
+      "v5.rs": {
+        "full": "60fd3b1352356ad2b169c293a70e5034db857353c2957426f041845ed65fe7bf",
+        "path": "src/flat/v5.rs",
+        "projection": "163bcfe440384d631b9a76fe691ac9450fb4f78c1a3eadbdc6a128c7d0ec7f70",
+        "retained": [
+          [
+            5,
+            5
+          ],
+          [
+            14,
+            15
+          ],
+          [
+            18,
+            18
+          ],
+          [
+            21,
+            22
+          ],
+          [
+            24,
+            24
+          ],
+          [
+            268,
+            367
+          ]
+        ]
+      },
+      "v5/geometry.rs": {
+        "full": "b6dab12f3a76b0621bd95d64a7c17f69ad5bc1aa76931336752ad95ccf8209e9",
+        "path": "src/flat/v5/geometry.rs",
+        "projection": "b6dab12f3a76b0621bd95d64a7c17f69ad5bc1aa76931336752ad95ccf8209e9",
+        "retained": [
+          [
+            1,
+            254
+          ]
+        ]
+      },
+      "v5/intro.rs": {
+        "full": "870ce64f799d0a347c8fd8c5501d3f61b229b761693bd11696718e47f7e72885",
+        "path": "src/flat/v5/intro.rs",
+        "projection": "870ce64f799d0a347c8fd8c5501d3f61b229b761693bd11696718e47f7e72885",
+        "retained": [
+          [
+            1,
+            201
+          ]
+        ]
+      },
+      "v5/level.rs": {
+        "full": "c699edf6e9e331da11c9dea639753fbc53bfbbd664172a41e3315055731f47a8",
+        "path": "src/flat/v5/level.rs",
+        "projection": "c699edf6e9e331da11c9dea639753fbc53bfbbd664172a41e3315055731f47a8",
+        "retained": [
+          [
+            1,
+            75
+          ]
+        ]
+      },
+      "v5/ood.rs": {
+        "full": "7660683819e2c57b956d0ccebd6bd66c95e4542c6d764f38bf6ec843184cbbe1",
+        "path": "src/flat/v5/ood.rs",
+        "projection": "7660683819e2c57b956d0ccebd6bd66c95e4542c6d764f38bf6ec843184cbbe1",
+        "retained": [
+          [
+            1,
+            25
+          ]
+        ]
+      },
+      "v5/outer.rs": {
+        "full": "970cfb37a5f604485f48a36dd92c564f0d04d2348b61410a81ec9cfc1deda2a2",
+        "path": "src/flat/v5/outer.rs",
+        "projection": "970cfb37a5f604485f48a36dd92c564f0d04d2348b61410a81ec9cfc1deda2a2",
+        "retained": [
+          [
+            1,
+            145
+          ]
+        ]
+      },
+      "v5/phase.rs": {
+        "full": "ee3c6211773cf8bf5f30bf69cff06cc1c24c827644e11eac2033652512b79fe2",
+        "path": "src/flat/v5/phase.rs",
+        "projection": "ee3c6211773cf8bf5f30bf69cff06cc1c24c827644e11eac2033652512b79fe2",
+        "retained": [
+          [
+            1,
+            198
+          ]
+        ]
+      }
+    },
+    "llbc": "177db59064cd7cd3e36487c5d69ee3befe9a909131a7dd945079819f2ffb6ee9",
+    "raw": {
+      "Funs.lean": "d070a8af1866fbcc6933b571fb00230aa220e50086b5bd06820760912e1eaa23",
+      "FunsExternal_Template.lean": "d4745b241ff19b88dfd013149ae7e70ddb04dc12ef147988b38b23cee7d3fc8b",
+      "Types.lean": "ea0f43954b35ac3a71da897a1faa3f9d09b03e6c2d8129948b531b651b7fe401",
+      "TypesExternal_Template.lean": "f4f24101e97d2be110d265e78e5594839e81064e0fbb666466e6579ece44ee3a"
+    },
+    "rust": [
+      "--crate-type",
+      "lib",
+      "--crate-name",
+      "rust_adapters",
+      "--edition",
+      "2024",
+      "--target",
+      "x86_64-unknown-linux-gnu",
+      "-C",
+      "opt-level=3",
+      "-C",
+      "overflow-checks=yes",
+      "lib.rs"
+    ]
+  }
+}

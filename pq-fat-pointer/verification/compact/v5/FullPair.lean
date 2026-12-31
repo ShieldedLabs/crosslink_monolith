@@ -155,7 +155,7 @@ theorem claim_iff (c : Config) (s : Public) :
     exact ⟨⟨x, y⟩, hx, hy⟩
 
 open Aeneas Aeneas.Std Aeneas.Std.Result Aeneas.Std.WP RustPilot Portable
-variable {K T : Type} {k : RustRoster.Kernel K T} {rel : T → List Event → Prop}
+variable {K T : Type} {k : RustRoster.Kernel K T} {rel : TapeRelation T}
 
 theorem translated (laws : Laws k rel) (v f : Usize) (args s p t q : Slice U8) :
     RustRoster.check_children k v f args s p t q ⦃ yes =>

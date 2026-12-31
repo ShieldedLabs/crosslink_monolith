@@ -1,8 +1,8 @@
-// Finite inductive obligations for ORIGINAL d28::fullStep.
+// Finite inductive obligations for ORIGINAL engine::fullStep.
 // No desired next-state condition is an action guard. See DETAIL_REFINEMENT.md.
 module detailRefinement {
-  import d28(WEIGHTS = Map(0 -> 3, 1 -> 3, 2 -> 1, 3 -> 1), FAULTY = Set(2, 3),
-    MAX_ROUND = 1, VALUES = Set(1, 2), VALID = Set(1, 2)) as d from "./d28"
+  import engine(WEIGHTS = Map(0 -> 3, 1 -> 3, 2 -> 1, 3 -> 1), FAULTY = Set(2, 3),
+    MAX_ROUND = 1, VALUES = Set(1, 2), VALID = Set(1, 2)) as d from "./engine"
 
   pure val members = Set(0, 1, 2, 3)
   pure val correct = Set(0, 1)

@@ -1,0 +1,8 @@
+host model: recover; seeds 0..100000; steps 64
+path	runs	gpu	fallback	host-error	abort	clean	I1	I2	I3	I4	I5	I6	self-verify-would-refuse
+tree	100000	54124	45876	0	0	100000	0	0	0	0	0	0	0
+ntt	100000	30537	69463	0	0	100000	0	0	0	0	0	0	0
+transpose	100000	60460	39540	0	0	100000	0	0	0	0	0	0	0
+first_rounds	100000	38335	61665	0	0	100000	0	0	0	0	0	0	0
+dense	100000	35728	64272	0	0	100000	0	0	0	0	0	0	0
+flat	100000	74719	25281	0	0	100000	0	0	0	0	0	0	0

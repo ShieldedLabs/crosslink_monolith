@@ -21,8 +21,7 @@ use crate::{
 /// Assert that `tx` round-trips through the wire format, or is rejected by the parser if it
 /// is a coinbase transaction with Sapling spends.
 fn assert_transaction_roundtrip(tx: Transaction) -> Result<(), TestCaseError> {
-    let has_coinbase_sapling_spends =
-        tx.is_coinbase() && tx.sapling_spends_per_anchor().count() > 0;
+    let has_coinbase_sapling_spends = tx.is_coinbase() && tx.sapling_spends().count() > 0;
 
     let data = tx.zcash_serialize_to_vec().expect("tx should serialize");
 
@@ -49,6 +48,29 @@ fn assert_transaction_roundtrip(tx: Transaction) -> Result<(), TestCaseError> {
 }
 
 proptest! {
+    /// Borrowed plain and ordered lookups preserve the old output-map accounting and errors.
+    #[test]
+    fn borrowed_value_balances_match_owned_outputs(
+        tx in any::<Transaction>(),
+        value in any::<Amount<NonNegative>>(),
+    ) {
+        let output = transparent::Output::new(value, transparent::Script::new(&[0; 1024]));
+        let outputs: std::collections::HashMap<_, _> =
+            tx.spent_outpoints().map(|outpoint| (outpoint, output.clone())).collect();
+        let plain: std::collections::HashMap<_, _> = outputs.iter().map(|(outpoint, output)| {
+            (*outpoint, transparent::Utxo::new(output.clone(), block::Height(1), false))
+        }).collect();
+        let ordered: std::collections::HashMap<_, _> = plain.iter().map(|(outpoint, utxo)| {
+            (*outpoint, transparent::OrderedUtxo::from_utxo(utxo.clone(), 0))
+        }).collect();
+        let expected = tx.transparent_value_balance_from_outputs(&outputs).and_then(|transparent| {
+            transparent + tx.sprout_value_balance()? + tx.sapling_value_balance()
+                + tx.orchard_value_balance() + tx.ironwood_value_balance()
+        });
+        prop_assert_eq!(tx.value_balance(&plain), expected.clone());
+        prop_assert_eq!(tx.value_balance(&ordered), expected);
+    }
+
     #[test]
     fn transaction_roundtrip(tx in any::<Transaction>()) {
         let _init_guard = zebra_test::init();
@@ -68,6 +90,23 @@ proptest! {
         let _init_guard = zebra_test::init();
 
         assert_transaction_roundtrip(tx)?;
+    }
+
+    /// `has_transparent_inputs()` and `has_transparent_outputs()` read the bundle lengths
+    /// directly instead of rebuilding the input and output vectors; they must agree with the
+    /// allocating accessors.
+    #[test]
+    fn transparent_presence_matches_accessors(tx in any::<Transaction>()) {
+        let _init_guard = zebra_test::init();
+
+        prop_assert_eq!(
+            tx.has_transparent_inputs(),
+            !tx.inputs().is_empty() || !tx.pq_inputs().is_empty()
+        );
+        prop_assert_eq!(
+            tx.has_transparent_outputs(),
+            !tx.outputs().is_empty() || !tx.pq_outputs().is_empty()
+        );
     }
 
     #[test]
@@ -204,7 +243,7 @@ fn arbitrary_transaction_versions_cover_each_era() -> Result<()> {
         (NetworkUpgrade::Nu6_1, &[4, 5]),
         (NetworkUpgrade::Nu6_2, &[4, 5]),
         (NetworkUpgrade::Nu6_3, &[4, 5, 6]),
-        (NetworkUpgrade::Nu7, &[4, 5, 6]),
+        (NetworkUpgrade::Nu7, &[5, 6]),
     ];
 
     // A deterministic RNG makes the "every version appears" assertions reliable: with 64
@@ -228,14 +267,9 @@ fn arbitrary_transaction_versions_cover_each_era() -> Result<()> {
 
             seen_versions.insert(transaction.version());
 
-            if let Transaction::V6 {
-                orchard_shielded_data,
-                ironwood_shielded_data,
-                ..
-            } = &transaction
-            {
-                seen_v6_orchard_bundle |= orchard_shielded_data.is_some();
-                seen_ironwood_bundle |= ironwood_shielded_data.is_some();
+            if transaction.version() == 6 {
+                seen_v6_orchard_bundle |= transaction.has_orchard_shielded_data();
+                seen_ironwood_bundle |= transaction.has_ironwood_shielded_data();
             }
         }
 
@@ -277,7 +311,15 @@ fn transaction_valid_network_upgrade_strategy() -> Result<()> {
     });
 
     proptest!(|((network, block) in strategy)| {
-        block.check_transaction_network_upgrade_consistency(&network)?;
+        // Only check consistency at heights where the network upgrade has a known
+        // consensus branch ID. V5 transactions at pre-Overwinter heights are a
+        // proptest artifact — in consensus these wouldn't exist, and they can't
+        // carry a matching branch ID since no branch ID is defined for those upgrades.
+        let coinbase_height = block.coinbase_height().expect("block has a coinbase");
+        let block_nu = crate::parameters::NetworkUpgrade::current(&network, coinbase_height);
+        if block_nu.branch_id().is_some() {
+            block.check_transaction_network_upgrade_consistency(&network)?;
+        }
     });
 
     Ok(())

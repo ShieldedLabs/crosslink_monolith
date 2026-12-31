@@ -2,7 +2,7 @@
 
 Crosslink runs two chains that refer to each other. The proof-of-work chain is Zcash's own, with one
 field added to each block header. The BFT chain is a sequence of trailing finality certificates
-(TFCs), each decided by the finalizers with [bounded Tendermint](../bounded-tendermint.md). This
+(TFCs), each decided by the finalizers with [Tenderlink](../bft-protocol.md). This
 page explains what each chain holds and how the references between them work. The rules that make
 the references valid are on [Chain Rules](chain-rules.md). The ZIP defines the objects in
 [Trailing Finality Certificates](../../zips/draft-shieldedlabs-crosslink-finality.md#trailing-finality-certificates)
@@ -41,25 +41,26 @@ vote for exactly what it holds. [Activation](activation.md) describes the genesi
 
 A proof-of-work block cites the newest TFC it knows through its fat pointer, carried outside the
 block header. The fat pointer holds three things: the hash of the TFC, its BFT height and the round
-of bounded Tendermint that decided it, and the signatures of the finalizers whose precommits decided
+of Tenderlink that decided it, and the signatures of the finalizers whose precommits decided
 it. A TFC with a valid fat pointer and a decided parent is decided, and a block that cites it
 commits the work that follows to that decision.
 
 The reference goes by hash because it cannot go by value. A TFC carries proof-of-work headers, so a
 block that contained its TFC would contain headers of blocks that contain it in turn. A TFC also
 cannot hold the signatures that decided it, since they are signatures over the TFC. The fat pointer
-therefore sits in the block, beside the hash of the TFC it proves.
+therefore has them beside the hash of the TFC they prove.
 
-The fat pointer travels with the block, outside its header, which stays a Zcash header. Three
-details keep the change small for the rest of the network:
+The block carries the hash, the height, the round and the list of signers beside its header, which is
+a Zcash header, and the signatures travel beside the block. Three details keep the change small for
+the rest of the network:
 
 - The block hash is the hash of the header, as in Zcash. One proof of work has one block hash,
   whatever fat pointer accompanies it, and the block a child names as its parent, and the block a
   TFC names as its snapshot, is identified the same way.
 - Mining hardware sees the same input as for Zcash.
-- The block commitments field binds the fat pointer, so a header cannot be paired with a different
-  one. A light client that checks header commitments can therefore trust the fat pointer a server
-  shows it.
+- The block commitments field binds what the block carries of the fat pointer, so a header cannot be
+  paired with a different one. A light client that checks header commitments can therefore trust the
+  TFC and the signers a server shows it.
 
 See [Block Format](../../zips/draft-shieldedlabs-crosslink-finality.md#block-header-encoding) for
 the encoding and the commitment.
@@ -68,7 +69,7 @@ the encoding and the commitment.
 
 Each chain depends on the other, so validation has a serial dependency in both directions.
 
-- A proof-of-work block that cites a TFC the node has not received cannot be judged until the TFC
+- A proof-of-work block that cites a TFC the node has not received cannot be accepted until the TFC
   arrives. A node resolves the citation only against the decided TFCs it holds, and a decided TFC
   is final in its own context, so every TFC a node accepts is final.
 - A finalizer cannot vote on a proposal until it holds the proposal's snapshot and that block's
@@ -83,10 +84,11 @@ order, each after the proof-of-work blocks up to its snapshot, meets every depen
 ### Not yet determinable
 
 Besides valid and invalid, a TFC or a block can be not yet determinable: the node lacks data that a
-rule needs, and takes no position until it arrives. A peer can cite a hash for which nothing exists,
-so waiting is never an obligation. The node holds the item without judging it and judges again when
-the data arrives, and it may drop an item it cannot yet judge without prejudice. Once the data is
-held the outcome is final for good, because the data is fixed by the bytes of the blocks.
+rule needs, and no rule it can already evaluate refuses the item. A peer can cite a hash for which
+nothing exists, so waiting is never an obligation. The node holds the item, neither accepting nor
+refusing it, and judges again when the data arrives, and it may drop such an item without prejudice.
+Once the data is held the outcome is final for good, because the data is fixed by the bytes of the
+blocks.
 
 The order of checks bounds what an adversary can cost a validator. The rules that read only the
 bytes of a TFC come first, including the proof of work of each carried header, which costs one hash

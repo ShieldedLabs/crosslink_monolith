@@ -36,7 +36,7 @@ python3 -B "$v/check_application.py" --full-fixtures "$fixtures" --formal "$work
 stems=(s1 s2 s8 s32 s256 sparse h10 h11)
 (
     cd "$fixtures"
-    head -6 "$v/../engine/measurements/blake3/full.sha256" | sha256sum --quiet -c -
+    head -6 "$v/../verification/fixtures/full.sha256" | sha256sum --quiet -c -
     sha256sum --quiet -c "$v/protocol/small.sha256"
     sha256sum --quiet -c "$v/protocol/v4.sha256"
 )

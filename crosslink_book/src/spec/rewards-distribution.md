@@ -2,7 +2,7 @@
 
 Here we give an overview of how the Zcash protocol with Crosslink enabled distributes protocol rewards.
 
-XXX: TODO: get more precise about how finality interacts with rewards, specifically if rewards are proportional to "latest final state" or "most recent PoW state".
+Rewards are proportional to stake in the most recent proof-of-work state: each block weighs them by the stake its own staking actions leave (see [Finalizers and Rosters](../design/staking/finalizers-and-rosters.md#two-rosters)).
 
 ## The ZEC Supply Policy
 

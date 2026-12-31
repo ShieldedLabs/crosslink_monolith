@@ -17,38 +17,32 @@ use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 use chrono::{DateTime, Utc};
 use network_trace::snapshot::{Event as SnapshotEvent, SnapshotTrace};
-use tenderlink::{
-    BftAddressMap, BlockValue, ConsensusCounts,
-    RoundData, SortedRosterMember, TMState, TMStatus, TMStatusReason, TMStep, ValueId,
-};
+use tenderlink::{BftAddressMap, BlockValue, SortedRosterMember, TMStatus, TMStatusReason};
 use zcash_primitives::bft::{
-    TFC, BftBootstrap, BftHeight, BftHeight64, TFCHash, BlockHeight64, FatPointerToTFC, FinalizerRecencyStatus, VoteNamespace,
-    ConflictingQuorum, SlashForkConfig, PubKeyID, TFLRecencyStatus, TMSig, ZcashCrosslinkParameters,
+    TFC, BftBootstrap, BftHeight, BftHeight64, TFCHash, BlockHeight64, Certificate, FatPointerToTFC, FinalizerRecencyStatus, VoteNamespace,
+    ConflictingQuorum, SlashForkConfig, PubKeyID, TFLRecencyStatus, ZcashCrosslinkParameters,
     // FINALITY_LIVENESS_ALLOWANCE, // only used by the disabled variable-reward gate
 };
 use zcash_primitives::block::{
     BlockHash, BlockHeader as BcBlockHeaderWrap, BlockHeaderData as BcBlockHeader,
 };
 use zcash_primitives::transaction::RosterMember;
-use zcash_protocol::consensus::{BranchId, NetworkUpgrade, Parameters as _};
-use zebra_chain::block::fat_pointer_history::{self as fp_history, History, Layer, Leaf};
+use zebra_chain::block::fat_pointer_history::{History, Layer, Leaf};
 use zebra_chain::block::{Hash, Header, Height};
 use zebra_chain::parameters::Network;
 use zebra_chain::serialization::{ZcashDeserialize, ZcashSerialize};
 use zebra_chain::work::difficulty::CompactDifficulty;
 
+use super::proof_sync::{judge, Verdict};
 use super::ReadState;
-pub use super::zkp::Verdict;
-use crate::service::check::{self, difficulty::POW_ADJUSTMENT_BLOCK_SPAN, AdjustedDifficulty};
+use crate::service::check::{self, difficulty::MAX_POW_ADJUSTMENT_BLOCK_SPAN, AdjustedDifficulty};
 use crate::service::finalized_state::bft::StoredDecision;
-use crate::service::finalized_state::ZebraDb;
+use crate::service::finalized_state::{disk_format::AggregatedStakes, ZebraDb};
 use crate::service::write::WriteBlockWorkerTask;
 use crate::CrosslinkVerdict;
 
-/// The last TFC version before certificate histories.
-pub const TFC_VERSION_SLASHFORKS: u32 = 2;
-/// The version that commits to predecessor certificates.
-pub const TFC_VERSION_LATEST: u32 = 3;
+/// The version of every TFC.
+pub const TFC_VERSION: u32 = 0;
 
 /// Pause fresh proposals and serialize the change with signing any proposal already in flight.
 pub fn pause_proposals(pause: bool) {
@@ -84,7 +78,7 @@ pub struct BftChain {
     /// and is never a valid pointer target.
     pub blocks: HeldBlocks,
     /// The frontier committed by the tip. Rebuilt from admitted TFCs on restart.
-    certificate_history: Option<History>,
+    certificate_history: History,
     /// Block hash -> 0-based height, for every decided height. Real blocks only; append-only, so
     /// entries are never invalidated. `blake3_hash()` re-serializes the whole block, so
     /// resolving a pointer by scanning costs ~150 MB of hashing at 9.5k blocks.
@@ -108,7 +102,7 @@ impl BftChain {
     pub fn new() -> Self {
         Self {
             blocks: HeldBlocks::new(),
-            certificate_history: None,
+            certificate_history: History::new(Layer::Bft),
             hash_to_height: HashMap::default(),
             tip: None,
             roster: Vec::new(),
@@ -125,32 +119,30 @@ impl BftChain {
             return None;
         }
         let roster = self.voting_rosters.get(index.index())?;
-        Leaf::from_pointer(pointer, roster.roster.iter().map(|seat| seat.pub_key))
+        if !pointer.certificate.positions().all(|position| position < roster.roster.len()) {
+            return None;
+        }
+        Leaf::from_pointer(pointer)
     }
 
     /// The root of a proposal is independent of the votes it will receive.
     /// Use the actual predecessor certificate carried by this proposal.
-    fn next_history(&self, network: &Network, parent: &FatPointerToTFC) -> Result<Option<History>, &'static str> {
-        let Some(tip) = &self.tip else { return Ok(None) };
-        let active = tip.final_snapshot.height.is_some_and(|h| fp_history::active(network, h));
-        if !active && self.certificate_history.is_none() {
-            return Ok(None);
-        }
+    /// Genesis has no predecessor, so its history is empty.
+    pub fn next_history(&self, parent: &FatPointerToTFC) -> Result<History, &'static str> {
+        let mut history = self.certificate_history.clone();
+        let Some(tip) = &self.tip else { return Ok(history) };
         if parent.points_at_block_hash() != tip.block_hash {
             return Err("predecessor certificate does not name the BFT tip");
         }
         let leaf = self.history_leaf(parent).ok_or("invalid predecessor signer bitmap or height")?;
-        let mut history = self.certificate_history.clone().unwrap_or_else(|| History::new(Layer::Bft));
         history.extend(Some(leaf)).map_err(|_| "invalid BFT history extension")?;
-        Ok(Some(history))
+        Ok(history)
     }
 
-    fn checked_history(&self, network: &Network, block: &TFC) -> Result<Option<History>, &'static str> {
-        let next = self.next_history(network, &block.previous_block_fat_ptr)?;
-        match &next {
-            None if block.version <= TFC_VERSION_SLASHFORKS && block.fat_pointer_history_root == [0; 32] => (),
-            Some(tree) if block.version == TFC_VERSION_LATEST && block.fat_pointer_history_root == tree.root() => (),
-            _ => return Err("wrong TFC version or predecessor history root"),
+    fn checked_history(&self, block: &TFC) -> Result<History, &'static str> {
+        let next = self.next_history(&block.previous_block_fat_ptr)?;
+        if block.version != TFC_VERSION || block.fat_pointer_history_root != next.root() {
+            return Err("wrong TFC version or predecessor history root");
         }
         Ok(next)
     }
@@ -164,6 +156,18 @@ impl BftChain {
     /// null pointer's before genesis.
     pub fn tip_block_hash(&self) -> TFCHash {
         self.tip.as_ref().map_or_else(|| FatPointerToTFC::null().points_at_block_hash(), |tip| tip.block_hash)
+    }
+
+    /// The identities of `fat_pointer`'s signers, by this chain's roster at the BFT height it
+    /// names; empty when that height is not decided here. A certificate names its signers by
+    /// roster position, so it means nothing without its height's roster.
+    pub fn signer_identities(&self, fat_pointer: &FatPointerToTFC) -> Vec<PubKeyID> {
+        let height = fat_pointer.get_vote_template().height;
+        usize::try_from(height.0)
+            .ok()
+            .and_then(|height| self.voting_rosters.get(height))
+            .map(|voting| voting.signer_identities(&fat_pointer.certificate))
+            .unwrap_or_default()
     }
 
     /// Rule B1. Only a chain without a decided genesis has no snapshot.
@@ -211,19 +215,45 @@ pub struct VotingRoster {
     /// and the whole roster is as long as the bond set.
     pub roster: Vec<SortedRosterMember>,
     pub vote_namespace: VoteNamespace,
-    pub strict_quorum: bool,
 }
 
 impl PartialEq for VotingRoster {
     fn eq(&self, other: &Self) -> bool {
         self.vote_namespace == other.vote_namespace
-            && self.strict_quorum == other.strict_quorum
             && self.roster.len() == other.roster.len()
-            && self.roster.iter().zip(&other.roster).all(|(a, b)| (a.pub_key, a.stake) == (b.pub_key, b.stake))
+            && self.roster.iter().zip(&other.roster).all(|(a, b)| {
+                (a.pub_key, a.stake, a.key_version, &a.hot_key) == (b.pub_key, b.stake, b.key_version, &b.hot_key)
+            })
     }
 }
 
-/// How many of the newest decided TFCs stay in memory. A block weighs about 15 KB, and
+impl VotingRoster {
+    /// The identity and hot key of the member at `position` of this roster: the member a
+    /// certificate's signer bitmap names by that bit.
+    pub fn member_at(&self, position: usize) -> Option<(PubKeyID, &tenderlink::engine::PublicKey)> {
+        self.roster.get(position).map(|member| (member.pub_key, &member.hot_key))
+    }
+
+    /// Whether every signature of `fat_pointer` verifies under the hot key of the member its bit
+    /// names; a bit past the roster's end fails, and so does a certificate nobody signed.
+    pub fn signatures_are_valid(&self, fat_pointer: &FatPointerToTFC) -> bool {
+        fat_pointer.validate_signatures_with(&self.vote_namespace, |position| self.member_at(position))
+    }
+
+    /// The identities of `certificate`'s signers; see [`signer_identities_in`].
+    pub fn signer_identities(&self, certificate: &Certificate) -> Vec<PubKeyID> {
+        signer_identities_in(&self.roster, certificate)
+    }
+}
+
+/// The identities of `certificate`'s signers by `roster`, the active roster of its height in
+/// roster order, for reports and displays: a bit past the roster's end, which no valid
+/// certificate has, names nobody and is left out.
+pub fn signer_identities_in(roster: &[SortedRosterMember], certificate: &Certificate) -> Vec<PubKeyID> {
+    certificate.positions().filter_map(|position| roster.get(position)).map(|member| member.pub_key).collect()
+}
+
+/// How many of the newest decided TFCs stay in memory. A TFC weighs about 45 KB, and
 /// rules about the tip read only the last few; what reads further back (a PoW block that cites
 /// an old TFC during catch-up, the visualizer's history) reads the database.
 pub const TFCS_HELD: usize = 1024;
@@ -319,7 +349,7 @@ pub fn decided_blocks(chain: &BftChain, from: usize, count: usize) -> Vec<TFC> {
         let (Some(db), Ok(from), Ok(stored_n)) = (db.as_ref(), BftHeight::try_from(BftHeight64::from_index(from)), u32::try_from(stored_n)) else {
             return blocks;
         };
-        blocks.extend(db.bft_decisions(from, stored_n, usize::MAX).into_iter().map(|decision| decision.block));
+        blocks.extend(db.bft_decisions(from, stored_n, usize::MAX, true).into_iter().map(|decision| decision.block));
         if blocks.len() < stored_n as usize {
             return blocks;
         }
@@ -348,7 +378,7 @@ struct MissingBlocks {
     decided: HashSet<Hash>,
     /// The wait continues as a missing block is replaced by its parent.
     waiting: Option<(std::time::Instant, std::time::Instant)>,
-    /// Why BFT stopped and when we last reported it. Only a resync clears the stop.
+    /// Why BFT stopped and when we last reported it. The stop lasts as long as the process.
     dropped: Option<(String, std::time::Instant)>,
 }
 
@@ -485,8 +515,8 @@ const DROPPED_BFT_REPORT_INTERVAL: std::time::Duration = std::time::Duration::fr
 
 /// Close signing and network handoff synchronously, even if the task is in a poll
 /// that will finish after cancellation. A new process restores the stop from its DB.
-static PARTICIPATION: LazyLock<tenderlink::d28::runtime::Participation> =
-    LazyLock::new(tenderlink::d28::runtime::Participation::default);
+static PARTICIPATION: LazyLock<tenderlink::engine::runtime::Participation> =
+    LazyLock::new(tenderlink::engine::runtime::Participation::default);
 
 /// The running Tenderlink task, cancelled after its output has been disabled.
 static TENDERLINK_TASK: Mutex<Option<tokio::task::AbortHandle>> = Mutex::new(None);
@@ -575,7 +605,8 @@ fn stop_bft(reason: String, db_path: &std::path::Path) {
     let message = format!(
         "crosslink: BFT is stopped on this node. {reason} Following that decision needs a \
          reorganization deeper than {} blocks. The node keeps running as proof of work, without \
-         finality. Delete {} and resync to rejoin BFT.",
+         finality. To rejoin BFT, delete {} and resync, or restart with a slash fork rule that has \
+         the decision made again.",
         crate::constants::MAX_BLOCK_REORG_HEIGHT, db_path.display(),
     );
     tracing::error!("{message}");
@@ -588,32 +619,6 @@ fn stop_bft(reason: String, db_path: &std::path::Path) {
     metrics::gauge!("state.crosslink.bft_decided_missing_pow_blocks").set(0.0);
     if let Some(task) = TENDERLINK_TASK.lock().unwrap().take() {
         task.abort();
-    }
-}
-
-fn note_decided_missing_pow_blocks(bft_state: &TMState) {
-    if bft_is_dropped() {
-        return;
-    }
-    for round in &bft_state.rounds_data {
-        if round.height != bft_state.height {
-            continue;
-        }
-        let (TMStatus::Fail, TMStatusReason::NeedsBlock { hash }) = round.proposal_checked_validity else {
-            continue;
-        };
-        if round.proposal_sigs_n == 0 || round.proposal_sigs_n != round.proposal_sigs.len() {
-            continue;
-        }
-        // Tenderlink's own decision threshold over the active roster.
-        let total_stake: u64 = round.roster.iter().map(|member| member.stake).sum();
-        if total_stake == 0 {
-            continue;
-        }
-        let threshold = tenderlink::decision_threshold(total_stake, round.strict_quorum);
-        if round.counts.yes_precommits >= threshold {
-            promote_requested_block(Hash(hash.0));
-        }
     }
 }
 
@@ -641,14 +646,10 @@ static PARKED_DECISION_HEIGHT: Mutex<Option<BftHeight64>> = Mutex::new(None);
 /// How many times `restore` has run since this node started, for the recency status.
 static BFT_RESTORES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// Tenderlink is held back while catching up, for the recency status.
-static TENDERLINK_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// How many distinct conflicting quorums this node has reported, for the recency status.
 static CONFLICTING_QUORUMS_SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 fn publish_tenderlink_held(held: bool) {
-    TENDERLINK_HELD.store(held, std::sync::atomic::Ordering::Relaxed);
     RECENCY_STATUS.send_modify(|status| status.tenderlink_held = held);
 }
 
@@ -659,7 +660,7 @@ fn publish_parked_decision_height(height: Option<BftHeight64>) {
 
 /// What tenderlink (and the test harness) ask the sync thread.
 pub enum BftRequest {
-    /// D28 host work owns capacity through the sync queue and its handler. A
+    /// Tenderlink host work owns capacity through the sync queue and its handler. A
     /// cancelled response future must not release capacity still held here.
     Bounded {
         request: Box<BftRequest>,
@@ -688,29 +689,87 @@ pub enum BftRequest {
     },
 }
 
-/// One budget across D28's proposal and decision requests, including work whose
+/// One budget across tenderlink's proposal and decision requests, including work whose
 /// originating runtime future was cancelled while the sync thread was busy. Validation
-/// does not come here: it runs on D28's validator thread ([`validate_d28_body`]).
-const D28_HOST_REQUEST_LIMIT: usize = 4;
-static D28_HOST_REQUESTS: LazyLock<Arc<tokio::sync::Semaphore>> =
-    LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(D28_HOST_REQUEST_LIMIT)));
+/// does not come here: it runs on tenderlink's validator thread ([`validate_proposal_body`]).
+const BFT_HOST_REQUEST_LIMIT: usize = 4;
+static BFT_HOST_REQUESTS: LazyLock<Arc<tokio::sync::Semaphore>> =
+    LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(BFT_HOST_REQUEST_LIMIT)));
 
-/// D28's validity answer for a proposal body, yes or no (#521); a "no" carries why, and a
-/// missing PoW block is queued for fetching ([`needs_pow_block`]). Runs on D28's validator
+/// What the running tenderlink engine has sent and signed, for the `bft.pq_stats` line each decision
+/// logs (PoC: the post-quantum run measures bandwidth and signing through it).
+static TENDERLINK_METRICS: LazyLock<Arc<tenderlink::engine::runtime::RuntimeMetrics>> = LazyLock::new(Default::default);
+
+/// Logs the certificate this node's engine just decided, by signer count, scheme tags and section
+/// size, what the engine has sent and signed so far with `keys`, and whose votes it verified at
+/// that height.
+fn log_pq_stats(height: u32, fat_pointer: &FatPointerToTFC, voting: &VotingRoster, keys: Option<&tenderlink::engine::HotKeys>) {
+    let signatures = fat_pointer.certificate.signatures();
+    let tags: Vec<String> = signatures.iter().map(|s| s.as_bytes()[0].to_string()).collect();
+    let sig_bytes: Vec<String> = signatures.iter().map(|s| s.as_bytes().len().to_string()).collect();
+    let signer_ids: Vec<String> = voting.signer_identities(&fat_pointer.certificate).iter().map(|id| hex::encode(&id.0[..4])).collect();
+    let m = TENDERLINK_METRICS.snapshot();
+    let o = m.offered;
+    let sent_bytes = o.hello.bytes + o.status.bytes + o.bare_votes.bytes + o.evidence.bytes;
+    let sent_messages = o.hello.messages + o.status.messages + o.bare_votes.messages + o.evidence.messages;
+    let (identity, signatures, signing_us, signed_as_version, newest, cosignatures) = keys.as_ref().map_or((String::new(), 0, 0, 0, 0, 0), |k| {
+        (hex::encode(&k.identity()[..4]), k.signatures(), k.signing_time().as_micros() as u64, k.signed_as_version(), k.newest(), k.cosignatures())
+    });
+    let (cosignatures_verified, cosignatures_stripped, votes_refused, proposals_refused, evidence_bundles) = keys.as_ref().map_or((0, 0, 0, 0, 0), |k| {
+        let watch = k.watch();
+        (watch.cosignatures_verified(), watch.cosignatures_stripped(), watch.votes_refused(), watch.proposals_refused(), watch.evidence_len())
+    });
+    // Whose votes at the certificate's own height this node verified, by identity and key version:
+    // a member left out of the certificate's quorum still shows here if its votes arrived.
+    let verified_at = keys.as_ref().map(|k| k.watch().votes_verified_at(BftHeight64(u64::from(height)))).unwrap_or_default();
+    let mut voters: Vec<String> = verified_at.iter().map(|(identity, version)| format!("{}:{version}", hex::encode(&identity[..4]))).collect();
+    voters.sort();
+    tracing::info!(
+        name: "bft.pq_stats", height, identity, signers = fat_pointer.certificate.len(), signer_ids = signer_ids.join(","), sig_tags = tags.join(","),
+        sig_bytes = sig_bytes.join(","), certificate_bytes = fat_pointer.certificate.serialized_size(),
+        sent_bytes, sent_messages, bare_vote_bytes = o.bare_votes.bytes, bare_votes = o.bare_votes.messages,
+        evidence_bytes = o.evidence.bytes, status_bytes = o.status.bytes, hello_bytes = o.hello.bytes,
+        received_bytes = m.received.bytes, received_messages = m.received.messages,
+        signatures, signing_us, signed_as_version, newest, cosignatures, cosignatures_verified, cosignatures_stripped, votes_refused, proposals_refused, evidence_bundles,
+        verified_voters = voters.join(","),
+    );
+}
+
+/// Independently sample best, then fin, for feedback trace bounds. These reads
+/// are not an atomic PoW view and do not describe a later signing moment.
+fn feedback_view(read_state: &ReadState) -> (Option<Hash>, Option<Hash>) {
+    (read_state.best_tip().map(|(_, hash)| hash), super::fin::fin().map(|(_, hash)| hash))
+}
+fn feedback_hash(hash: Option<Hash>) -> String {
+    hash.map_or_else(|| "-".to_owned(), |hash| hash.to_string())
+}
+fn feedback_reason(reason: TMStatusReason) -> String {
+    match reason {
+        TMStatusReason::None => "None".to_owned(),
+        TMStatusReason::NeedsBlock { hash } => format!("NeedsBlock:{}", Hash(hash.0)),
+        TMStatusReason::BftDropped => "BftDropped".to_owned(),
+        TMStatusReason::ValidatorUnreachable => "ValidatorUnreachable".to_owned(),
+        TMStatusReason::GenesisNotDerivable => "GenesisNotDerivable".to_owned(),
+        TMStatusReason::CertificateUnproven => "CertificateUnproven".to_owned(),
+    }
+}
+
+/// Tenderlink's validity answer for a proposal body, yes or no (#521); a "no" carries why, and a
+/// missing PoW block is queued for fetching ([`needs_pow_block`]). Runs on tenderlink's validator
 /// thread: it reads the BFT chain under its lock and the PoW chains through `read_state`.
-fn validate_d28_body(rules: &BftRules, read_state: &ReadState, bytes: &[u8]) -> (TMStatus, TMStatusReason) {
+fn validate_proposal_body(rules: &BftRules, read_state: &ReadState, bytes: &[u8]) -> (TMStatus, TMStatusReason) {
     if bft_is_dropped() {
         return (TMStatus::Fail, TMStatusReason::BftDropped);
     }
-    let Some(block) = tfc_from_canonical_bytes(bytes) else {
-        tracing::error!("D28 payload is not a canonically encoded TFC.");
+    let Some(block) = TFC::from_proposal_bytes(bytes) else {
+        tracing::error!("tenderlink payload is not a canonically encoded TFC with its parent's signatures.");
         return (TMStatus::Fail, TMStatusReason::None);
     };
     let chain = BFT_CHAIN.read().unwrap();
     rules.validate(&chain, read_state, &block)
 }
 
-fn bounded_d28_request(request: BftRequest, permit: tokio::sync::OwnedSemaphorePermit) -> BftRequest {
+fn bounded_request(request: BftRequest, permit: tokio::sync::OwnedSemaphorePermit) -> BftRequest {
     BftRequest::Bounded { request: Box::new(request), permit }
 }
 
@@ -732,11 +791,11 @@ fn send_request(request: BftRequest) -> bool {
 static BFT_REQUESTS_IN_FLIGHT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// How many requests tenderlink has sent the sync thread that it has not finished handling, plus
-/// a validation D28's validator thread has not answered yet. At
+/// a validation tenderlink's validator thread has not answered yet. At
 /// zero the node has answered everything the engine asked of it, so what the engine does next
 /// depends on the engine alone: a test waits for zero before it moves the clock on.
 pub fn bft_requests_in_flight() -> u32 {
-    BFT_REQUESTS_IN_FLIGHT.load(std::sync::atomic::Ordering::Acquire) + tenderlink::d28::validator::outstanding()
+    BFT_REQUESTS_IN_FLIGHT.load(std::sync::atomic::Ordering::Acquire) + tenderlink::engine::validator::outstanding()
 }
 
 /// Takes a request off [`BFT_REQUESTS_IN_FLIGHT`] when its handling ends, by any return.
@@ -784,15 +843,30 @@ pub async fn validate_tfc(block: TFC) -> Result<(TMStatus, TMStatusReason), Stri
     rx.await.map_err(|_| "new_network dropped the validate reply".to_string())
 }
 
-/// The TFC `bytes` encode, if they are that block's one canonical encoding.
-///
-/// Tenderlink certifies a hash of a proposal's raw bytes, but `store_decision` checks the hash of the
-/// block re-serialized. A proposal that parses but is not canonical (trailing bytes, for one)
-/// would be certified and then abort every node that reaches `store_decision`, so validation refuses it.
-pub(super) fn tfc_from_canonical_bytes(bytes: &[u8]) -> Option<TFC> {
-    let block = TFC::zcash_deserialize(bytes).ok()?;
-    let canonical = block.zcash_serialize_to_vec().ok()?;
-    (canonical == bytes).then_some(block)
+/// `block` with its parent pointer a certificate for the height below, keeping the hash, round and
+/// signers it can.
+#[cfg(test)]
+fn with_parent_certificate(mut block: TFC) -> TFC {
+    use zcash_primitives::bft::scheme::TaggedSignature;
+    let Some(parent) = block.height.0.checked_sub(1) else {
+        block.previous_block_fat_ptr = FatPointerToTFC::null();
+        block.set_parent_history(&History::new(Layer::Bft));
+        return block;
+    };
+    let pointer = &block.previous_block_fat_ptr;
+    let hash = match pointer.points_at_block_hash() {
+        TFCHash([0, ..]) => TFCHash([0x5a; 32]),
+        hash => hash,
+    };
+    let (round, certificate) = if parent == 0 {
+        (0, Certificate::EMPTY)
+    } else if pointer.certificate.is_empty() {
+        (0, Certificate::from_signers([(0, TaggedSignature::ed25519([3; 64]))]).unwrap())
+    } else {
+        (pointer.get_vote_template().round as u32 & (u32::MAX >> 1), pointer.certificate.clone())
+    };
+    block.previous_block_fat_ptr = FatPointerToTFC::from_parts(hash, BftHeight64(parent.into()), round, certificate);
+    block
 }
 
 /// Everything BFT needs from outside the state: the node's finalizer identity, where it listens,
@@ -800,8 +874,10 @@ pub(super) fn tfc_from_canonical_bytes(bytes: &[u8]) -> Option<TFC> {
 pub struct BftLaunch {
     pub max_bft_addresses: usize,
     /// How this node sends its proposals' bodies (`state.bft_payload_mode`).
-    pub payload_mode: tenderlink::d28::runtime::PayloadMode,
-    pub signing_key: ed25519_zebra::SigningKey,
+    pub payload_mode: tenderlink::engine::runtime::PayloadMode,
+    /// The node's hot keys, which name its identity: tenderlink signs with the version its roster seat
+    /// names and co-signs with the newest.
+    pub hot_keys: tenderlink::engine::HotKeys,
     /// `ip:port`. Once `network` is set, tenderlink speaks with the node's key on the node's
     /// port, and this matters only in that it must parse: tenderlink uses its endpoint's port
     /// alone.
@@ -810,12 +886,175 @@ pub struct BftLaunch {
     /// base protocol. Filled in by `new_network::sync`; `None` gives tenderlink a transport of
     /// its own, keyed by `public_address` as before.
     pub network: Option<BftNetwork>,
-    /// This node's D28 signing image, in its seed's directory (`d28_image::image_path_for_seed`),
+    /// This node's signing image, in its seed's directory (`signing_image::image_path_for_seed`),
     /// so the record of what the key signed stays with it.
     pub image_path: std::path::PathBuf,
+    /// The file each equivocation evidence bundle is appended to as tenderlink records it
+    /// (`KeyWatch::log_evidence_to`), so a restart loses none; `None` keeps them in memory only.
+    pub evidence_log: Option<std::path::PathBuf>,
+}
+
+/// How far above the hot-key version in force a node prepares a certificate
+/// ([`NodeFinalizerKeys::prepare_hot_key_certificate`]); node policy, not consensus.
+pub const HOT_KEY_VERSION_STEP_MAX: u64 = 1024;
+
+/// A node's finalizer keys on one chain, from its secret (PoC shortcut S5: the cold key lives on
+/// the node). The secret's cold seed gives the BLINCS cold key and, on the chain, the intent
+/// secret and so the identity (`zcash_primitives::bft::identity`); its hot keys derive from the
+/// secret by version.
+#[derive(Clone)]
+pub struct NodeFinalizerKeys {
+    /// What tenderlink signs with: the identity's hot keys, by version.
+    pub hot_keys: tenderlink::engine::HotKeys,
+    /// What certifies the hot keys: the custody of the BLINCS cold key, which signs requests
+    /// ([`NodeFinalizerKeys::prepare_hot_key_certificate`]). Another custody can sign them
+    /// instead.
+    pub cold_signer: Arc<zcash_primitives::bft::cold_sign::SeedColdSigner>,
+    /// The identity on `chain_id`, with the cold key's hash and the intent secret it commits to.
+    pub cold_identity: zcash_primitives::bft::identity::ColdIdentity,
+    /// The genesis block hash of the chain the identity is on, which certificates name.
+    pub chain_id: [u8; 32],
+}
+
+impl NodeFinalizerKeys {
+    /// The keys a node derives from `secret` on the chain `chain_id`
+    /// ([`NodeFinalizerKeys::from_secret_counted`] with no counter).
+    pub fn from_secret(secret: &[u8; 32], chain_id: [u8; 32]) -> NodeFinalizerKeys {
+        NodeFinalizerKeys::from_secret_counted(secret, chain_id, None)
+    }
+
+    /// The keys derived from `secret` on the chain `chain_id`: the cold key, the identity and hot
+    /// keys of [`zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME`], the only scheme a
+    /// certificate may name, from version 0. Making the cold key takes from about a second to about
+    /// five, by the machine's threads, and each hot key as long again when first used. The identity
+    /// grinds the intent secret (about a fifth of a second), unless `intent_counter` is the counter
+    /// an earlier grind found and its candidate passes the stamp
+    /// (`ColdIdentity::from_intent_counter`).
+    pub fn from_secret_counted(
+        secret: &[u8; 32],
+        chain_id: [u8; 32],
+        intent_counter: Option<u64>,
+    ) -> NodeFinalizerKeys {
+        let cold_key = zcash_primitives::bft::scheme::ColdSecretKey::from_cold_seed(&zcash_primitives::bft::hot_key::node_cold_seed(secret));
+        NodeFinalizerKeys::from_cold_key(secret, cold_key, chain_id, intent_counter)
+    }
+
+    /// [`NodeFinalizerKeys::from_secret_counted`] with the cold key `secret` derives (from
+    /// `zcash_primitives::bft::hot_key::node_cold_seed`) given, so a caller that kept its tree makes
+    /// it at once (`ColdSecretKey::from_cold_seed_and_tree`).
+    pub fn from_cold_key(
+        secret: &[u8; 32],
+        cold_key: zcash_primitives::bft::scheme::ColdSecretKey,
+        chain_id: [u8; 32],
+        intent_counter: Option<u64>,
+    ) -> NodeFinalizerKeys {
+        use zcash_primitives::bft::{cold_sign::SeedColdSigner, hot_key, identity::ColdIdentity};
+        let cold_seed = hot_key::node_cold_seed(secret);
+        let taken = intent_counter
+            .and_then(|counter| ColdIdentity::from_intent_counter(&cold_seed, &chain_id, &cold_key.public_key(), counter));
+        let cold_identity = taken.unwrap_or_else(|| ColdIdentity::derive(&cold_seed, &chain_id, &cold_key.public_key()));
+        // The identity hangs on the counter, so the operator sees which one the node took.
+        match (intent_counter, taken.is_some()) {
+            (Some(configured), true) => tracing::info!(name: "finalizer.intent_counter", configured, taken = true, counter = cold_identity.intent_counter),
+            (Some(configured), false) => tracing::warn!(name: "finalizer.intent_counter", configured, taken = false, counter = cold_identity.intent_counter,
+                "the configured intent counter's candidate fails the stamp on this chain, so the node ground its own"),
+            (None, _) => tracing::info!(name: "finalizer.intent_counter", taken = false, counter = cold_identity.intent_counter),
+        }
+        let cold_signer = SeedColdSigner::with_key(cold_seed, cold_key);
+        assert!(cold_signer.knows_identity(chain_id, cold_identity), "the identity was derived from this cold seed");
+        NodeFinalizerKeys {
+            hot_keys: tenderlink::engine::HotKeys::derived(cold_identity.identity, hot_key::NODE_HOT_KEY_SCHEME, hot_key::node_hot_key_seed(secret), 0),
+            cold_signer: Arc::new(cold_signer),
+            cold_identity,
+            chain_id,
+        }
+    }
+
+    pub fn identity(&self) -> PubKeyID {
+        PubKeyID(self.hot_keys.identity())
+    }
+
+    /// The request for the certificate of this node's hot key of `key_version` on its chain,
+    /// for the cold key's custody to sign, wherever it is kept. Refused unless `key_version` is
+    /// above the version the decided chain carries for this identity (any, while it carries none)
+    /// and at most [`HOT_KEY_VERSION_STEP_MAX`] above it (0 while none): versions only rise, so a
+    /// control client naming one far above, `u64::MAX` at worst, would leave the identity no
+    /// version to rotate to.
+    pub fn prepare_hot_key_certificate(&self, key_version: u64) -> Result<zcash_primitives::bft::cold_sign::ColdSignRequest, String> {
+        use zcash_primitives::bft::{cold_sign::{ColdSignRequest, ColdSigner}, hot_key::UnsignedHotKeyCertificate};
+        let in_force = self.hot_keys.published();
+        if in_force.is_some_and(|in_force| key_version <= in_force)
+            || key_version > in_force.unwrap_or(0).saturating_add(HOT_KEY_VERSION_STEP_MAX)
+        {
+            return Err(match in_force {
+                Some(in_force) => format!(
+                    "version {key_version} is refused: version {in_force} is in force, and the node certifies only a version above it, at most {HOT_KEY_VERSION_STEP_MAX} above"
+                ),
+                None => format!(
+                    "version {key_version} is refused: no version is in force, and the node certifies only a version from 0 to {HOT_KEY_VERSION_STEP_MAX}"
+                ),
+            });
+        }
+        let hot_key = self.hot_keys.public_key(key_version).ok_or_else(|| format!("no hot key of version {key_version}"))?;
+        Ok(ColdSignRequest::hot_key_certificate(UnsignedHotKeyCertificate {
+            chain_id: self.chain_id,
+            key_version,
+            hot_key,
+            cold_key: self.cold_signer.cold_key(),
+            intent_commitment: self.cold_identity.intent_commitment,
+        }))
+    }
+
+    /// The certificate `response` completes for `request`, if the response answers it and the
+    /// certificate passes the checks consensus makes on its own and speaks for this node's
+    /// identity. Taking it changes nothing the node signs with: the key co-signs once a decided BFT
+    /// block carries the certificate's PoW block (`publish_decided_hot_keys`), and signs once a
+    /// roster names it.
+    pub fn submit_cold_signed(
+        &self,
+        request: &zcash_primitives::bft::cold_sign::ColdSignRequest,
+        response: &zcash_primitives::bft::cold_sign::ColdSignResponse,
+    ) -> Result<zcash_primitives::bft::hot_key::HotKeyCertificate, String> {
+        use zcash_primitives::bft::cold_sign::ColdSigned;
+        let ColdSigned::HotKeyCertificate(certificate) = request.complete(response).map_err(|error| error.to_string())?;
+        certificate.check(&self.chain_id).map_err(|error| format!("the certificate is refused: {error}"))?;
+        if certificate.identity() != self.identity().0 {
+            return Err(format!("the certificate speaks for {}, not this node's {}", PubKeyID(certificate.identity()), self.identity()));
+        }
+        Ok(certificate)
+    }
+
+    /// The node's own cold key's response to `request` (PoC shortcut S5), given only for a request
+    /// this node prepares itself ([`NodeFinalizerKeys::prepare_hot_key_certificate`]): one that
+    /// certifies one of the node's own hot keys. Whoever can ask the node to sign can then have it
+    /// certify only keys the node holds, as with any custody that checks what it signs.
+    pub fn sign_own_cold_request(
+        &self,
+        request: &zcash_primitives::bft::cold_sign::ColdSignRequest,
+    ) -> Result<zcash_primitives::bft::cold_sign::ColdSignResponse, String> {
+        use zcash_primitives::bft::cold_sign::{ColdSignKind, ColdSigner};
+        let ColdSignKind::HotKeyCertificate(unsigned) = &request.kind;
+        if self.prepare_hot_key_certificate(unsigned.key_version).as_ref() != Ok(request) {
+            return Err(format!(
+                "the node's cold key signs only a request the node prepares, for one of its own hot keys; this one names another key as version {}",
+                unsigned.key_version
+            ));
+        }
+        self.cold_signer.sign_request(request).map_err(|error| error.to_string())
+    }
+
+    /// The certificate for this node's hot key of `key_version`, signed by the node's own cold key
+    /// (PoC shortcut S5): [`NodeFinalizerKeys::prepare_hot_key_certificate`],
+    /// [`NodeFinalizerKeys::sign_own_cold_request`], then [`NodeFinalizerKeys::submit_cold_signed`].
+    pub fn certify(&self, key_version: u64) -> Result<zcash_primitives::bft::hot_key::HotKeyCertificate, String> {
+        let request = self.prepare_hot_key_certificate(key_version)?;
+        let response = self.sign_own_cold_request(&request)?;
+        self.submit_cold_signed(&request, &response)
+    }
 }
 
 pub struct BftNetwork {
+    pub public_peer_policy: bool,
     pub transport: tenderlink::transport::SharedTransport,
     pub keypair: tenderlink::stp::IdentityKeyPair,
     pub port: u16,
@@ -864,7 +1103,7 @@ fn header_from_lrz(header: &BcBlockHeader) -> Result<Header, String> {
 }
 
 /// The `(nBits, time)` pairs the difficulty adjustment reads for the block above `snapshot`: the
-/// snapshot and its ancestors, nearest first, up to `POW_ADJUSTMENT_BLOCK_SPAN` of them or back to
+/// snapshot and its ancestors, nearest first, up to `MAX_POW_ADJUSTMENT_BLOCK_SPAN` of them or back to
 /// genesis. The walk follows each header's own parent hash, so it reads the snapshot's chain
 /// wherever that chain forks from the best one.
 fn difficulty_context_above(
@@ -872,7 +1111,7 @@ fn difficulty_context_above(
     snapshot_height: Height,
     mut header_of: impl FnMut(Hash) -> Option<Arc<Header>>,
 ) -> VecDeque<(CompactDifficulty, DateTime<Utc>)> {
-    let mut context = VecDeque::with_capacity(POW_ADJUSTMENT_BLOCK_SPAN + 1);
+    let mut context = VecDeque::with_capacity(MAX_POW_ADJUSTMENT_BLOCK_SPAN + 1);
     let mut cursor = snapshot_hash;
     let mut height = snapshot_height;
     loop {
@@ -881,7 +1120,7 @@ fn difficulty_context_above(
              the finalized tip, and the finalized state holds the rest",
         );
         context.push_back((header.difficulty_threshold, header.time));
-        if context.len() == POW_ADJUSTMENT_BLOCK_SPAN || height == Height(0) {
+        if context.len() == MAX_POW_ADJUSTMENT_BLOCK_SPAN || height == Height(0) {
             return context;
         }
         cursor = header.previous_block_hash;
@@ -912,7 +1151,7 @@ fn headers_meet_required_difficulty(
             return Err(format!("carried header {i} at height {}: {error}", height.0));
         }
         context.push_front((header.difficulty_threshold, header.time));
-        context.truncate(POW_ADJUSTMENT_BLOCK_SPAN);
+        context.truncate(MAX_POW_ADJUSTMENT_BLOCK_SPAN);
         previous_height = height;
     }
     Ok(())
@@ -961,17 +1200,11 @@ pub fn terminated_finalizers_at(
 /// Vote-namespacing domain separator for a BFT height: a flat blake3 hash of the scheduled
 /// slashforks whose `bft_certificate_height <= bft_height` (inclusive of a slashfork at
 /// `bft_height` itself), concatenated in canonical schedule order. An empty set yields
-/// `[0; 32]` (nil), so the no-slashfork case is a backwards-compatible no-op in tenderlink's
-/// signing. The real `bft_certificate_height`s in the schedule are non-decreasing (several rules
+/// `[0; 32]` (nil), which tenderlink signs with no suffix. The real `bft_certificate_height`s in the schedule are non-decreasing (several rules
 /// may share one certificate height), but PoW-only rules (`SlashForkConfig::NEVER`) can come
 /// between them. The filter therefore selects a subsequence, not a prefix, and must not stop at
 /// the first rule that fails it.
-///
-/// At a height that decides by the strict quorum (`strict_quorum_at`) the FeaturenetUpgrade2
-/// branch ID follows the slashforks. A finalizer still deciding on `2f+1` and one deciding on the
-/// strict quorum then sign under different namespaces and neither counts the other's votes, so
-/// the switch is a clean fork rather than a network whose halves decide on different quorums.
-pub fn namespace_for_bft_height(slashforks: &[SlashForkConfig], bft_height: BftHeight64, strict_quorum: bool) -> VoteNamespace {
+pub fn namespace_for_bft_height(slashforks: &[SlashForkConfig], bft_height: BftHeight64) -> VoteNamespace {
     let mut hasher = blake3::Hasher::new();
     let mut any = false;
     for hf in slashforks.iter().filter(|hf| hf.bft_certificate_height <= bft_height) {
@@ -980,27 +1213,12 @@ pub fn namespace_for_bft_height(slashforks: &[SlashForkConfig], bft_height: BftH
         hasher.update(&bytes);
         any = true;
     }
-    if strict_quorum {
-        hasher.update(&u32::from(BranchId::FeaturenetUpgrade2).to_le_bytes());
-        any = true;
-    }
     if any { VoteNamespace(hasher.finalize().into()) } else { VoteNamespace::NIL }
-}
-
-/// Whether the BFT height whose roster is the stake at the PoW block at `roster_snapshot_height`
-/// decides by the strict quorum and signs under FeaturenetUpgrade2's namespace. The roster for
-/// height `h` is the stake at the snapshot of block `h-1`, so every node answers this from
-/// decided chain data. Genesis has no roster snapshot: it is decided by construction.
-pub fn strict_quorum_at(network: &Network, roster_snapshot_height: Option<Height>) -> bool {
-    match roster_snapshot_height {
-        Some(height) => network.is_nu_active(NetworkUpgrade::FeaturenetUpgrade2, height.0.into()),
-        None => false,
-    }
 }
 
 /// What votes at `bft_height`: tenderlink's roster built from `stakes`, the stake at the snapshot
 /// of the block below, which sits at `roster_snapshot_height` (`None` for genesis); and the
-/// voting roster, with the height's namespace and quorum rule, that its certificates are checked
+/// voting roster, with the height's namespace, that its certificates are checked
 /// against. The snapshot height is also the finalized watermark the slashfork terminations use.
 pub fn roster_for_bft_height(
     network: &Network,
@@ -1011,19 +1229,17 @@ pub fn roster_for_bft_height(
 ) -> (Vec<SortedRosterMember>, VotingRoster) {
     let watermark = roster_snapshot_height.map_or(BlockHeight64(0), BlockHeight64::from);
     let terminated = terminated_finalizers_at(slashforks, bft_height, watermark);
-    let roster = tenderlink_roster_from_internal(stakes, &terminated);
-    let strict_quorum = strict_quorum_at(network, roster_snapshot_height);
+    let roster = tenderlink_roster_for(stakes, &terminated);
     let voting = VotingRoster {
         roster: roster[..roster.len().min(network.crosslink_parameters().active_roster_max_n)].to_vec(),
-        vote_namespace: namespace_for_bft_height(slashforks, bft_height, strict_quorum),
-        strict_quorum,
+        vote_namespace: namespace_for_bft_height(slashforks, bft_height),
     };
     (roster, voting)
 }
 
 /// Whether `fat_pointer` is a certificate for the block it names at `bft_height`, decided by
-/// `voting`: a precommit template at that height, signed by distinct members of the active roster
-/// in roster order whose stake reaches the height's quorum, each signature valid under the
+/// `voting`: a precommit template at that height, signed by the members of the active roster its
+/// signer bitmap names, whose stake reaches the quorum, each signature valid under the
 /// height's namespace. The nil roster decides only genesis, by construction, with no signatures
 /// at round 0.
 ///
@@ -1032,61 +1248,59 @@ pub fn roster_for_bft_height(
 /// requiring this node's round would refuse another honest node's certificate. The signatures
 /// bind whatever round the template names.
 ///
-/// Signer order is the order `round_data_to_fat_pointer` writes, so one pass with strictly
-/// increasing roster positions refuses duplicates, strangers and disorder together, and stops
-/// within the roster's length whatever the list holds.
+/// A bitmap names each position once, in roster order, so duplicates and disorder cannot be
+/// written; a bit at or past the active roster's end is refused. `voting` does not carry the
+/// network's roster cap, so that no bit is at or past the cap is the caller's check
+/// (`Certificate::fits_active_roster`): the consensus body check for a PoW block, and
+/// `CHECK_FITS_ROSTER`, `validate`'s previous-pointer check and `check_decided_height` in BFT.
 pub fn certificate_is_valid(fat_pointer: &FatPointerToTFC, bft_height: BftHeight64, voting: &VotingRoster) -> bool {
-    certificate_verdict(fat_pointer, bft_height, voting) == Verdict::Valid
+    // Only the genesis certificate names a quorum with nobody in it.
+    names_quorum(fat_pointer, bft_height, voting) && (fat_pointer.certificate.is_empty() || voting.signatures_are_valid(fat_pointer))
 }
 
-/// [certificate_is_valid], saying apart a certificate that is wrong from a hash-based one this
-/// node cannot judge yet ([super::zkp::certificate_verdict]): no signatures, and no proof held
-/// that covers it. Only a hash-based certificate is ever undetermined.
-pub fn certificate_verdict(fat_pointer: &FatPointerToTFC, bft_height: BftHeight64, voting: &VotingRoster) -> Verdict {
+/// Everything [`certificate_is_valid`] asks but that the signatures verify, which it leaves unread.
+pub(super) fn names_quorum(fat_pointer: &FatPointerToTFC, bft_height: BftHeight64, voting: &VotingRoster) -> bool {
     let vote = fat_pointer.get_vote_template();
     if vote.height != bft_height || !vote.typ {
-        return Verdict::Invalid;
-    }
-    if let Some(zk) = &fat_pointer.zk {
-        return super::zkp::certificate_verdict(fat_pointer, zk, bft_height, voting);
+        return false;
     }
     let active = &voting.roster[..];
     let total_stake: u64 = active.iter().map(|member| member.stake).sum();
     if total_stake == 0 {
-        return if bft_height == BftHeight64(0) && fat_pointer.signatures.is_empty() && vote.round == 0 {
-            Verdict::Valid
-        } else {
-            Verdict::Invalid
-        };
+        return bft_height == BftHeight64(0) && fat_pointer.certificate.is_empty() && vote.round == 0;
     }
     let mut signed_stake: u64 = 0;
-    let mut next = 0;
-    for signature in &fat_pointer.signatures {
-        let Some(offset) = active[next..].iter().position(|member| member.pub_key == signature.pub_key) else {
-            return Verdict::Invalid;
+    for position in fat_pointer.certificate.positions() {
+        let Some(member) = active.get(position) else {
+            return false;
         };
-        signed_stake = signed_stake.saturating_add(active[next + offset].stake);
-        next += offset + 1;
+        signed_stake = signed_stake.saturating_add(member.stake);
     }
-    if signed_stake < tenderlink::decision_threshold(total_stake, voting.strict_quorum) {
-        return Verdict::Invalid;
-    }
-    if fat_pointer.validate_signatures(&voting.vote_namespace) { Verdict::Valid } else { Verdict::Invalid }
+    signed_stake >= tenderlink::decision_threshold(total_stake)
 }
 
 /// Build the tenderlink consensus roster from the stored roster, excluding any finalizer in
 /// `terminated` (terminated by a user-led slashfork; see [`terminated_finalizers_at`]). Pass an
 /// empty set to build the roster unfiltered.
-pub fn tenderlink_roster_from_internal(
+///
+/// Each member signs with the hot key its snapshot names. A member with none, or with one that no
+/// certificate may name (`hot_key_is_usable`), has no seat (D7): nothing it
+/// signed could verify, or it would sign with a key the chain refuses.
+pub fn tenderlink_roster_for(
     vals: &[RosterMember],
     terminated: &HashSet<PubKeyID>,
 ) -> Vec<SortedRosterMember> {
     let mut ret: Vec<SortedRosterMember> = vals
         .iter()
-        .map(|v| SortedRosterMember {
-            pub_key: v.pub_key,
-            stake: v.voting_power,
-            cumulative_stake: 0,
+        .filter_map(|v| {
+            let published = v.hot_key.as_ref().filter(|published| zcash_primitives::bft::hot_key::hot_key_is_usable(&published.hot_key))?;
+            Some(SortedRosterMember {
+                hot_key: published.hot_key.clone(),
+                key_version: published.key_version,
+                pub_key: v.pub_key,
+                stake: v.voting_power,
+                cumulative_stake: 0,
+            })
         })
         .filter(|m| !terminated.contains(&m.pub_key))
         .collect();
@@ -1120,60 +1334,47 @@ pub fn fat_pointer_to_block_at_height(chain: &BftChain, one_based_height: u64) -
     }
 }
 
-/// The round data tenderlink keeps for an already-decided height, as the live path would have
-/// left it: precommit signatures placed by roster index, counts from the fat pointer, no proposal
-/// signatures and no valid round (-1), since a decision is its block and certificate only.
-fn decided_round_data(
-    block: &TFC,
-    fat_pointer: &FatPointerToTFC,
-    roster: Vec<SortedRosterMember>,
-    voting: &VotingRoster,
-    bft_height: BftHeight64,
-    active_roster_max_n: usize,
-) -> RoundData {
-    let mut round_data = RoundData::EMPTY;
-    round_data.msg_val_sigs = roster
-        .iter()
-        .map(|v| {
-            fat_pointer
-                .signatures
-                .iter()
-                .find(|s| s.pub_key == v.pub_key)
-                .map(|s| s.vote_signature)
-                .unwrap_or([0u8; 64])
-        })
-        .map(|s| {
-            [
-                (ValueId::NIL, TMSig::NIL),
-                (ValueId::from(fat_pointer.points_at_block_hash()), TMSig(s)),
-            ]
-        })
-        .collect();
-    round_data.msg_nil_sigs = vec![[TMSig::NIL; 2]; roster.len()];
-    round_data.roster = roster;
-    round_data.counts.precommits = fat_pointer.signatures.len() as u64;
-    round_data.counts.yes_precommits = fat_pointer.signatures.len() as u64;
-    round_data.proposal_valid_round = -1;
-    round_data.proposal = BlockValue(block.zcash_serialize_to_vec().unwrap());
-    round_data.proposal_id = ValueId::from(fat_pointer.points_at_block_hash());
-    round_data.height = bft_height;
-    round_data.round = fat_pointer.get_vote_template().round as u32;
-    round_data.vote_namespace = voting.vote_namespace;
-    round_data.strict_quorum = voting.strict_quorum;
-    round_data.active_roster_max_n = active_roster_max_n;
-    round_data
+/// Whether `child` names the TFC `parent` names by another vote or with other signers. Two null
+/// pointers are equal, so a null child of a null parent does not. The signatures are not compared: a
+/// block does not commit to them.
+pub fn names_parents_tfc_by_another_certificate(parent: &FatPointerToTFC, child: &FatPointerToTFC) -> bool {
+    child.points_at_block_hash() == parent.points_at_block_hash() && child.vote_and_signers() != parent.vote_and_signers()
 }
 
-/// Whether `child` names the TFC `parent` names with any other committed bytes: other signers,
-/// another round, another certificate form, anything. Two null pointers are equal, so a null child
-/// of a null parent is not.
-///
-/// The committed form is what block hashes bind ([FatPointerToTFC::write_committed]): a hash-based
-/// certificate without its signatures or aggregate proof. Comparing anything more would let one
-/// node refuse for good a block another node takes, because one of them holds it stripped.
-pub fn names_parents_tfc_with_other_bytes(parent: &FatPointerToTFC, child: &FatPointerToTFC) -> bool {
-    child.points_at_block_hash() == parent.points_at_block_hash()
-        && super::zkp::committed_bytes(child) != super::zkp::committed_bytes(parent)
+/// What the certificate `child` carries for its parent, the tip of `chain`, is worth. One without its
+/// signatures is as good as the certificate this node decided the tip by if it has the same vote and
+/// signers: they are known to have signed.
+fn judge_parent_certificate(chain: &BftChain, child: &TFC, parent_height: BftHeight64, parent_voting: &VotingRoster) -> Verdict {
+    let pointer = &child.previous_block_fat_ptr;
+    if !pointer.certificate.holds_signatures()
+        && names_quorum(pointer, parent_height, parent_voting)
+        && chain.tip.as_ref().is_some_and(|tip| tip.certificate.vote_and_signers() == pointer.vote_and_signers())
+    {
+        return Verdict::Valid;
+    }
+    judge(pointer, parent_height, parent_voting)
+}
+
+/// What the certificate a PoW block carries is worth, where `pointer` names the TFC this node decided
+/// at `index`. One without its signatures is judged as in [`judge_parent_certificate`].
+fn judge_pow_certificate(chain: &BftChain, pointer: &FatPointerToTFC, index: usize) -> Verdict {
+    let voting = chain.voting_rosters.get(index).expect("voting_rosters is indexed like blocks");
+    let verdict = judge(pointer, BftHeight64::from_index(index), voting);
+    if verdict == Verdict::Undetermined
+        && fat_pointer_to_block_at_height(chain, index as u64 + 1).is_some_and(|decided| decided.vote_and_signers() == pointer.vote_and_signers())
+    {
+        return Verdict::Valid;
+    }
+    verdict
+}
+
+/// Whether a PoW block with this pointer waits for a proof of its certificate or for its signatures.
+pub(super) fn waits_for_a_proof(chain: &BftChain, pointer: &FatPointerToTFC) -> bool {
+    !pointer.certificate.holds_signatures()
+        && chain
+            .hash_to_height
+            .get(&pointer.points_at_block_hash())
+            .is_some_and(|height| judge_pow_certificate(chain, pointer, height.index()) == Verdict::Undetermined)
 }
 
 pub(crate) fn trace_pointer(pointer: &FatPointerToTFC) -> String {
@@ -1194,6 +1395,8 @@ pub(crate) fn trace_pointer(pointer: &FatPointerToTFC) -> String {
 ///   `Some(Reject)`               => REJECT. Permanent and irreversible: the block is dropped and
 ///                                   every descendant queued behind it is orphaned. Only returned
 ///                                   on facts that are immutable and view-independent.
+///   `Some(RejectSignatures)`     => REJECT this copy of the block alone. Its hash does not cover the
+///                                   signatures that failed.
 ///   `Some(Accept { pos_payout })` => ACCEPT; `pos_payout` decides whether this block mints PoS
 ///                                   issuance (see the tail of this function).
 ///
@@ -1213,10 +1416,10 @@ pub fn admit_fat_pointer(
     let child_is_null = *child_fat_pointer == FatPointerToTFC::null();
 
     // PERMANENT, from the block's own height: where BFT is bootstrapped from the chain it does
-    // not exist at or below the activation height, so a pointer there can never resolve to a
+    // not exist at or below the finality height, so a pointer there can never resolve to a
     // legitimate block (see `BftBootstrap`).
-    if let Some(activation_height) = params.bootstrap.activation_height() {
-        if !child_is_null && pow_block_height.0 <= activation_height {
+    if let Some(finality_height) = params.bootstrap.finality_height() {
+        if !child_is_null && pow_block_height.0 <= finality_height {
             return Some(CrosslinkVerdict::Reject);
         }
     }
@@ -1228,12 +1431,10 @@ pub fn admit_fat_pointer(
         return Some(CrosslinkVerdict::Reject);
     }
 
-    // PERMANENT, decided purely from the two pointers' committed bytes: a block naming its
-    // parent's TFC carries its parent's pointer byte for byte. Pointers never go back, so on one
-    // chain every block naming a TFC is in one run, and every block of that run carries the same
-    // certificate. It runs before the certificate verdict and reads nothing a stripped copy lacks,
-    // so a certificate this node cannot judge yet never decides it.
-    if names_parents_tfc_with_other_bytes(parent_fat_pointer, child_fat_pointer) {
+    // PERMANENT, decided purely from the two pointers: a block naming its parent's TFC carries its
+    // parent's vote and signers. Pointers never go back, so on one chain every block naming a TFC is
+    // in one run, and every block of that run names the same quorum.
+    if names_parents_tfc_by_another_certificate(parent_fat_pointer, child_fat_pointer) {
         return Some(CrosslinkVerdict::Reject);
     }
 
@@ -1306,22 +1507,9 @@ pub fn admit_fat_pointer(
     // no longer decides it. The field stays so the gate can be re-enabled by uncommenting below.
     let pos_payout = true;
     if let Some(snapshot_hash) = snapshot_hash {
-        // Before FeaturenetUpgrade5, a certificate finalizing PoW height F may only be carried
-        // by a PoW block at F + sigma + 1 or above: the sigma carried headers F+1 ..= F+sigma,
-        // then the carrier. From FeaturenetUpgrade5 a block may carry a certificate of any
-        // depth, and the rules that read the snapshot never rely on that depth.
-        //
-        // PERMANENT once resolved, from immutable data: which PoW block a TFC finalizes is
-        // fixed by its bytes, that block's height is fixed by its own coinbase, and so is the
-        // height of the block carrying the pointer. An unresolved snapshot is not a failure --
-        // this node has simply not seen that PoW block yet -- so it defers, exactly as an
-        // unresolved BFT pointer does.
-        let snapshot_height = read_state.known_block(snapshot_hash)?.height;
-        let sigma = params.bc_confirmation_depth_sigma;
-        let gap = (pow_block_height.0 as u64).saturating_sub(snapshot_height.0 as u64);
-        if !read_state.network().is_nu_active(NetworkUpgrade::FeaturenetUpgrade5, pow_block_height.0.into()) && gap < sigma + 1 {
-            return Some(CrosslinkVerdict::Reject);
-        }
+        // An unresolved snapshot is not a failure: this node has simply not seen that PoW block
+        // yet, so it defers, exactly as an unresolved BFT pointer does.
+        read_state.known_block(snapshot_hash)?;
 
         // The Last Final Snapshot rule: `snapshot(LF(H)) ⪯bc H` (Rule 4 of Validity of proof-of-work blocks in the Trailing Finality ZIP). Without it
         // a block could carry a certificate finalizing a block on another branch, and the
@@ -1341,8 +1529,7 @@ pub fn admit_fat_pointer(
         // // needs. A block pays only when it ADVANCES finality (its certificate is a different BFT
         // // block than its parent's -- compared by the cert's identity, the TFC hash, since
         // // two honest nodes can carry different signature sets for the same decision) and does so
-        // // PROMPTLY (`gap <= sigma + FINALITY_LIVENESS_ALLOWANCE`; before FeaturenetUpgrade5 the
-        // // check above puts `gap >= sigma + 1`, so the payable window is exactly those few heights).
+        // // PROMPTLY (`gap <= sigma + FINALITY_LIVENESS_ALLOWANCE`).
         // //
         // // Both facts are objective functions of committed chain data, so every node reaches the
         // // same answer for the same block. See `FINALITY_LIVENESS_ALLOWANCE`.
@@ -1370,20 +1557,20 @@ pub fn admit_fat_pointer(
         // }
     }
 
-    // From FeaturenetUpgrade2 the pointer is a certificate and not only a hash: the votes that
-    // decided the block, checked against the roster, namespace and quorum of its height.
-    // PERMANENT when invalid: those are fixed by the decided chain, and the pointer by the block.
-    // Checked after every deferral above, so a deferred block is not verified again on each
-    // retry. A hash-based certificate without signatures that no proof this node holds covers
-    // defers: it is judged again on each retry, and the sync loop asks peers for proofs.
+    // The pointer is a certificate, not only a hash: the votes that decided the block, checked
+    // against the roster and namespace of its height. Whether its signers are a quorum is PERMANENT:
+    // the roster is fixed by the decided chain, and the signers by the block. The signatures are
+    // this copy's alone. Checked after every deferral above, so a deferred block is not verified
+    // again on each retry.
     if let Some(h) = child_index {
-        if read_state.network().is_nu_active(NetworkUpgrade::FeaturenetUpgrade2, pow_block_height.0.into()) {
-            let voting = chain.voting_rosters.get(h).expect("voting_rosters is indexed like blocks, and h resolved");
-            match certificate_verdict(child_fat_pointer, BftHeight64::from_index(h), voting) {
-                Verdict::Valid => {}
-                Verdict::Invalid => return Some(CrosslinkVerdict::Reject),
-                Verdict::Undetermined => return None,
-            }
+        let voting = chain.voting_rosters.get(h).expect("voting_rosters is indexed like blocks");
+        if !names_quorum(child_fat_pointer, BftHeight64::from_index(h), voting) {
+            return Some(CrosslinkVerdict::Reject);
+        }
+        match judge_pow_certificate(chain, child_fat_pointer, h) {
+            Verdict::Valid => {}
+            Verdict::Undetermined => return None,
+            Verdict::Invalid => return Some(CrosslinkVerdict::RejectSignatures),
         }
     }
 
@@ -1394,13 +1581,7 @@ pub fn admit_fat_pointer(
 /// best tip.
 ///
 /// Walks back from the tip to the highest TFC this PoW height may carry: one whose
-/// `do_not_include_until_bc_height` allows it, AND whose snapshot block is known here, AND, before
-/// FeaturenetUpgrade5, whose snapshot is deep enough to satisfy the depth rule admission
-/// enforces. The depth condition belongs here as much as in admission: admission rejects a
-/// violation PERMANENTLY, so handing the miner a too-new certificate produces a block that can
-/// never be committed and is re-mined forever. Being one PoW block behind the proposer is enough
-/// to reach that state -- this node can hold a decided TFC whose snapshot sits sigma below a tip
-/// it has not seen yet.
+/// `do_not_include_until_bc_height` allows it, AND whose snapshot block is known here.
 ///
 /// The miner's duty to name a TFC that satisfies the rules (Determinability in the Trailing Finality ZIP) adds the further condition: the cited block's
 /// snapshot has to lie on the chain the template extends, or Last Final Snapshot rejects the
@@ -1410,18 +1591,14 @@ pub fn admit_fat_pointer(
 /// the parent, and the template's chain contains the parent's -- so a template always has one.
 /// Falling back to it rather than to the null pointer also keeps the Extension rule satisfied,
 /// which reverting to null would not. The walk stops at the parent's TFC and takes the parent's
-/// committed pointer bytes for it, since admission rejects a block naming its parent's TFC with
-/// any others.
+/// pointer for it, since admission rejects a block naming its parent's TFC by any other certificate.
+/// `None` if this node holds the parent without its certificate's signatures: a block needs them.
 pub fn fat_pointer_for_template(
     chain: &BftChain,
-    params: &ZcashCrosslinkParameters,
     read_state: &ReadState,
     proposed_pow_height: BlockHeight64,
     parent_hash: Option<Hash>,
 ) -> Option<FatPointerToTFC> {
-    let sigma = params.bc_confirmation_depth_sigma;
-    let depth_required = !zcash_protocol::consensus::BlockHeight::try_from(proposed_pow_height)
-        .is_ok_and(|height| read_state.network().is_nu_active(NetworkUpgrade::FeaturenetUpgrade5, height));
     let parent_pointer = match parent_hash {
         Some(hash) => read_state.any_chain_citation(hash)?,
         None => FatPointerToTFC::null(),
@@ -1431,17 +1608,12 @@ pub fn fat_pointer_for_template(
     } else {
         chain.hash_to_height.get(&parent_pointer.points_at_block_hash()).map(|h| h.index())
     };
-    // Admission checks certificates from FeaturenetUpgrade2 on. A pointer handed out for a block
-    // that is not the tip is the next block's previous-block pointer, which was checked only if
-    // that block was proposed after the upgrade; one that fails would be refused for good.
-    let certificates_checked = zcash_protocol::consensus::BlockHeight::try_from(proposed_pow_height)
-        .is_ok_and(|height| read_state.network().is_nu_active(NetworkUpgrade::FeaturenetUpgrade2, height));
     let mut suitable_one_based_height = None;
     // Only the held blocks are tried. When none of them suits, the template is for a chain far
     // from the BFT tip, and it keeps its parent's pointer, as below.
     for (i, b) in chain.blocks.held().rev() {
-        // This node's certificate for the parent's TFC may hold other signatures than the
-        // parent's, which admission rejects for good, and anything older regresses.
+        // This node's certificate for the parent's TFC may have other signers than the parent's,
+        // which admission rejects for good, and anything older regresses.
         if Some(i) == parent_index {
             break;
         }
@@ -1449,8 +1621,7 @@ pub fn fat_pointer_for_template(
             continue;
         }
         let snapshot_hash = Hash(b.snapshot_block_hash().0);
-        let Some(known) = read_state.known_block(snapshot_hash) else { continue; };
-        if depth_required && known.height.0 as u64 + sigma + 1 > proposed_pow_height.0 {
+        if read_state.known_block(snapshot_hash).is_none() {
             continue;
         }
         let on_the_template_chain = match parent_hash {
@@ -1460,12 +1631,10 @@ pub fn fat_pointer_for_template(
             None => true,
         };
         if on_the_template_chain {
-            if certificates_checked {
-                let pointer = fat_pointer_to_block_at_height(chain, i as u64 + 1);
-                let voting = chain.voting_rosters.get(i).expect("voting_rosters is indexed like blocks");
-                if !pointer.is_some_and(|pointer| certificate_is_valid(&pointer, BftHeight64::from_index(i), voting)) {
-                    continue;
-                }
+            let pointer = fat_pointer_to_block_at_height(chain, i as u64 + 1);
+            let voting = chain.voting_rosters.get(i).expect("voting_rosters is indexed like blocks");
+            if !pointer.is_some_and(|pointer| certificate_is_valid(&pointer, BftHeight64::from_index(i), voting)) {
+                continue;
             }
             suitable_one_based_height = Some(i as u64 + 1);
             break;
@@ -1476,15 +1645,7 @@ pub fn fat_pointer_for_template(
             return Some(pointer);
         }
     }
-    // A parent that arrived stripped is passed on with this node's signatures for it when they
-    // commit to the same bytes, so peers without a proof can still check the block.
-    if parent_pointer.is_stripped() {
-        let held = parent_index.and_then(|i| fat_pointer_to_block_at_height(chain, i as u64 + 1));
-        if let Some(held) = held.filter(|held| !held.is_stripped() && !names_parents_tfc_with_other_bytes(&parent_pointer, held)) {
-            return Some(held);
-        }
-    }
-    Some(parent_pointer)
+    parent_pointer.certificate.holds_signatures().then_some(parent_pointer)
 }
 
 /// How an imported decision is answered: `Ok` once stored, or why it was not. Tenderlink's own
@@ -1494,7 +1655,7 @@ type ImportReply = tokio::sync::oneshot::Sender<Result<(), String>>;
 /// What [`BftRunner::check_decided_height`] made of a decision for a height this node decided.
 pub(super) enum DecidedCheck {
     /// The height is not decided here, or it is another genesis, which is derived and carries no
-    /// quorum to check.
+    /// quorum to check, or another block's certificate came without its signatures.
     NotChecked,
     /// The block this node decided there.
     Same,
@@ -1514,16 +1675,7 @@ pub(super) enum FeedOutcome {
     /// certificate names another block, or it is labelled with the wrong height), which no honest
     /// peer sends. Otherwise the refusal may be this node's own state disagreeing.
     Refused { why: String, peer_fault: bool },
-    /// Not stored, and not refused: a certificate it carries has had no signatures and no proof
-    /// this node holds covered it for `UNDETERMINED_WAIT`. Dropped from the fetch window so the
-    /// height is fetched again, perhaps with signatures; no peer is blamed.
-    Undetermined { why: String },
 }
-
-/// How long a fetched decision whose certificate is undetermined holds the next height in the
-/// fetch window before it is dropped and fetched again. A made-up certificate without signatures
-/// costs nothing to send, so without this one peer could hold the height for good.
-const UNDETERMINED_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Where a decision comes from. It sets which checks `BftRunner::store_decision` gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1532,7 +1684,7 @@ enum Source {
     Fetched,
     /// Supplied from outside (the test format's `LoadPoS`, an import file).
     Imported {
-        /// Require a quorum certificate even before FeaturenetUpgrade2.
+        /// Require a roster with stake.
         require_certificate: bool,
     },
     /// Decided by this node's tenderlink.
@@ -1553,7 +1705,7 @@ const CHECK_NAMES_BLOCK: Admission = 1 << 0;
 /// At a height already decided: the same block is decided already; another is checked as a
 /// conflicting quorum (`check_decided_height`).
 const CHECK_DECIDED_HEIGHT: Admission = 1 << 1;
-/// A decision waiting for its snapshot (parked) holds the next height.
+/// A parked decision, one waiting for its snapshot or its row, holds the next height.
 const CHECK_PARKED: Admission = 1 << 2;
 /// Genesis is derived from the chain, never fetched, unless BFT is supplied.
 const CHECK_GENESIS_NOT_FETCHED: Admission = 1 << 3;
@@ -1621,9 +1773,6 @@ enum RefusalKind {
     Refused,
     /// Cannot be settled yet (BFT dropped, a decision parked, validation failed for a reason that may pass later).
     NotYet,
-    /// A certificate it carries has no signatures and no proof this node holds covers it: not
-    /// wrong, only not judged yet.
-    NeedsProof,
 }
 
 impl Refusal {
@@ -1635,28 +1784,6 @@ impl Refusal {
     }
     fn not_yet(why: String) -> Self {
         Self { why, kind: RefusalKind::NotYet }
-    }
-    fn needs_proof(why: String) -> Self {
-        Self { why, kind: RefusalKind::NeedsProof }
-    }
-}
-
-/// A missing proof can arrive later. Return before caching the certificate in
-/// that case. Trusted legacy imports only require the original signature check.
-fn screen_certificate(fat_pointer: &FatPointerToTFC, height: BftHeight64, voting: &VotingRoster, quorum: bool) -> Result<(), Refusal> {
-    let verdict = if quorum {
-        certificate_verdict(fat_pointer, height, voting)
-    } else if fat_pointer.validate_signatures(&voting.vote_namespace) {
-        Verdict::Valid
-    } else {
-        Verdict::Invalid
-    };
-    match verdict {
-        Verdict::Valid => Ok(()),
-        Verdict::Invalid => Err(Refusal::refused(format!("the fat pointer is not a valid certificate for BFT height {height}"))),
-        Verdict::Undetermined => Err(Refusal::needs_proof(format!(
-            "the fat pointer for BFT height {height} has no signatures, and no proof this node holds covers it",
-        ))),
     }
 }
 
@@ -1672,7 +1799,7 @@ pub(super) fn decided_len() -> u64 {
 }
 
 /// The next height to decide: the decided chain's length, [`decided_len`].
-fn next_height() -> BftHeight64 {
+pub(super) fn next_height() -> BftHeight64 {
     BftHeight64(decided_len())
 }
 
@@ -1681,22 +1808,31 @@ fn next_height() -> BftHeight64 {
 pub(super) struct BftRunner {
     rt: tokio::runtime::Handle,
     snapshot_trace: Option<SnapshotTrace>,
-    /// The writer's read view, for the D28 validator thread: it validates off this thread.
+    /// The writer's read view, for the tenderlink validator thread: it validates off this thread.
     read_state: ReadState,
-    /// What judging a block depends on besides the chains; the D28 validator thread holds a copy.
+    /// What judging a block depends on besides the chains; the tenderlink validator thread holds a copy.
     pub(super) rules: BftRules,
     /// Held until BFT starts (a loaded chain, or the bootstrap genesis); `None` once tenderlink
     /// is spawned, or when this node runs no BFT at all.
     launch: Option<BftLaunch>,
-    /// A bootstrap genesis that has been decided but whose commit has not finished yet, so
+    /// The launch's hot keys, kept for as long as the node runs, so that their newest version
+    /// follows the decided chain before tenderlink starts and after (`publish_decided_hot_keys`).
+    hot_keys: Option<tenderlink::engine::HotKeys>,
+    /// How many verified co-signatures `bft.cosignatures_verified` last reported, so it reports
+    /// each time the count doubles.
+    cosignatures_logged: u64,
+    /// The id of a bootstrap genesis that has been decided but whose commit has not finished yet, so
     /// tenderlink cannot be started from it. Waiting on the reply here would freeze the sync
     /// thread, which is the only thread that can retry the commit.
-    pending_bootstrap: Option<PendingBootstrap>,
+    pending_bootstrap: Option<TFCHash>,
     /// A decision whose re-validation failed for a missing block (a reason that may pass later): its snapshot was here when
     /// tenderlink validated the proposal and has been dropped from the non-finalized state since.
     /// The decision is final either way, so it is retried at the start of every tick until the
-    /// snapshot is back, and answered only then.
+    /// snapshot is back, and answered only then. Also one of tenderlink's whose row could not be
+    /// written, retried at `row_retry_at`.
     pub(super) parked_decision: Option<ParkedDecision>,
+    /// When to try again to write the parked decision's row; `None` unless that is what failed last.
+    row_retry_at: Option<std::time::Instant>,
     /// Set while `tick` retries the parked decision, so only the first park is a warning.
     next_diagnostic: std::time::Instant,
     /// Set by the sync loop while peers hold many more decided heights than this node. It fetches
@@ -1705,13 +1841,18 @@ pub(super) struct BftRunner {
     /// Tenderlink was due to start while catching up, or at or below `start_floor`. It starts from
     /// the stored chain once neither holds.
     pub(super) spawn_deferred: bool,
-    /// The last height an import is loading, when that held D28 back: it starts only above it.
+    /// The height that held tenderlink back, an import's last or `signing_floor`: it starts only
+    /// above it.
     start_floor: Option<BftHeight64>,
-    /// This node held a D28 signing image beside its seed when it started, so it is never held
-    /// back while catching up: D28 resumes from its image. Without one (a new node, or one whose
+    /// The last height this node's key may have signed at under the height's present vote
+    /// namespace, in an image set aside when the slash fork rules changed
+    /// (`recover_from_changed_slashforks`).
+    signing_floor: Option<BftHeight64>,
+    /// This node held a signing image beside its seed when it started, so it is never held
+    /// back while catching up: tenderlink resumes from its image. Without one (a new node, or one whose
     /// key never signed) it is held back while catching up.
     has_signing_image: bool,
-    /// The lock on this node's D28 signing image (`d28_image::lock`), held from the start for as
+    /// The lock on this node's signing image (`signing_image::lock`), held from the start for as
     /// long as the node runs; `None` without a launch.
     image_lock: Option<Arc<std::fs::File>>,
     task: Option<tokio::task::JoinHandle<()>>,
@@ -1723,9 +1864,6 @@ pub(super) struct BftRunner {
     /// every PoW commit. Include the quorum requirement so a trusted legacy
     /// import can never screen a peer's certificate.
     screened_certificate: Option<(BftHeight64, bool, FatPointerToTFC)>,
-    /// The height whose fetched decision has an undetermined certificate, and since when
-    /// (`feed_fetched`).
-    undetermined_since: Option<(BftHeight64, std::time::Instant)>,
 }
 
 /// How many blocks the best chain holds above `snapshot`, read from what a state answers: its
@@ -1745,8 +1883,23 @@ fn best_chain_depth(
     tip_height.0.checked_sub(snapshot_height.0).map(u64::from)
 }
 
+/// Whether the best chain holds a snapshot `sigma` deep above the final one, so that BFT height
+/// `height` can decide something. The voting rule approves no valid proposal without one: a
+/// proposal's snapshot lies above the final one and, for a vote, `sigma` deep in the best chain.
+fn has_candidate(chain: &BftChain, best_tip: Option<Height>, sigma: u64, height: BftHeight64) -> bool {
+    // The chain has moved past the height tenderlink asks about.
+    if BftHeight64::from_index(chain.blocks.len()) != height {
+        return true;
+    }
+    let Some(deep) = best_tip.and_then(|tip| u64::from(tip.0).checked_sub(sigma)) else {
+        return false;
+    };
+    // An unknown final height rules nothing out.
+    chain.bft_final_snapshot().and_then(|s| s.height).is_none_or(|h| deep > u64::from(h.0))
+}
+
 /// The node's fixed BFT rules: what validating a block reads besides the BFT and PoW chains.
-/// Cloned into the D28 validator thread, which validates proposals off the sync thread.
+/// Cloned into the tenderlink validator thread, which validates proposals off the sync thread.
 #[derive(Clone)]
 pub(super) struct BftRules {
     network: Network,
@@ -1790,7 +1943,20 @@ impl BftRules {
     ///
     /// `withheld_at` is the snapshot and best tip this last reported withholding a vote at.
     fn votes_for(&self, read_state: &ReadState, block: &TFC, withheld_at: &mut Option<(Hash, Option<Hash>)>) -> bool {
+        // Before-fin is sampled before the actual best_tip read used below;
+        // it is not claimed to be atomic with that read or with signing.
+        let feedback_fin = network_trace::finality::feedback_enabled()
+            .then(|| super::fin::fin().map(|(_, hash)| hash));
         let Some(deepest) = block.headers.first() else {
+            if let Some(fin_before) = feedback_fin {
+                let best_before = read_state.best_tip().map(|(_, hash)| hash);
+                let (best_after, fin_after) = feedback_view(read_state);
+                network_trace::finality::feedback(|| format!(
+                    "Subjective {} - {} {} {} {} false",
+                    block.blake3_hash(), feedback_hash(best_before), feedback_hash(fin_before),
+                    feedback_hash(best_after), feedback_hash(fin_after),
+                ));
+            }
             return false;
         };
         let snapshot = Hash(deepest.prev_block.0);
@@ -1814,12 +1980,31 @@ impl BftRules {
                 best_tip,
             );
         }
+        if let Some(fin_before) = feedback_fin {
+            let (best_after, fin_after) = feedback_view(read_state);
+            network_trace::finality::feedback(|| format!(
+                "Subjective {} {} {} {} {} {} {votes}",
+                block.blake3_hash(), snapshot, feedback_hash(tip_hash), feedback_hash(fin_before),
+                feedback_hash(best_after), feedback_hash(fin_after),
+            ));
+        }
         votes
     }
 
     /// `validate`, for a caller that already has the block's hash: hashing re-serializes it.
     fn validate_with_hash(&self, chain: &BftChain, read_state: &ReadState, new_block: &TFC, new_block_hash: TFCHash) -> (TMStatus, TMStatusReason) {
+        let feedback_before = network_trace::finality::feedback_enabled().then(|| feedback_view(read_state));
         let result = self.check_tfc(chain, read_state, new_block, new_block_hash);
+        if let Some((best_before, fin_before)) = feedback_before {
+            let (best_after, fin_after) = feedback_view(read_state);
+            network_trace::finality::feedback(|| format!(
+                "Objective {new_block_hash} {} {} {} {} {} {:?} {}",
+                feedback_hash(new_block.headers.first().map(|header| Hash(header.prev_block.0))),
+                feedback_hash(best_before), feedback_hash(fin_before),
+                feedback_hash(best_after), feedback_hash(fin_after),
+                result.0, feedback_reason(result.1),
+            ));
+        }
         network_trace::ancestry::record(|| {
             let verdict = match &result {
                 (TMStatus::Pass, _) => "Accept",
@@ -1838,8 +2023,16 @@ impl BftRules {
     fn check_tfc(&self, chain: &BftChain, read_state: &ReadState, new_block: &TFC, new_block_hash: TFCHash) -> (TMStatus, TMStatusReason) {
         let fail = (TMStatus::Fail, TMStatusReason::None);
 
+        // Check the supported version before parent certificate or snapshot
+        // checks can defer the proposal.
+        if new_block.version != TFC_VERSION {
+            tracing::warn!(version = new_block.version, "unsupported TFC version");
+            return fail;
+        }
+
         // A block already decided at its height is valid there. Tenderlink asks this while it
-        // catches up behind decisions the sync loop fetched from peers.
+        // catches up behind decisions the sync loop fetched from peers. The hash covers the digest of
+        // the parent's signatures, so the block carries the ones checked when it was decided.
         if chain.hash_to_height.get(&new_block_hash) == Some(&BftHeight64::from(new_block.height)) {
             return (TMStatus::Pass, TMStatusReason::None);
         }
@@ -1858,10 +2051,10 @@ impl BftRules {
             }
         }
 
-        if !new_block.previous_block_fat_ptr.fits_active_roster(&self.params) {
+        if !new_block.previous_block_fat_ptr.certificate.fits_active_roster(&self.params) {
             tracing::warn!(
-                "Block's previous block fat pointer has {} signatures, more than the {} seats of the active roster",
-                new_block.previous_block_fat_ptr.signatures.len(),
+                "Block's previous block fat pointer has a signer bitmap naming positions {:?}, past the {} seats of the active roster",
+                new_block.previous_block_fat_ptr.certificate.positions().collect::<Vec<_>>(),
                 self.params.active_roster_max_n,
             );
             return fail;
@@ -1884,45 +2077,6 @@ impl BftRules {
             return fail;
         }
 
-        // From the first height under FeaturenetUpgrade2's rules, the previous-block pointer must
-        // be a certificate for the parent and not only its hash: once this block is decided, that
-        // pointer is what `fat_pointer_to_block_at_height` hands miners for the parent.
-        if let Some(parent_height) = bft_height.checked_sub(1) {
-            if self.next_voting_roster(chain).strict_quorum {
-                // The parent is a decided block, so its height indexes `blocks`.
-                let parent_voting = chain
-                    .voting_rosters
-                    .get(parent_height.index())
-                    .expect("voting_rosters is indexed like blocks, and the parent is decided");
-                match certificate_verdict(&new_block.previous_block_fat_ptr, parent_height, parent_voting) {
-                    Verdict::Valid => {}
-                    Verdict::Invalid => {
-                        tracing::warn!("TFC at height {} carries a previous-block pointer that is not a valid certificate", bft_height);
-                        return fail;
-                    }
-                    Verdict::Undetermined => return (TMStatus::Fail, TMStatusReason::NeedsProof),
-                }
-            }
-        }
-
-        let parent = chain.blocks.last();
-        let parent_version = parent.map_or(0, |p| p.version);
-        let parent_do_not_include = parent.map_or(BlockHeight64(0), |p| p.do_not_include_until_bc_height);
-
-        // Version must be monotonic non-decreasing along the chain. (All v1 blocks share
-        // version 1, so this holds trivially for existing history.)
-        if new_block.version < parent_version {
-            tracing::warn!("TFC version {} is below its parent's version {}", new_block.version, parent_version);
-            return fail;
-        }
-
-        // Without this cap one proposer could get a block above the version honest nodes
-        // propose decided, after which every honest proposal fails the check above.
-        if let Err(reason) = chain.checked_history(&self.network, new_block) {
-            tracing::warn!(reason, "invalid TFC certificate history");
-            return fail;
-        }
-
         // The proposal must carry exactly the slashforks this node has scheduled at this BFT
         // height -- byte-for-byte, in canonical (ascending pow_activation_height) order, and
         // none at all when none are scheduled -- and set its do_not_include_until_bc_height to
@@ -1938,28 +2092,16 @@ impl BftRules {
             .iter()
             .filter(|hf| hf.bft_certificate_height == bft_height)
             .collect();
-        {
-            let serialize = |hf: &SlashForkConfig| {
-                let mut bytes = Vec::new();
-                hf.zcash_serialize(&mut bytes).expect("serializing to a Vec is infallible");
-                bytes
-            };
-            let proposal_matches = new_block.slashforks.len() == scheduled_slashforks.len()
-                && new_block
-                    .slashforks
-                    .iter()
-                    .zip(scheduled_slashforks.iter())
-                    .all(|(carried, scheduled)| serialize(carried) == serialize(scheduled));
-            if !proposal_matches {
-                tracing::warn!(
-                    "TFC at height {} must carry exactly the {} scheduled slashfork(s) byte-for-byte in schedule order, but does not",
-                    bft_height, scheduled_slashforks.len(),
-                );
-                return fail;
-            }
+        if !carries_scheduled_slashforks(self.slashforks.rules(), new_block) {
+            tracing::warn!(
+                "TFC at height {} must carry exactly the {} scheduled slashfork(s) byte-for-byte in schedule order, but does not",
+                bft_height, scheduled_slashforks.len(),
+            );
+            return fail;
         }
 
-        // Rules are pow-sorted, so the last scheduled rule has the greatest activation.
+        // Rules are sorted by PoW activation, so the last scheduled rule fixes
+        // the required bound. Reject a mismatch before waiting for parent signatures.
         if let Some(last_scheduled) = scheduled_slashforks.last() {
             if new_block.do_not_include_until_bc_height != last_scheduled.pow_activation_height {
                 tracing::warn!(
@@ -1968,36 +2110,7 @@ impl BftRules {
                 );
                 return fail;
             }
-            // Separate error: the slashfork's PoW activation height must not regress the
-            // monotonic do_not_include_until_bc_height relative to the parent.
-            if last_scheduled.pow_activation_height < parent_do_not_include {
-                tracing::warn!(
-                    "Slashfork pow_activation_height {} at BFT height {} is below the parent's do_not_include_until_bc_height {}; the slashfork activation regresses do_not_include_until_bc_height",
-                    last_scheduled.pow_activation_height, bft_height, parent_do_not_include,
-                );
-                return fail;
-            }
         }
-
-        // Without a scheduled slashfork, do_not_include_until_bc_height must equal the parent's,
-        // as honest proposers set it. Allowing it only to rise would let one proposer raise it
-        // to u64::MAX, after which no PoW block could point at BFT again and the next slashfork
-        // block would fail as a regression. (v1 blocks use the implicit value 0, so this holds
-        // for existing history.)
-        if scheduled_slashforks.is_empty() && new_block.do_not_include_until_bc_height != parent_do_not_include {
-            tracing::warn!(
-                "TFC do_not_include_until_bc_height {} differs from its parent's {} with no slashfork scheduled",
-                new_block.do_not_include_until_bc_height, parent_do_not_include,
-            );
-            return fail;
-        }
-
-        // The parent bft-block's snapshot; Linearity compares it against this block's snapshot
-        // below. A parent carrying no headers is a placeholder from out-of-order ingest and
-        // names no snapshot.
-        let parent_snapshot_hash = parent
-            .filter(|p| !p.headers.is_empty())
-            .map(|p| Hash(p.snapshot_block_hash().0));
 
         // Tail Confirmation (Trailing Finality ZIP): `headers_bc` is a sigma-header proof-of-work
         // tail on the snapshot. The rule is objective -- it says nothing about this validator's
@@ -2029,8 +2142,8 @@ impl BftRules {
         // decided bft-block could never download an orphaned tail, and every bc-block whose fat
         // pointer names that bft-block would stay deferred.
         //
-        // This runs before the snapshot lookup, which may ask peers for the snapshot: a tail
-        // that fails on its own headers is refused without asking for anything.
+        // Trailing Finality makes an intrinsic failure final even when chain data is missing.
+        // Do this before the parent certificate and snapshot checks can defer the verdict.
         let network = read_state.network();
         for (i, header) in new_block.headers.iter().enumerate() {
             if let Err(reason) = header_pow_is_valid(header, network) {
@@ -2039,6 +2152,72 @@ impl BftRules {
             }
         }
 
+        // The previous-block pointer must be a certificate for the parent and not only its hash:
+        // once this block is decided, that pointer is what `fat_pointer_to_block_at_height` hands
+        // miners for the parent.
+        if let Some(parent_height) = bft_height.checked_sub(1) {
+            // The parent is a decided block, so its height indexes `blocks`.
+            let parent_voting = chain
+                .voting_rosters
+                .get(parent_height.index())
+                .expect("voting_rosters is indexed like blocks, and the parent is decided");
+            match judge_parent_certificate(chain, new_block, parent_height, parent_voting) {
+                Verdict::Valid => {}
+                Verdict::Undetermined => return (TMStatus::Fail, TMStatusReason::CertificateUnproven),
+                Verdict::Invalid => {
+                    tracing::warn!("TFC at height {} carries a previous-block pointer that is not a valid certificate", bft_height);
+                    return fail;
+                }
+            }
+        }
+
+        let parent = chain.blocks.last();
+        let parent_version = parent.map_or(0, |p| p.version);
+        let parent_do_not_include = parent.map_or(BlockHeight64(0), |p| p.do_not_include_until_bc_height);
+
+        // Version must be monotonic non-decreasing along the chain.
+        if new_block.version < parent_version {
+            tracing::warn!("TFC version {} is below its parent's version {}", new_block.version, parent_version);
+            return fail;
+        }
+
+        // Without this cap one proposer could get a block above the version honest nodes
+        // propose decided, after which every honest proposal fails the check above.
+        if let Err(reason) = chain.checked_history(new_block) {
+            tracing::warn!(reason, "invalid TFC certificate history");
+            return fail;
+        }
+
+        // A scheduled activation must also preserve the parent's bound.
+        if let Some(last_scheduled) = scheduled_slashforks.last() {
+            if last_scheduled.pow_activation_height < parent_do_not_include {
+                tracing::warn!(
+                    "Slashfork pow_activation_height {} at BFT height {} is below the parent's do_not_include_until_bc_height {}; the slashfork activation regresses do_not_include_until_bc_height",
+                    last_scheduled.pow_activation_height, bft_height, parent_do_not_include,
+                );
+                return fail;
+            }
+        }
+
+        // Without a scheduled slashfork, do_not_include_until_bc_height must equal the parent's,
+        // as honest proposers set it. Allowing it only to rise would let one proposer raise it
+        // to u64::MAX, after which no PoW block could point at BFT again and the next slashfork
+        // block would fail as a regression.
+        if scheduled_slashforks.is_empty() && new_block.do_not_include_until_bc_height != parent_do_not_include {
+            tracing::warn!(
+                "TFC do_not_include_until_bc_height {} differs from its parent's {} with no slashfork scheduled",
+                new_block.do_not_include_until_bc_height, parent_do_not_include,
+            );
+            return fail;
+        }
+
+        // The parent bft-block's snapshot; Linearity compares it against this block's snapshot
+        // below. A parent carrying no headers is a placeholder from out-of-order ingest and
+        // names no snapshot.
+        let parent_snapshot_hash = parent
+            .filter(|p| !p.headers.is_empty())
+            .map(|p| Hash(p.snapshot_block_hash().0));
+
         // The `snapshot` this proposal finalizes: the parent of the deepest carried header.
         let new_final_hash = Hash(new_block.snapshot_block_hash().0);
         let Some(snapshot) = read_state.known_block(new_final_hash) else {
@@ -2046,18 +2225,11 @@ impl BftRules {
             return needs_pow_block(new_final_hash);
         };
 
-        // From FeaturenetUpgrade2 each header must also carry the difficulty its position
-        // requires, read from the snapshot's own ancestry, so the check stays objective.
-        {
-            use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade, Parameters as _};
-            if network.is_nu_active(NetworkUpgrade::FeaturenetUpgrade2, BlockHeight::from(snapshot.height.0)) {
-                if let Err(reason) =
-                    carried_headers_meet_required_difficulty(read_state, new_final_hash, snapshot.height, &new_block.headers)
-                {
-                    tracing::warn!("TFC fails Tail Confirmation: {reason}");
-                    return fail;
-                }
-            }
+        // Each header must also carry the difficulty its position requires, read from the
+        // snapshot's own ancestry, so the check stays objective.
+        if let Err(reason) = carried_headers_meet_required_difficulty(read_state, new_final_hash, snapshot.height, &new_block.headers) {
+            tracing::warn!("TFC fails Tail Confirmation: {reason}");
+            return fail;
         }
 
         // Strict Linearity (Trailing Finality ZIP): `snapshot(parent(B)) ≺bc snapshot(B)`. With BFT
@@ -2098,20 +2270,18 @@ impl BftRules {
     /// height (h1), which every node constructs identically from its own PoW chain instead of
     /// receiving.
     ///
-    /// It is shaped exactly as a proposer would shape it -- v2, the sigma confirmation headers
+    /// It is shaped exactly as a proposer would shape it -- the sigma confirmation headers
     /// above h1, any slashforks scheduled at BFT height 0 -- so `validate` accepts it unchanged.
     /// Its fat pointer names the block at height 0, round 0, and carries no signatures: the
     /// validator set for genesis is nil and the decision is valid by construction. BFT height 1
     /// is the first real decision, and its previous-block pointer is this one.
     ///
     /// None until the chain has the headers (the caller only asks once the tip is at or past the
-    /// activation height, where h1 is finalized-by-depth, so the headers are the same on every
-    /// node).
+    /// finality height, more than the network's `finality_wait` above h1, so that the headers are
+    /// the same on every node).
     fn build_bootstrap_genesis(&self, read_state: &ReadState) -> Option<(TFC, FatPointerToTFC)> {
         let params = &self.params;
-        let BftBootstrap::FromChain { roster_height, .. } = params.bootstrap else {
-            return None;
-        };
+        let roster_height = params.bootstrap.roster_height()?;
         // h1 is the snapshot, so the carried headers are the sigma blocks above it:
         // h1+1 ..= h1+sigma (see TFC).
         let mut headers: Vec<BcBlockHeader> = Vec::with_capacity(params.bc_confirmation_depth_sigma as usize);
@@ -2127,37 +2297,17 @@ impl BftRules {
             .cloned()
             .collect();
         let do_not_include = scheduled_slashforks.last().map_or(BlockHeight64(0), |last| last.pow_activation_height);
-        let block = match TFC::new(params, TFC_VERSION_SLASHFORKS, BftHeight(0), FatPointerToTFC::null(), headers, scheduled_slashforks, do_not_include) {
+        let mut block = match TFC::new(params, TFC_VERSION, BftHeight(0), FatPointerToTFC::null(), headers, scheduled_slashforks, do_not_include) {
             Ok(block) => block,
             Err(e) => {
                 tracing::error!("Unable to build the bootstrap genesis TFC: {:?}", e);
                 return None;
             }
         };
-        let fat_pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(0), 0, &[]);
+        block.set_parent_history(&History::new(Layer::Bft));
+        let fat_pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(0), 0, Certificate::EMPTY);
         Some((block, fat_pointer))
     }
-}
-
-/// The BFT height after the last of `rounds`: where tenderlink starts when it is given them.
-fn height_after(rounds: &[RoundData]) -> BftHeight64 {
-    rounds.last().map_or(BftHeight64(0), |round| round.height.next())
-}
-
-/// The round that decided `height`, as tenderlink holds it: the stored decision, voted on by
-/// `voting`. Its roster is the active one, which is all of a roster tenderlink reads. `None` when
-/// the height is not stored.
-fn stored_round(db: &ZebraDb, voting: &VotingRoster, height: BftHeight64, active_roster_max_n: usize) -> Option<RoundData> {
-    let StoredDecision { block, fat_pointer } = db.bft_decision(BftHeight::try_from(height).ok()?)?;
-    Some(decided_round_data(&block, &fat_pointer, voting.roster.clone(), voting, height, active_roster_max_n))
-}
-
-/// The round that decided `height`, read back for tenderlink when it no longer holds it: a peer
-/// that far behind is still sent the rounds it lacks.
-fn fetch_decided_round(height: BftHeight64, active_roster_max_n: usize) -> Option<RoundData> {
-    let voting = Arc::clone(BFT_CHAIN.read().unwrap().voting_rosters.get(height.index())?);
-    let db = BFT_DB.read().unwrap();
-    stored_round(db.as_ref()?, &voting, height, active_roster_max_n)
 }
 
 /// The newest decided tip whose decision is stored: what tenderlink follows, read on its own task
@@ -2165,6 +2315,24 @@ fn fetch_decided_round(height: BftHeight64, active_roster_max_n: usize) -> Optio
 /// lowers it; `restore` replaces it with the chain it rebuilt, while tenderlink is not running.
 static DECIDED_TIP: LazyLock<tokio::sync::watch::Sender<Option<Arc<DecidedTip>>>> =
     LazyLock::new(|| tokio::sync::watch::channel(None).0);
+
+/// The finalizers who would vote if the next decision named our best PoW tip, each with the hot key
+/// that roster would seat it with, and that tip and BFT height. It holds every stake change and hot
+/// key already mined, so it shows a finalizer joining the roster before any decision seats it. The
+/// prospective BFT height also selects slashfork exclusions.
+static NEXT_ROSTER: Mutex<Option<((Hash, BftHeight64), Arc<[(PubKeyID, tenderlink::engine::PublicKey)]>)>> = Mutex::new(None);
+
+fn publish_next_roster(rules: &BftRules, read_state: &ReadState, block_writer: &WriteBlockWorkerTask) {
+    let Some((height, hash)) = read_state.best_tip() else { return };
+    let bft_height = next_height().next();
+    let key = (hash, bft_height);
+    if NEXT_ROSTER.lock().unwrap().as_ref().is_some_and(|(at, _)| *at == key) {
+        return;
+    }
+    let Ok(snapshot) = snapshot_roster(block_writer, hash) else { return };
+    let (_, voting) = roster_for_bft_height(&rules.network, rules.slashforks.rules(), &snapshot.stakes, bft_height, Some(height));
+    *NEXT_ROSTER.lock().unwrap() = Some((key, voting.roster.iter().map(|m| (m.pub_key, m.hot_key.clone())).collect()));
+}
 
 /// Notified at each published decided tip: how the STP visualizer feed learns of a new BFT
 /// decision without polling.
@@ -2213,7 +2381,6 @@ fn host_tip_of(tip: &DecidedTip) -> tenderlink::HostTip {
         certificate: tip.certificate.clone(),
         next_roster: tip.next_roster.clone(),
         next_vote_namespace: tip.next_voting.vote_namespace,
-        next_strict_quorum: tip.next_voting.strict_quorum,
     }
 }
 
@@ -2230,7 +2397,7 @@ pub fn push_candidate(block: TFC, fat_pointer: FatPointerToTFC) -> bool {
 }
 
 /// Assumption, kept by `store_decision` and `restore`: a published tip's decision is stored, so
-/// tenderlink can read the tip's round back (`fetch_decided_round`) once it takes the tip.
+/// the TFC and certificate a tip names can be read back from the store.
 const ASSUME_TIP_PUBLISHED_AFTER_ROW: () = ();
 
 /// Assumption, kept by `store_decision`: a decision's row is written before the decision is
@@ -2238,6 +2405,11 @@ const ASSUME_TIP_PUBLISHED_AFTER_ROW: () = ();
 /// 0 to the tip with no gap, and nothing the chain in memory shows (to the RPC, the GUI or peers'
 /// `BFT_STATUS`) is missing from disk.
 const ASSUME_ROW_BEFORE_APPLY: () = ();
+
+/// How long a decision whose row could not be written waits before `tick` tries again. A try checks
+/// every signature and makes a synced write on the sync thread, whose ticks can be milliseconds
+/// apart.
+const ROW_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Decision row writes still to fail, for the test format's `BFT_FAIL_DECISION_WRITES`.
 static FAILING_DECISION_WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -2352,7 +2524,7 @@ fn apply_decision(
         format!(
             "BFT {} {block_hash} {snapshot} {} {} {} {}",
             height.0, held.version, super::fin::trace_certificate(&held.previous_block_fat_ptr),
-            super::fin::trace_history(chain.certificate_history.as_ref()),
+            super::fin::trace_history(&chain.certificate_history),
             hex::encode(held.fat_pointer_history_root),
         )
     });
@@ -2384,16 +2556,14 @@ fn apply_decision(
         // branch above replaces it wholesale. Carrying over is implicit: `roster` is deliberately
         // NOT written here.
         //
-        // A present but incorrect zero-stake aggregate can still indicate a torn stake cache.
         // Missing aggregates are refused before reaching here (except dropped historical replay).
-        // `zebrad --fixup-db-stake` remains the offline repair path.
         if chain.roster.iter().any(|val| val.voting_power > 1) {
             tracing::warn!(
                 "No aggregated stakes for BFT height {} (snapshot {:?}); carrying the previous \
                  roster forward as a ghost roster ({} finalizers) until a new bond \
                  establishes a consistent stake set. Expected when every bond has been \
-                 unbonded. If it persists once new bonds exist the stake cache may be torn \
-                 -- stop the node and run `zebrad --fixup-db-stake` to repair it.",
+                 unbonded. If it persists once new bonds exist, the state cache is damaged: \
+                 stop the node, delete the cache and sync again.",
                 insert_i, final_snapshot, chain.roster.len(),
             );
         }
@@ -2460,6 +2630,121 @@ fn links_to_tip(chain: &BftChain, block: &TFC) -> bool {
     block.previous_block_fat_ptr.points_at_block_hash() == chain.tip_block_hash()
 }
 
+/// Warns, as BFT starts, when the hot key the best chain last published for this node's identity is
+/// not the one the node derives for that version: once a roster names that key the node would
+/// observe and sign nothing: a node started from another secret than the one that certified it,
+/// for one.
+fn warn_if_published_hot_key_is_not_derived(read_state: &ReadState, hot_keys: &tenderlink::engine::HotKeys) {
+    let identity = PubKeyID(hot_keys.identity());
+    let Some(published) = read_state.published_hot_key(&identity) else {
+        return;
+    };
+    let derived = hot_keys.public_key(published.key_version);
+    if derived.as_ref() != Some(&published.hot_key) {
+        tracing::warn!(
+            name: "bft.hot_key_not_derived",
+            identity = %identity,
+            key_version = published.key_version,
+            published = ?published.hot_key.scheme(),
+            derived = ?derived.as_ref().map(|key| key.scheme()),
+            "the chain names a hot key for this node's identity that this node does not derive: it will sign nothing while a roster names it",
+        );
+    }
+}
+
+/// The newest hot key of each staked identity that the decided BFT chain carries: those in force
+/// at the newest PoW block whose header the decided tip holds (the top of the σ confirmations above
+/// its snapshot), from that block's stake aggregate. With no decided tip, those the finalized
+/// state holds. `None` when the tip's top block, or its aggregate, is not held here (a decision
+/// fetched or imported while PoW lags): the caller keeps the keys it had rather than switch to
+/// another set than its peers hold at the height (`ASSUME_DECIDED_TOP_HELD`).
+///
+/// Why the decided chain and not the best chain or the finalized state. The roster for BFT height
+/// `h` names the keys in force at the snapshot decision `h - 1` finalizes, so a key is co-signed
+/// with only between some node seeing its certificate and the decision that finalizes its block.
+/// The best chain differs between nodes in that window, so a co-signature one node makes another
+/// strips, and refusing by it would refuse the owner. The finalized state leaves no window at all:
+/// the decision that finalizes the certificate's block is the one whose roster names the key.
+/// What a decided block carries is the same on every node that decided it, and its headers were
+/// checked against PoW blocks that node held, so co-signing, checking co-signatures and refusing
+/// all read one set of keys from the window's second half: from the first decision whose headers
+/// reach the certificate's block to the one whose snapshot does.
+///
+/// With the keys, the first BFT height whose votes they check: the one above the decided tip.
+fn decided_hot_keys(block_writer: &WriteBlockWorkerTask) -> Option<(BftHeight64, Vec<(PubKeyID, zcash_primitives::bft::hot_key::PublishedHotKey)>)> {
+    let (from_height, carried) = {
+        let chain = BFT_CHAIN.read().unwrap();
+        let tip = chain.tip.as_ref();
+        let carried = tip
+            .and_then(|tip| decided_block(&chain, tip.height.index()))
+            .and_then(|block| block.headers.last().map(|header| Hash(BlockHash::from_header_data(header).0)));
+        (tip.map_or(BftHeight64(0), |tip| tip.height.next()), carried)
+    };
+    let Some(top) = carried else {
+        return Some((from_height, block_writer.finalized_state.db.all_finalizer_hot_keys()));
+    };
+    let aggregate = match block_writer.non_finalized_state.find_chain(|chain| chain.contains_block_hash(top)) {
+        Some(chain) => chain.aggregated_snapshot_at(top),
+        None => block_writer.finalized_state.db.aggregated_snapshot(&top),
+    };
+    aggregate.map(|AggregatedStakes(_, hot_keys)| {
+        (from_height, hot_keys.into_iter().filter_map(|(identity, hot_key)| Some((identity, hot_key.kept()?.clone()))).collect())
+    })
+}
+
+/// Assumption, kept where this node decides a height itself (it validated the proposal, so it
+/// holds the PoW blocks its headers name) and otherwise only approximately: the decided tip's top
+/// block, and its stake aggregate, are held here. When they are not, `publish_decided_hot_keys`
+/// keeps the previous keys, and this node may co-sign, strip or refuse differently from its peers
+/// at that height until the block arrives (each a lost vote at most, never a validity change).
+const ASSUME_DECIDED_TOP_HELD: () = ();
+
+/// Tells this node's tenderlink runtime, through its keys' watch, the newest hot key of each identity
+/// that the decided chain carries (`decided_hot_keys`), which co-signatures are checked against
+/// and old-key votes refused by (PoC shortcut S7); makes this node's own newest hot key, which it
+/// co-signs with, the one that set holds for its identity (`own`); and logs the count of verified
+/// co-signatures each time it doubles.
+///
+/// Called as each decision is applied, before its tip is published to tenderlink, so the engine
+/// takes the next height with that height's keys on every node; and on every tick, which repeats
+/// it. Signing a certificate, or mining it, moves nothing.
+fn publish_decided_hot_keys(block_writer: &WriteBlockWorkerTask, own: Option<&tenderlink::engine::HotKeys>, cosignatures_logged: &mut u64) {
+    // Without keys of its own the node runs no tenderlink runtime, so nothing co-signs or checks.
+    let Some(own) = own else { return };
+    let () = ASSUME_DECIDED_TOP_HELD;
+    let Some((from_height, hot_keys)) = decided_hot_keys(block_writer) else {
+        tracing::debug!("the decided tip's top PoW block or its stake aggregate is not held: the hot keys tenderlink co-signs and refuses by stay as they were");
+        return;
+    };
+    let published = hot_keys.iter().find(|(identity, _)| identity.0 == own.identity()).map(|(_, hot_key)| hot_key);
+    if let Some(before) = own.follow_published(published.map(|hot_key| (hot_key.key_version, &hot_key.hot_key))) {
+        let tip_height = block_writer.non_finalized_state.best_chain()
+            .map(|chain| chain.non_finalized_tip_height())
+            .or_else(|| block_writer.finalized_state.db.finalized_tip_height());
+        tracing::info!(
+            name: "bft.hot_key_newest",
+            identity = %PubKeyID(own.identity()),
+            before,
+            newest = own.newest(),
+            published = ?published.map(|hot_key| hot_key.key_version),
+            tip_height = tip_height.map_or(0, |height| height.0),
+            bft_height = BFT_CHAIN.read().unwrap().tip.as_ref().map_or(0, |tip| tip.height.0),
+            "this node's newest hot key, which it co-signs with while its roster names an older one, follows what the decided chain carries for its identity",
+        );
+    }
+    let watch = own.watch();
+    watch.set_published_hot_keys(
+        from_height,
+        hot_keys.into_iter().map(|(identity, hot_key)| (identity.0, hot_key.key_version, hot_key.hot_key)),
+    );
+    let verified = watch.cosignatures_verified();
+    if verified > 0 && verified >= 2 * *cosignatures_logged {
+        *cosignatures_logged = verified;
+        let stripped = watch.cosignatures_stripped();
+        tracing::info!(name: "bft.cosignatures_verified", count = verified, stripped, "co-signatures verified under published hot keys, and received ones dropped for not verifying");
+    }
+}
+
 /// The exact snapshot and its available aggregate, resolved together from the live writer.
 /// An empty aggregate or one with zero-power entries is known, unlike a missing aggregate.
 struct SnapshotRoster {
@@ -2472,6 +2757,13 @@ fn snapshot_height(block_writer: &WriteBlockWorkerTask, snapshot: Hash) -> Optio
         .or_else(|| block_writer.finalized_state.db.height(snapshot))
 }
 
+/// Assumption: the slash forks in force for a roster leave out at most `active_roster_max_n` of
+/// the `2 * active_roster_max_n` finalizers whose key a snapshot row keeps (`snapshot_hot_keys`).
+/// The row is the same on every node, whatever slash forks it is configured with, and a roster
+/// built from it then seats only finalizers whose key it keeps, so it is exact. Slash forks that
+/// leave out more can leave a seat to a finalizer whose row holds its key's version alone, which
+/// then has no seat, and the roster is short of the one the full keys would give.
+const ASSUME_SLASH_FORKS_LEAVE_KEPT_KEYS_FOR_A_ROSTER: () = ();
 /// A dropped branch can contain several snapshots. The stored height belongs to just one.
 fn dropped_snapshot_height(writer: &WriteBlockWorkerTask, snapshot: Hash, dropped: (Height, Hash)) -> Option<Height> {
     snapshot_height(writer, snapshot).or_else(|| (snapshot == dropped.1).then_some(dropped.0))
@@ -2481,38 +2773,31 @@ fn dropped_snapshot_height(writer: &WriteBlockWorkerTask, snapshot: Hash, droppe
 /// thread writes either, so the result stays coherent through decision application. A cached
 /// `ReadState` advertising the hash is not sufficient authority for constructing a next roster.
 fn snapshot_roster(block_writer: &WriteBlockWorkerTask, snapshot: Hash) -> Result<SnapshotRoster, Refusal> {
+    let () = ASSUME_SLASH_FORKS_LEAVE_KEPT_KEYS_FOR_A_ROSTER;
     let (height, stakes) = if let Some(chain) = block_writer.non_finalized_state
         .find_chain(|chain| chain.contains_block_hash(snapshot))
     {
-        (chain.height_by_hash(snapshot), chain.aggregated_stakes_at(snapshot))
+        (chain.height_by_hash(snapshot), chain.aggregated_snapshot_at(snapshot))
     } else {
         let db = &block_writer.finalized_state.db;
-        (db.height(snapshot), db.aggregated_stakes(&snapshot))
+        (db.height(snapshot), db.aggregated_snapshot(&snapshot))
     };
     let height = height.ok_or_else(|| Refusal::not_yet(format!("snapshot {snapshot} is not held by the writer")))?;
-    let stakes = stakes.ok_or_else(|| Refusal::not_yet(format!("snapshot {snapshot} has no available stake aggregate")))?;
+    let AggregatedStakes(stakes, hot_keys) = stakes.ok_or_else(|| Refusal::not_yet(format!("snapshot {snapshot} has no available stake aggregate")))?;
     Ok(SnapshotRoster {
         final_snapshot: (height, snapshot),
         stakes: stakes.into_iter()
-            .map(|s| RosterMember { pub_key: s.0, voting_power: s.1, txids: Vec::new(), finalizer_address: None })
+            .map(|(pub_key, voting_power)| RosterMember {
+                pub_key,
+                voting_power,
+                txids: Vec::new(),
+                finalizer_address: None,
+                // A finalizer whose key the snapshot does not keep has its key's version alone there, and
+                // no seat in any roster built from it (`ASSUME_SLASH_FORKS_LEAVE_KEPT_KEYS_FOR_A_ROSTER`).
+                hot_key: hot_keys.iter().find(|(finalizer, _)| *finalizer == pub_key).and_then(|(_, hot_key)| hot_key.kept().cloned()),
+            })
             .collect(),
     })
-}
-
-/// The rounds tenderlink starts with: those that decided the newest
-/// `RECENT_COMMIT_ROUND_CACHE_LIMIT` heights below `decided_n`, read back from the store as an
-/// older one is read when a peer needs it (`fetch_decided_round`). Those below a round that cannot be read back are left out.
-fn startup_rounds(db: &ZebraDb, voting_rosters: &[Arc<VotingRoster>], decided_n: BftHeight64, active_roster_max_n: usize) -> Vec<RoundData> {
-    let from = decided_n.saturating_sub(tenderlink::RECENT_COMMIT_ROUND_CACHE_LIMIT as u64);
-    // Only the unbroken run ending at the tip: tenderlink's cache is contiguous, and it reads a
-    // round below it back when a peer needs one.
-    let mut rounds: Vec<RoundData> = (from.0..decided_n.0)
-        .rev()
-        .map(BftHeight64)
-        .map_while(|height| stored_round(db, voting_rosters.get(height.index())?, height, active_roster_max_n))
-        .collect();
-    rounds.reverse();
-    rounds
 }
 
 /// Replay relies on this node's prior block validation. Check the stored
@@ -2546,7 +2831,7 @@ const CONFLICTING_QUORUMS_REMEMBERED: usize = 16;
 /// keeps running: stopping it would let anyone holding finalizer keys from the past, which cost
 /// nothing once unbonded, stop BFT on every node that sees such a quorum. `how` says where the
 /// other quorum was seen.
-fn report_conflicting_quorum(height: BftHeight64, stored: TFCHash, certificate: &FatPointerToTFC, how: &str) {
+fn report_conflicting_quorum(height: BftHeight64, stored: TFCHash, certificate: &FatPointerToTFC, other_signers: Vec<PubKeyID>, how: &str) {
     let other = certificate.points_at_block_hash();
     let mut reported = CONFLICTING_QUORUMS_REPORTED.lock().unwrap();
     if reported.iter().any(|(conflict, _)| (conflict.height, conflict.other) == (height, other)) {
@@ -2560,7 +2845,7 @@ fn report_conflicting_quorum(height: BftHeight64, stored: TFCHash, certificate: 
         stored,
         other,
         seen_as: how.to_string(),
-        other_signers: certificate.signatures.iter().map(|signature| signature.pub_key).collect(),
+        other_signers,
     };
     // Sync the evidence before publishing the conflict. A storage failure must
     // still leave the warning visible to the operator.
@@ -2582,49 +2867,303 @@ fn report_conflicting_quorum(height: BftHeight64, stored: TFCHash, certificate: 
     );
 }
 
-/// Reports, loudly, a quorum of precommits tenderlink holds at its height for a value other than
-/// the decision this node already stored there: finalizers precommitted both. Tenderlink takes
-/// the stored decision and moves on, and BFT keeps running: stopping it here would let anyone
-/// holding finalizer keys from the past, which cost nothing once unbonded, stop BFT on every node
-/// catching up. Called just before tenderlink takes the decided heights, while it still holds its
-/// rounds at this height.
-fn note_conflicting_quorum(bft_state: &TMState) {
-    let height = bft_state.height;
-    let stored = {
-        let chain = BFT_CHAIN.read().unwrap();
-        if BftHeight64::from_index(chain.blocks.len()) <= height {
-            return;
+/// The last TFC height an `import-chain` loads, set before the node starts. Tenderlink starts only above
+/// it: the import decides those heights, and a TFC of this node's own there would race the
+/// file's. Read at each tenderlink launch, not taken, so a relaunch keeps it.
+pub static IMPORT_SIGNING_FLOOR: Mutex<Option<BftHeight>> = Mutex::new(None);
+
+/// Whether `block` carries exactly the slash fork rules `rules` schedule at its height, in schedule
+/// order.
+fn carries_scheduled_slashforks(rules: &[SlashForkConfig], block: &TFC) -> bool {
+    let height = BftHeight64::from(block.height);
+    block.slashforks.iter().eq(rules.iter().filter(|hf| hf.bft_certificate_height == height))
+}
+
+/// What names the slash fork rules in force at `height` in the name of a signing image set aside:
+/// the first 8 bytes of the vote namespace they give.
+fn slashforks_tag(rules: &[SlashForkConfig], height: BftHeight64) -> u64 {
+    namespace_tag(namespace_for_bft_height(rules, height).0)
+}
+
+fn namespace_tag(namespace: [u8; 32]) -> u64 {
+    u64::from_be_bytes(namespace[..8].try_into().expect("8 bytes"))
+}
+
+/// Decisions this node stores, or holds parked, that were made under other slash fork rules than
+/// the config schedules.
+struct StaleSlashforks {
+    /// The lowest BFT height whose TFC does not carry the rules scheduled there. The votes from
+    /// there up were signed under another namespace, and those below were not.
+    from: BftHeight,
+    /// Each stored height that carries rules, with them, ascending.
+    carried: Vec<(BftHeight64, Vec<SlashForkConfig>)>,
+    /// The highest stored height.
+    tip: BftHeight64,
+}
+
+impl StaleSlashforks {
+    /// The tag at `from` of the rules a signing image at `height` was written under, if they are
+    /// the ones the stored TFCs carry: those rules must give the image's `namespace` at its
+    /// height. An image above the stored chain can also have been under a rule this node still
+    /// schedules there.
+    fn tag_signed_under(&self, rules: &[SlashForkConfig], height: BftHeight64, namespace: [u8; 32]) -> Option<u64> {
+        let from = BftHeight64::from(self.from);
+        if from > height {
+            return None;
         }
-        let Some(block) = decided_block(&chain, height.index()) else { return };
-        block.blake3_hash()
-    };
-    for round in bft_state.rounds_data.iter().filter(|round| round.height == height && round.proposal_is_certified(&round.roster)) {
-        if round.proposal_id.0 == stored.0 {
-            continue;
+        let mut made_under: Vec<SlashForkConfig> = self.carried.iter().flat_map(|(_, carried)| carried.iter().cloned()).collect();
+        let gives_namespace = |made_under: &[SlashForkConfig]| namespace_for_bft_height(made_under, height).0 == namespace;
+        if !gives_namespace(&made_under) {
+            made_under.extend(rules.iter().filter(|hf| hf.bft_certificate_height > self.tip).cloned());
+            if !gives_namespace(&made_under) {
+                return None;
+            }
         }
-        let how = format!("tenderlink holds a quorum of precommits in round {} for", round.round);
-        let certificate = tenderlink::round_data_to_fat_pointer(round, &round.roster);
-        report_conflicting_quorum(height, stored, &certificate, &how);
+        Some(slashforks_tag(&made_under, from))
     }
 }
 
-/// The last TFC height an `import-chain` loads, set before the node starts. D28 starts only above
-/// it: the import decides those heights, and a TFC of this node's own there would race the
-/// file's. Read at each D28 launch, not taken, so a relaunch keeps it.
-pub static IMPORT_SIGNING_FLOOR: Mutex<Option<BftHeight>> = Mutex::new(None);
+/// Looks at every stored TFC, since a rule taken out of the config is named by nothing else. Fails
+/// with the first height whose stored TFC is missing or cannot be read, unless a lower one is
+/// stale: which rules that decision was made under is then unknown.
+fn stale_slashforks(rules: &[SlashForkConfig], db: &ZebraDb) -> Result<Option<StaleSlashforks>, BftHeight> {
+    let mut from: Option<BftHeight> = None;
+    let mut carried = Vec::new();
+    let mut tip = BftHeight64(0);
+    let mut look = |block: &TFC| {
+        let height = BftHeight64::from(block.height);
+        tip = tip.max(height);
+        if !block.slashforks.is_empty() {
+            carried.push((height, block.slashforks.clone()));
+        }
+        if !carries_scheduled_slashforks(rules, block) {
+            from = Some(from.map_or(block.height, |from| from.min(block.height)));
+        }
+    };
+    let mut readable: Vec<u32> = Vec::new();
+    db.for_each_bft_tfc(|block| {
+        readable.push(block.height.0);
+        look(block);
+    });
+    if let Some(parked) = db.bft_pending_decision() {
+        look(&parked.block);
+    }
+    readable.sort_unstable();
+    readable.dedup();
+    let unbroken = (0u32..).zip(&readable).take_while(|(expected, height)| expected == *height).count();
+    let unbroken = BftHeight(u32::try_from(unbroken).expect("no more heights than a u32 counts"));
+    if db.bft_history_from(unbroken) && from.is_none_or(|from| unbroken < from) {
+        return Err(unbroken);
+    }
+    // The parked TFC can also be stored.
+    carried.sort_by_key(|(height, _)| *height);
+    carried.dedup();
+    Ok(from.map(|from| StaleSlashforks { from, carried, tip }))
+}
+
+/// The highest BFT height a proof-of-work block this node holds cites a TFC at. The tips say it
+/// for their chains: a block cites no lower a TFC than its parent does (`admit_fat_pointer`). A
+/// finalized tip that cannot be read may cite any, so it counts as citing the highest there is.
+fn highest_cited_bft_height(db: &ZebraDb, non_finalized_state: &crate::service::non_finalized_state::NonFinalizedState) -> Option<BftHeight64> {
+    let cited = |pointer: &FatPointerToTFC| (*pointer != FatPointerToTFC::null()).then(|| pointer.get_vote_template().height);
+    let finalized = db.tip().and_then(|(height, _)| match db.block_prefix(height.into()) {
+        Some((_, pointer)) => cited(&pointer),
+        None => Some(BftHeight64(u64::MAX)),
+    });
+    non_finalized_state
+        .chain_iter()
+        .filter_map(|chain| chain.tip_block())
+        .filter_map(|tip| cited(&tip.block.fat_pointer_to_tfc))
+        .chain(finalized)
+        .max()
+}
+
+/// Clears the record that this node dropped BFT where a slash fork rule has the decision it could
+/// not follow decided again and this node never stored that decision: its stored chain ends just
+/// below a height a rule names. Returns the height BFT resumes at.
+///
+/// Where the stored chain conflicts with the committed one all the same, following it drops BFT
+/// again.
+fn rejoin_bft_below_a_slashfork(rules: &[SlashForkConfig], db: &ZebraDb, cited: Option<BftHeight64>) -> std::io::Result<Option<BftHeight>> {
+    if db.crosslink_bft_dropped().is_none() || db.bft_pending().is_some() {
+        return Ok(None);
+    }
+    for height in rules.iter().filter_map(|hf| BftHeight::try_from(hf.bft_certificate_height).ok()) {
+        let ends_below = height.0.checked_sub(1).is_some_and(|below| db.bft_decision(BftHeight(below)).is_some())
+            && !db.bft_history_from(height);
+        if ends_below && cited.is_none_or(|cited| cited < BftHeight64::from(height)) {
+            db.drop_bft_decisions_from(height).map_err(std::io::Error::other)?;
+            return Ok(Some(height));
+        }
+    }
+    Ok(None)
+}
+
+/// The last BFT height this node's key may have signed at before under the namespace `rules` give
+/// it, in an image that has been set aside since: signing there again could sign a second value
+/// at one round. `None` when there is none.
+///
+/// Two sets of rules give one namespace at every height below the first at which they differ, and
+/// different ones from there up. So any height known to have had another namespace bounds the
+/// heights to hold back, as does a rule that image's rules lacked. An image under rules that have
+/// come back holds back all of its heights, as does any image set aside whose files are missing.
+fn signing_floor(rules: &[SlashForkConfig], aside: &super::signing_image::SetAsideImages) -> Option<BftHeight64> {
+    aside.images.iter().filter_map(|image| {
+        let (last, last_tag) = image.last;
+        if slashforks_tag(rules, last) == last_tag {
+            return Some(last);
+        }
+        let differs = [image.changed, image.last].into_iter()
+            .filter(|&(height, tag)| slashforks_tag(rules, height) != tag)
+            .map(|(height, _)| height);
+        let lacked = rules.iter().map(|hf| hf.bft_certificate_height)
+            .filter(|&height| height <= last && height.checked_sub(1).is_some_and(|below| slashforks_tag(rules, below) == last_tag));
+        differs.chain(lacked).min().and_then(|height| height.checked_sub(1))
+    }).chain(aside.incomplete_up_to).max()
+}
+
+/// The signing floor of a node that must not sign at any height.
+const SIGNS_NOTHING: BftHeight64 = BftHeight64(u64::MAX);
+
+/// This node's signing image: where it is, the finalizer key it is for, and its size.
+struct SigningImage<'a> {
+    path: &'a std::path::Path,
+    key: [u8; 32],
+    limits: tenderlink::engine::durable::Limits,
+}
+
+/// Why tenderlink cannot be given the signing image yet, or at all.
+#[derive(Debug)]
+enum ImageRefused {
+    /// The key must not sign at this height or below.
+    UpTo(BftHeight64),
+    Image(tenderlink::engine::Error),
+}
+
+impl SigningImage<'_> {
+    /// The image, for tenderlink to sign from at `height` and above. Refused at or below `floor`.
+    fn open_at(&self, height: BftHeight64, floor: Option<BftHeight64>) -> Result<super::signing_image::SigningImageFile, ImageRefused> {
+        if let Some(floor) = floor.filter(|&floor| height <= floor) {
+            return Err(ImageRefused::UpTo(floor));
+        }
+        super::signing_image::SigningImageFile::open(self.path, self.key, self.limits).map_err(ImageRefused::Image)
+    }
+}
+
+/// The bounds of every signing image on a network with these parameters.
+fn signing_image_limits(params: &ZcashCrosslinkParameters) -> tenderlink::engine::durable::Limits {
+    tenderlink::engine::durable::Limits { max_members: params.active_roster_max_n.max(1), max_body: tenderlink::PROPOSAL_MAX_SIZE }
+}
+
+/// Brings this node's stored BFT state in line with the slash fork rules it is configured with,
+/// before `restore` reads the stored chain or tenderlink the signing image. Returns the height up
+/// to which its key must not sign ([`signing_floor`]).
+///
+/// Decisions made under other rules go, from the first height that differs up. Tenderlink would
+/// refuse an image written under other rules, so that is set aside. It goes first: a crash
+/// between the two leaves the decisions, which say what the image's rules were and are found
+/// again.
+///
+/// A proof-of-work block this node holds must not cite a TFC it no longer does, so where one
+/// cites a TFC that would go (`cited` is the highest height cited), nothing is changed and the
+/// key signs at no height ([`SIGNS_NOTHING`]). Signing on from there would write the configured
+/// rules into the image over the ones it was signed under below. The same holds where a stored TFC
+/// cannot be read: the decision may be valid, so it is kept, and it may be under other rules, so
+/// the key does not sign. An image that cannot be read stops the key too, since a read that fails
+/// only once would let tenderlink write over an image that should have been set aside.
+fn recover_from_changed_slashforks(
+    rules: &[SlashForkConfig],
+    db: &ZebraDb,
+    cited: Option<BftHeight64>,
+    image: Option<&SigningImage<'_>>,
+) -> std::io::Result<Option<BftHeight64>> {
+    use super::signing_image::{last_signed, mend_floor, set_aside, set_aside_images, SetAside, ASIDE_PREFIX};
+
+    if let Some(image) = image {
+        mend_floor(image.path)?;
+    }
+    let stale = match stale_slashforks(rules, db) {
+        Ok(stale) => stale,
+        Err(height) => {
+            tracing::error!(
+                "crosslink: this node's stored BFT decision at height {height} is missing or cannot be read, so nothing tells \
+                 whether it was made under the slash fork rules configured. Nothing is changed. This node signs nothing until \
+                 it is started again with that decision whole: peers can supply it, and otherwise the node must be synced again.",
+            );
+            return Ok(Some(SIGNS_NOTHING));
+        }
+    };
+    if let Some(stale) = &stale {
+        if let Some(cited) = cited.filter(|&cited| cited >= BftHeight64::from(stale.from)) {
+            tracing::error!(
+                "crosslink: the slash fork rules configured for BFT height {} are not the ones this node's decision there was \
+                 made under, and a proof-of-work block this node holds cites the TFC at BFT height {cited}. Nothing is \
+                 changed. This node signs nothing, and cannot follow BFT under the configured rules, until it is synced again.",
+                stale.from,
+            );
+            return Ok(Some(SIGNS_NOTHING));
+        }
+    }
+    let mut image_is_unreadable = false;
+    if let Some(image) = image {
+        match last_signed(image.path, image.key, image.limits) {
+            Ok(Some((height, namespace))) if namespace != namespace_for_bft_height(rules, height).0 => {
+                let last = (height, namespace_tag(namespace));
+                let changed = stale.as_ref()
+                    .and_then(|stale| Some((BftHeight64::from(stale.from), stale.tag_signed_under(rules, height, namespace)?)))
+                    .unwrap_or(last);
+                let path = set_aside(image.path, image.key, image.limits, SetAside { changed, last })?;
+                tracing::warn!(
+                    "crosslink: this node's signing image is of BFT height {height}, under other slash fork rules than the ones \
+                     configured. Moved it to {}. Keep it with the seed.",
+                    path.display(),
+                );
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::error!(
+                    "crosslink: cannot read this node's signing image at {}: {err:?}. It is left in place, and this node signs \
+                     nothing until it is started again and can read it.",
+                    image.path.display(),
+                );
+                image_is_unreadable = true;
+            }
+        }
+    }
+    if let Some(stale) = &stale {
+        db.drop_bft_decisions_from(stale.from).map_err(std::io::Error::other)?;
+        tracing::warn!(
+            "crosslink: this node's BFT decisions from height {} up were made under other slash fork rules than the ones \
+             configured. Dropped them, and any record that BFT was dropped. BFT decides that height again.",
+            stale.from,
+        );
+    }
+    if let Some(height) = rejoin_bft_below_a_slashfork(rules, db, cited)? {
+        tracing::warn!(
+            "crosslink: this node dropped BFT over a decision it never stored, and a slash fork rule has BFT height {height} \
+             decided again. Cleared the record that BFT was dropped.",
+        );
+    }
+    let Some(image) = image else { return Ok(None) };
+    if image_is_unreadable {
+        return Ok(Some(SIGNS_NOTHING));
+    }
+    let aside = set_aside_images(image.path)?;
+    if let Some(height) = aside.incomplete_up_to {
+        tracing::error!(
+            "crosslink: the {ASIDE_PREFIX}*.img files beside {} are not all the signing images this node set aside. It signs \
+             nothing up to BFT height {height}, the highest its key signed at in any of them. Put back every missing one.",
+            image.path.display(),
+        );
+    }
+    Ok(signing_floor(rules, &aside))
+}
 
 pub(super) struct ParkedDecision {
     source: Source,
     block: TFC,
     fat_pointer: FatPointerToTFC,
     reply: Option<ImportReply>,
-}
-
-/// The genesis bootstrap decided, waiting to be stored (it may park on its snapshot) before
-/// tenderlink starts on it.
-struct PendingBootstrap {
-    genesis: TFC,
-    fat_pointer: FatPointerToTFC,
 }
 
 impl Drop for BftRunner {
@@ -2656,23 +3195,41 @@ impl BftRunner {
                 params: read_state.network().crosslink_parameters(),
                 slashforks: config.slashfork_schedule.clone(),
             },
+            hot_keys: launch.as_ref().map(|launch| launch.hot_keys.clone()),
+            cosignatures_logged: 0,
             launch,
             pending_bootstrap: None,
             parked_decision: None,
+            row_retry_at: None,
             next_diagnostic: std::time::Instant::now(),
             catching_up: false,
             spawn_deferred: false,
             start_floor: None,
+            signing_floor: None,
             has_signing_image: false,
             image_lock: None,
             task: None,
             stored_from: None,
             screened_certificate: None,
-            undetermined_since: None,
         };
         metrics::gauge!("state.crosslink.bft_dropped").set(0.0);
         *BFT_DB.write().unwrap() = Some(block_writer.finalized_state.db.clone());
         block_writer.restore_crosslink_fin();
+        if let Some(launch) = runner.launch.as_ref() {
+            let image_path = &launch.image_path;
+            let lock = super::signing_image::lock(image_path).unwrap_or_else(|err| {
+                panic!("cannot lock this node's signing image at {}: {err}; two nodes on one image would sign a height twice", image_path.display())
+            });
+            runner.image_lock = Some(Arc::new(lock));
+        }
+        let image = runner.launch.as_ref().map(|launch| SigningImage {
+            path: &launch.image_path,
+            key: launch.hot_keys.identity(),
+            limits: signing_image_limits(&runner.rules.params),
+        });
+        let cited = highest_cited_bft_height(&block_writer.finalized_state.db, &block_writer.non_finalized_state);
+        runner.signing_floor = recover_from_changed_slashforks(runner.rules.slashforks.rules(), &block_writer.finalized_state.db, cited, image.as_ref())
+            .unwrap_or_else(|err| panic!("cannot bring this node's BFT state in line with its slash fork rules: {err}"));
         // A pending certified decision constrains local finality even on a
         // node that has no Tenderlink signing key to restore.
         let db = &block_writer.finalized_state.db;
@@ -2682,17 +3239,17 @@ impl BftRunner {
             PARTICIPATION.suspend();
         }
         if let Some(launch) = runner.launch.as_ref() {
-            let image_path = &launch.image_path;
-            let lock = super::d28_image::lock(image_path).unwrap_or_else(|err| {
-                panic!("cannot lock this node's D28 signing image at {}: {err}; two nodes on one image would sign a height twice", image_path.display())
-            });
-            // Either D28 file counts, whatever it holds: a damaged image is no fresh key.
-            runner.has_signing_image = super::d28_image::exists(image_path);
-            runner.image_lock = Some(Arc::new(lock));
+            // Either file counts, whatever it holds: a damaged image is no fresh key. An image just
+            // set aside does not, so the node hears from its peers before it signs.
+            runner.has_signing_image = super::signing_image::exists(&launch.image_path);
         }
+        // Before `restore` can start tenderlink, and again once it has loaded the decided chain
+        // (`start_from_tip`): a node restarted mid-rotation co-signs with the key its decided chain
+        // carries from its first signature, not with the version its keys began with.
+        publish_decided_hot_keys(block_writer, runner.hot_keys.as_ref(), &mut runner.cosignatures_logged);
         if runner.launch.is_some() {
             // A chain-bootstrapped node restarting with a stored chain and no signing image holds
-            // D28 back until the sync loop has heard from peers whether it is behind
+            // tenderlink back until the sync loop has heard from peers whether it is behind
             // (`set_catching_up`); it is started by `tick` then. One with an image, and a
             // supplied-BFT network, starts it here.
             runner.catching_up = !runner.rules.fetches_genesis() && !runner.has_signing_image;
@@ -2712,7 +3269,10 @@ impl BftRunner {
                     stored,
                     other,
                     seen_as: "a certificate kept before this start is for".to_string(),
-                    other_signers: certificate.signatures.iter().map(|signature| signature.pub_key).collect(),
+                    // The certificate was checked against the decided chain's roster at its height.
+                    other_signers: chain.voting_rosters.get(BftHeight64::from(height).index())
+                        .map(|voting| voting.signer_identities(&certificate.certificate))
+                        .unwrap_or_default(),
                 };
                 reported.push_back((conflict, certificate));
             }
@@ -2750,6 +3310,10 @@ impl BftRunner {
         if fat_pointer.points_at_block_hash() != block_hash {
             return DecidedCheck::Invalid { why: format!("the fat pointer for BFT height {height} names another block") };
         }
+        // Evidence of a conflicting quorum is its signatures.
+        if !fat_pointer.certificate.holds_signatures() {
+            return DecidedCheck::NotChecked;
+        }
         // Reported already: its certificate was found valid then, so it need not be verified again.
         if CONFLICTING_QUORUMS_REPORTED.lock().unwrap().iter().any(|(conflict, _)| (conflict.height, conflict.other) == (height, block_hash)) {
             return DecidedCheck::Conflict;
@@ -2759,13 +3323,11 @@ impl BftRunner {
         };
         let stored = decided_block(&chain, height.index()).map(|stored| stored.blake3_hash());
         drop(chain);
-        match certificate_verdict(fat_pointer, height, &voting) {
-            Verdict::Valid => {}
-            Verdict::Invalid => return DecidedCheck::Invalid { why: format!("the fat pointer is not a valid certificate for BFT height {height}") },
-            Verdict::Undetermined => return DecidedCheck::NotChecked,
+        if !fat_pointer.certificate.fits_active_roster(&self.rules.params) || !certificate_is_valid(fat_pointer, height, &voting) {
+            return DecidedCheck::Invalid { why: format!("the fat pointer is not a valid certificate for BFT height {height}") };
         }
         let Some(stored) = stored else { return DecidedCheck::NotChecked };
-        report_conflicting_quorum(height, stored, fat_pointer, how);
+        report_conflicting_quorum(height, stored, fat_pointer, voting.signer_identities(&fat_pointer.certificate), how);
         DecidedCheck::Conflict
     }
 
@@ -2792,7 +3354,7 @@ impl BftRunner {
                     self.stored_from = None;
                     return taken;
                 }
-                Err(Refusal { kind: RefusalKind::NotYet | RefusalKind::NeedsProof, .. }) => {
+                Err(Refusal { kind: RefusalKind::NotYet, .. }) => {
                     self.stored_from = Some(next);
                     PARTICIPATION.suspend();
                     return taken;
@@ -2816,7 +3378,7 @@ impl BftRunner {
     /// roster whatever the upgrade: no tenderlink round vouches for it.
     pub(super) fn feed_fetched(&mut self, decision: super::bft_sync::WireDecision, read_state: &ReadState, block_writer: &mut WriteBlockWorkerTask) -> FeedOutcome {
         // The message's own label, before anything about the decision: no honest peer mislabels.
-        if BftHeight64::from(decision.block.height) != BftHeight64(decision.height) {
+        if BftHeight64::from(decision.block.height) != decision.height {
             return FeedOutcome::Refused {
                 why: format!("a block for BFT height {} sent as height {}", decision.block.height, decision.height),
                 peer_fault: true,
@@ -2824,31 +3386,47 @@ impl BftRunner {
         }
         let () = super::bft_sync::ASSUME_TFC_HAS_HEADERS;
         debug_assert!(!decision.block.headers.is_empty());
-        let height = BftHeight64(decision.height);
         match self.store_decision(Source::Fetched, &decision.block, &decision.fat_pointer, None, read_state, block_writer) {
             Ok(Stored::Decided | Stored::AlreadyDecided | Stored::Parked) => FeedOutcome::Fed,
             Err(Refusal { kind: RefusalKind::NotYet, .. }) => FeedOutcome::NotReady(decision),
-            Err(Refusal { why, kind: RefusalKind::NeedsProof }) => {
-                let now = super::clock();
-                let since = match self.undetermined_since {
-                    Some((at, since)) if at == height => since,
-                    _ => self.undetermined_since.insert((height, now)).1,
-                };
-                if now.saturating_duration_since(since) < UNDETERMINED_WAIT {
-                    return FeedOutcome::NotReady(decision);
-                }
-                self.undetermined_since = None;
-                FeedOutcome::Undetermined { why }
-            }
             Err(Refusal { why, kind: RefusalKind::Fault }) => FeedOutcome::Refused { why, peer_fault: true },
             Err(Refusal { why, kind: RefusalKind::Refused }) => FeedOutcome::Refused { why, peer_fault: false },
         }
     }
 
+    /// Whether `decision`, for the next height, waits for a proof of a certificate it carries or for
+    /// that certificate's signatures.
+    pub(super) fn lacks_signatures(&self, decision: &super::bft_sync::WireDecision) -> bool {
+        // One that has its signatures is not judged here: this runs every tick.
+        let own = !decision.fat_pointer.certificate.holds_signatures();
+        let parents = !decision.block.previous_block_fat_ptr.certificate.holds_signatures();
+        if !own && !parents {
+            return false;
+        }
+        let chain = BFT_CHAIN.read().unwrap();
+        let own_is_undetermined =
+            || judge(&decision.fat_pointer, decision.height, &self.rules.next_voting_roster(&chain)) == Verdict::Undetermined;
+        let parents_is_undetermined = || {
+            let Some(parent_height) = decision.height.checked_sub(1) else { return false };
+            chain.voting_rosters.get(parent_height.index()).is_some_and(|voting| {
+                judge_parent_certificate(&chain, &decision.block, parent_height, voting) == Verdict::Undetermined
+            })
+        };
+        (own && own_is_undetermined()) || (parents && parents_is_undetermined())
+    }
+
+    /// Whether the certificates of the next height can be proven at all.
+    pub(super) fn next_height_is_provable(&self) -> bool {
+        super::proof_sync::is_provable(&self.rules.next_voting_roster(&BFT_CHAIN.read().unwrap()))
+    }
+
     /// Work that runs at the start of every tick.
     pub(super) fn tick(&mut self, read_state: &ReadState, block_writer: &mut WriteBlockWorkerTask) {
+        publish_decided_hot_keys(block_writer, self.hot_keys.as_ref(), &mut self.cosignatures_logged);
+        publish_next_roster(&self.rules, read_state, block_writer);
+
         // Tenderlink is not running but decisions are stored: held back while catching up or below
-        // a height its key signed at before D28 or an import loads, or the genesis (or more)
+        // a height its key signed at before tenderlink or an import loads, or the genesis (or more)
         // arrived from peers or an import before bootstrap could decide it, so bootstrap never
         // starts it. Start it from everything stored once nothing holds it back. Where BFT is
         // supplied, only once held back: tenderlink starts at construction there, and starting it
@@ -2868,18 +3446,18 @@ impl BftRunner {
             self.start_from_tip(block_writer);
         }
 
-        // Crosslink bootstrap: the first accepted PoW block at the activation height (h2)
+        // Crosslink bootstrap: the first accepted PoW block at the finality height (h2)
         // finalizes h1 through a deterministic genesis decision, and BFT starts at height 1 with
-        // h1's roster. A network whose BFT is supplied has no activation height and never
+        // h1's roster. A network whose BFT is supplied has no finality height and never
         // bootstraps.
         self.finish_bootstrap(block_writer);
-        if let (Some(_), Some(activation_height)) = (self.launch.as_ref(), self.rules.params.bootstrap.activation_height()) {
-            if read_state.best_tip().is_some_and(|(tip, _)| tip.0 >= activation_height) {
+        if let (Some(_), Some(finality_height)) = (self.launch.as_ref(), self.rules.params.bootstrap.finality_height()) {
+            if read_state.best_tip().is_some_and(|(tip, _)| tip.0 >= finality_height) {
                 self.bootstrap(read_state, block_writer);
             }
         }
 
-        if self.stored_from.is_none() {
+        if self.stored_from.is_none() && self.row_retry_at.is_none_or(|at| super::clock() >= at) {
             if let Some(ParkedDecision { source, block, fat_pointer, reply }) = self.parked_decision.take() {
                 // With BFT dropped, the refusal answers the reply as it would have been answered.
                 let result = self.store_decision(source, &block, &fat_pointer, reply, read_state, block_writer);
@@ -2887,6 +3465,9 @@ impl BftRunner {
                 // During recovery no signer is running to offer it again.
                 if matches!(result, Err(Refusal { kind: RefusalKind::NotYet, .. })) && !bft_is_dropped() {
                     self.parked_decision = Some(ParkedDecision { source, block, fat_pointer, reply: None });
+                }
+                if self.parked_decision.is_none() {
+                    self.row_retry_at = None;
                 }
                 publish_parked_decision_height(self.parked_decision.as_ref().map(|parked| BftHeight64::from(parked.block.height)));
             }
@@ -2910,7 +3491,7 @@ impl BftRunner {
     pub(super) fn handle(&mut self, request: BftRequest, read_state: &ReadState, block_writer: &mut WriteBlockWorkerTask) {
         // `send_request` counted the request in once, wrapped or not, so it is taken off once.
         // Handling the unwrapped request by calling `handle` again took it off twice, and the
-        // count wrapped to u32::MAX at D28's first proposal request.
+        // count wrapped to u32::MAX at tenderlink's first proposal request.
         let _handled = RequestHandled;
         // Queued capacity is released only after handling: `_permit` lives to the end.
         let (request, _permit) = match request {
@@ -2921,8 +3502,24 @@ impl BftRunner {
             BftRequest::Bounded { .. } => unreachable!("bounded requests are not nested"),
             BftRequest::Propose { reply } => {
                 if !reply.is_closed() {
+                    let feedback_before = network_trace::finality::feedback_enabled().then(|| feedback_view(read_state));
                     let mut candidate = None;
                     let proposal = if bft_is_dropped() { None } else { self.propose(read_state, &mut candidate) };
+                    if let Some((best_before, fin_before)) = feedback_before {
+                        let (best_after, fin_after) = feedback_view(read_state);
+                        network_trace::finality::feedback(|| {
+                            let (value, height, snapshot, parent) = proposal.as_ref().map_or_else(
+                                || ("-".to_owned(), "-".to_owned(), "-".to_owned(), "-".to_owned()),
+                                |block| (block.blake3_hash().to_string(), block.height.to_string(),
+                                    feedback_hash(block.headers.first().map(|header| Hash(header.prev_block.0))),
+                                    trace_pointer(&block.previous_block_fat_ptr)),
+                            );
+                            format!("Construct {value} {height} {snapshot} {parent} {} {} {} {} {}",
+                                feedback_hash(best_before), feedback_hash(fin_before),
+                                feedback_hash(best_after), feedback_hash(fin_after),
+                                if proposal.is_some() { "Some" } else { "None" })
+                        });
+                    }
                     block_writer.trace_finality(network_trace::finality::Event::Proposal(
                         candidate,
                         proposal.as_ref().map(|block| Hash(block.snapshot_block_hash().0)),
@@ -2983,11 +3580,14 @@ impl BftRunner {
             .last()
             .filter(|b| !b.headers.is_empty())
             .map(|b| Hash(b.snapshot_block_hash().0));
-        // 0-based canonical height = the chain index this block will occupy. Serialization
-        // re-adds the legacy +1 for v1 blocks (see TFC::zcash_serialize).
+        // 0-based canonical height = the chain index this block will occupy.
         let bft_height = BftHeight64::from_index(chain.blocks.len());
         let fat_ptr = chain.fat_pointer_to_tip();
-        let history = chain.next_history(&self.rules.network, &fat_ptr).ok()?;
+        if !fat_ptr.certificate.holds_signatures() {
+            tracing::info!("not proposing: this node took the tip's certificate on a proof and has no signatures to carry");
+            return None;
+        }
+        let history = chain.next_history(&fat_ptr).ok()?;
         // Parent (current tip) do_not_include, carried forward so the value never regresses.
         let parent_do_not_include = chain.blocks.last().map_or(BlockHeight64(0), |p| p.do_not_include_until_bc_height);
         drop(chain);
@@ -3061,17 +3661,9 @@ impl BftRunner {
             tracing::info!("not proposing: the headers above the candidate do not form a chain");
             return None;
         }
-        {
-            use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade, Parameters as _};
-            let network = read_state.network();
-            if network.is_nu_active(NetworkUpgrade::FeaturenetUpgrade2, BlockHeight::from(finality_candidate_height.0)) {
-                if let Err(reason) =
-                    carried_headers_meet_required_difficulty(read_state, candidate_hash, finality_candidate_height, &headers)
-                {
-                    tracing::info!("not proposing: the headers above the candidate fail Tail Confirmation: {reason}");
-                    return None;
-                }
-            }
+        if let Err(reason) = carried_headers_meet_required_difficulty(read_state, candidate_hash, finality_candidate_height, &headers) {
+            tracing::info!("not proposing: the headers above the candidate fail Tail Confirmation: {reason}");
+            return None;
         }
 
         // The user-led slashforks scheduled at this BFT height (several rules may share one
@@ -3091,17 +3683,13 @@ impl BftRunner {
         // governs); otherwise the parent's carries forward so it never regresses (both as
         // `validate` requires).
         let do_not_include = scheduled_slashforks.last().map_or(parent_do_not_include, |last| last.pow_activation_height);
-        // The parent snapshot selects the upgrade, independently of the local best tip.
-        let version = if history.is_some() { TFC_VERSION_LATEST } else { TFC_VERSION_SLASHFORKS };
         let Ok(block_height) = BftHeight::try_from(bft_height) else {
             tracing::warn!("Unable to create TFC to propose: BFT height {bft_height} does not fit a block's u32 height");
             return None;
         };
-        match TFC::new(params, version, block_height, fat_ptr, headers, scheduled_slashforks, do_not_include) {
+        match TFC::new(params, TFC_VERSION, block_height, fat_ptr, headers, scheduled_slashforks, do_not_include) {
             Ok(mut block) => {
-                if let Some(history) = history {
-                    block.fat_pointer_history_root = history.root();
-                }
+                block.set_parent_history(&history);
                 Some(block)
             }
             Err(e) => {
@@ -3140,6 +3728,7 @@ impl BftRunner {
         }
         publish_parked_decision_height(Some(height));
         self.parked_decision = Some(decision);
+        self.row_retry_at = None;
         Stored::Parked
     }
 
@@ -3148,7 +3737,8 @@ impl BftRunner {
     /// which checks it gets and how some outcomes are answered (`Admission`); they run as one
     /// pipeline, and nothing is written until they pass. Then its row is written, it is applied to
     /// the chain in one step (`apply_decision`), and its tip published. A row that cannot be
-    /// written refuses the decision with nothing applied; it is taken when it comes again.
+    /// written applies nothing: tenderlink's decision is parked and tried again every
+    /// `ROW_RETRY_INTERVAL`, any other is refused and taken when it comes again.
     /// A decision can advance the BFT-final snapshot (Rule B1 of the Trailing Finality ZIP).
     /// Local finality advances through the best chain under Rule L1.
     /// Only an import has a `reply`, answered here whatever happens: `Ok`, or why it was refused.
@@ -3167,7 +3757,7 @@ impl BftRunner {
         // Stored rows restore an earlier decision. Only sample new decisions,
         // and emit a row only if this attempt reaches publication.
         let before = if source == Source::Stored { None } else { block_writer.decision_state() };
-        let admitted: Result<(TFCHash, Arc<VotingRoster>, SnapshotRoster, Option<History>), Refusal> = 'admit: {
+        let admitted: Result<(TFCHash, Arc<VotingRoster>, SnapshotRoster, History), Refusal> = 'admit: {
             if bft_is_dropped() {
                 break 'admit Err(Refusal::not_yet("BFT is dropped on this node".to_string()));
             }
@@ -3184,15 +3774,11 @@ impl BftRunner {
                     "a peer served",
                 ),
                 // Supplied from outside, for any height and answered at once. Linkage and headers are
-                // block rules here. A quorum is needed where the import asks for one or the roster
-                // decides by the strict quorum.
-                // One admitted on its certificate alone (`require_certificate`) has its roster's
-                // stake and its quorum checked.
+                // block rules here.
                 Source::Imported { require_certificate } => (
                     CHECK_GENESIS_NOT_FETCHED | CHECK_NEXT_HEIGHT | CHECK_CERTIFICATE_EARLY
                         | CHECK_ROSTER_STAKE * Admission::from(!require_certificate)
-                        | CHECK_SNAPSHOT_HELD | CHECK_LINKS_TO_TIP | CHECK_HEADERS
-                        | CHECK_QUORUM * Admission::from(!require_certificate && !voting.strict_quorum),
+                        | CHECK_SNAPSHOT_HELD | CHECK_LINKS_TO_TIP | CHECK_HEADERS,
                     CONFLICT_REFUSES,
                     "an import carried",
                 ),
@@ -3211,8 +3797,7 @@ impl BftRunner {
                     let () = ASSUME_REPLAY_ROWS_ARE_THIS_NODES;
                     (
                         CHECK_NAMES_BLOCK | CHECK_DECIDED_HEIGHT | CHECK_GENESIS_NOT_FETCHED | CHECK_ROSTER_STAKE
-                            | CHECK_FITS_ROSTER | CHECK_BLOCK_RULES
-                            | CHECK_QUORUM * Admission::from(!voting.strict_quorum) | CHECK_GENESIS_ROSTER,
+                            | CHECK_FITS_ROSTER | CHECK_BLOCK_RULES | CHECK_GENESIS_ROSTER,
                         MARK_MISSING_SNAPSHOT,
                         "this node stored",
                     )
@@ -3239,7 +3824,7 @@ impl BftRunner {
             if source != Source::Stored && bft_is_suspended() && db.bft_history_from(block.height) {
                 let certified = matches!(source, Source::Fetched | Source::Imported { require_certificate: true });
                 let bootstrap = source == Source::Tenderlink && height == BftHeight64(0) && !self.rules.fetches_genesis();
-                if height != next_height() || !(certified || bootstrap) || !db.bft_repair_matches(block.height, block_hash) {
+                if height != next_height() || !(certified || bootstrap) || !db.bft_repair_matches(block.height, block_hash, fat_pointer) {
                     break 'admit Err(Refusal::refused(format!("cannot establish the original BFT decision at height {height}")));
                 }
             }
@@ -3294,10 +3879,10 @@ impl BftRunner {
                     }
                 }
             }
-            // A decision at the next height is final already and waits only for its snapshot;
+            // A parked decision at the next height is final already and waits only to be stored;
             // storing another one there would fork the chain under it.
             if does(CHECK_PARKED) && source != Source::Stored && self.parked_decision.is_some() {
-                break 'admit Err(Refusal::not_yet("a decided TFC is waiting for its snapshot".to_string()));
+                break 'admit Err(Refusal::not_yet("a decided TFC is waiting to be stored".to_string()));
             }
             // Judged by our bootstrap config, so not the sender's fault.
             if does(CHECK_GENESIS_NOT_FETCHED) && height == BftHeight64(0) && !self.rules.fetches_genesis() {
@@ -3331,8 +3916,25 @@ impl BftRunner {
             if does(CHECK_CERTIFICATE_EARLY) && !self.screened_certificate.as_ref()
                 .is_some_and(|(h, q, p)| *h == height && *q == quorum && p == fat_pointer)
             {
-                if let Err(reason) = screen_certificate(fat_pointer, height, &voting, quorum) {
-                    break 'admit Err(reason);
+                let verdict = if source == Source::Stored && !fat_pointer.certificate.holds_signatures() {
+                    // A proof covered it when the row was written.
+                    let () = ASSUME_REPLAY_ROWS_ARE_THIS_NODES;
+                    if names_quorum(fat_pointer, height, &voting) { Verdict::Valid } else { Verdict::Invalid }
+                } else if quorum {
+                    judge(fat_pointer, height, &voting)
+                } else if voting.signatures_are_valid(fat_pointer) {
+                    Verdict::Valid
+                } else {
+                    Verdict::Invalid
+                };
+                match verdict {
+                    Verdict::Valid => {}
+                    Verdict::Undetermined => {
+                        break 'admit Err(Refusal::not_yet(format!("the certificate for BFT height {height} has neither its signatures nor a proof")));
+                    }
+                    Verdict::Invalid => {
+                        break 'admit Err(Refusal::refused(format!("the fat pointer is not a valid certificate for BFT height {height}")));
+                    }
                 }
                 self.screened_certificate = Some((height, quorum, fat_pointer.clone()));
             }
@@ -3349,10 +3951,11 @@ impl BftRunner {
                     break 'admit Err(Refusal::not_yet(format!("the snapshot of BFT height {height} is not held yet")));
                 }
             }
-            if does(CHECK_FITS_ROSTER) && !fat_pointer.fits_active_roster(&self.rules.params) {
+            if does(CHECK_FITS_ROSTER) && !fat_pointer.certificate.fits_active_roster(&self.rules.params) {
                 break 'admit Err(Refusal::refused(format!(
-                    "the fat pointer has {} signatures, more than the {} seats of the active roster",
-                    fat_pointer.signatures.len(), self.rules.params.active_roster_max_n,
+                    "the fat pointer has a signer bitmap naming positions {:?}, past the {} seats of the active roster",
+                    fat_pointer.certificate.positions().collect::<Vec<_>>(),
+                    self.rules.params.active_roster_max_n,
                 )));
             }
             if does(CHECK_BLOCK_RULES) {
@@ -3380,9 +3983,6 @@ impl BftRunner {
                             reply,
                         }, &format!("{reason:?}"), &block_writer.finalized_state.db));
                     }
-                    TMStatus::Fail if reason == TMStatusReason::NeedsProof => {
-                        break 'admit Err(Refusal::needs_proof(format!("BFT height {height}'s previous-block pointer has no signatures, and no proof this node holds covers it")));
-                    }
                     // A fetched decision waits in the fetch window; an import is answered at once.
                     TMStatus::Fail if reason.may_pass_later() => {
                         break 'admit Err(Refusal::not_yet(format!("PoS validation = {status:?}: {reason:?}")));
@@ -3409,10 +4009,23 @@ impl BftRunner {
             // quorum check, a node would hand miners, as the tip's certificate, a pointer its own
             // admission refuses.
             if source != Source::Stored && quorum {
-                if let Err(reason) = screen_certificate(fat_pointer, height, &voting, true) {
-                    break 'admit Err(reason);
+                match judge(fat_pointer, height, &voting) {
+                    Verdict::Valid => {}
+                    // The proof was here for the first check and has been pushed out since.
+                    Verdict::Undetermined => {
+                        self.screened_certificate = None;
+                        break 'admit Err(Refusal::not_yet(format!("the certificate for BFT height {height} has neither its signatures nor a proof")));
+                    }
+                    Verdict::Invalid => {
+                        break 'admit Err(Refusal::refused(format!("the fat pointer is not a valid certificate for BFT height {height}")));
+                    }
                 }
-            } else if source != Source::Stored && does(CHECK_SIGNATURES) && !fat_pointer.validate_signatures(&voting.vote_namespace) {
+            } else if source != Source::Stored
+                && does(CHECK_SIGNATURES)
+                // Nobody signs the genesis decision a node derives.
+                && !(height == BftHeight64(0) && fat_pointer.certificate.is_empty())
+                && !voting.signatures_are_valid(fat_pointer)
+            {
                 if does(FAULTS_ARE_BUGS) {
                     // Preserve the certificate and local context without accepting the decision.
                     // Tenderlink waits for a valid decided tip, as on a block-rule refusal.
@@ -3420,7 +4033,6 @@ impl BftRunner {
                         height = height.0,
                         %block_hash,
                         vote_namespace = %hex::encode(voting.vote_namespace),
-                        strict_quorum = voting.strict_quorum,
                         roster = ?voting.roster.iter().map(|member| (member.pub_key.to_string(), member.stake)).collect::<Vec<_>>(),
                         certificate = %hex::encode(fat_pointer.to_bytes()),
                         "crosslink: this node's tenderlink decision has invalid certificate signatures. \
@@ -3462,7 +4074,7 @@ impl BftRunner {
             }
             // Stored decisions bypass live block validation. Verify their exact
             // predecessor histories too, before writing, publishing or resuming.
-            let history = match BFT_CHAIN.read().unwrap().checked_history(&self.rules.network, block) {
+            let history = match BFT_CHAIN.read().unwrap().checked_history(block) {
                 Ok(history) => history,
                 Err(reason) => break 'admit Err(Refusal::refused(format!("BFT height {height}: {reason}"))),
             };
@@ -3477,6 +4089,8 @@ impl BftRunner {
                 return Err(refusal);
             }
         };
+
+        let height = BftHeight64::from(block.height);
 
         // The row first, outside the chain lock, so readers never wait on a disk write. A stored
         // row is the one it was read from. A crash after the row lands, while the snapshot is still
@@ -3495,9 +4109,23 @@ impl BftRunner {
             };
             if let Err(err) = written {
                 metrics::counter!("state.crosslink.bft_decision_writes_failed").increment(1);
+                // The engine hands each decision over once, so its own is kept for `tick` to try
+                // again. Genesis is not the engine's: `bootstrap` derives it again. Kept in memory
+                // only: the disk that refused the row would refuse a pending one, and a node that
+                // stops before the row is written takes the height from peers.
+                if source == Source::Tenderlink && height > BftHeight64(0) {
+                    if self.row_retry_at.is_none() {
+                        tracing::error!("could not store BFT decision at height {height}: {err}; it is not applied, and is tried again every {ROW_RETRY_INTERVAL:?}");
+                    }
+                    self.row_retry_at = Some(super::clock() + ROW_RETRY_INTERVAL);
+                    publish_parked_decision_height(Some(height));
+                    self.parked_decision = Some(ParkedDecision {
+                        source, block: block.clone(), fat_pointer: fat_pointer.clone(), reply,
+                    });
+                    return Ok(Stored::Parked);
+                }
                 tracing::error!(
-                    "could not store BFT decision at height {}: {err}; it is not applied, and is taken when it comes again",
-                    block.height,
+                    "could not store BFT decision at height {height}: {err}; it is not applied, and is taken when it comes again",
                 );
                 let refusal = Refusal::not_yet(format!("BFT height {} could not be stored: {err}", block.height));
                 if let Some(reply) = reply {
@@ -3516,11 +4144,44 @@ impl BftRunner {
             chain.certificate_history = history;
             apply_decision(
                 &mut chain, &self.rules.network, self.rules.slashforks.rules(), block.clone(), block_hash, fat_pointer.clone(),
-                voted, Some(snapshot.stakes), Some(snapshot.final_snapshot.0),
+                Arc::clone(&voted), Some(snapshot.stakes), Some(snapshot.final_snapshot.0),
             )
         };
+        // The keys the next height co-signs, checks and refuses by, before tenderlink can take the
+        // tip and start that height. While `restore` replays stored rows tenderlink is not running
+        // (`launch` is still held), and `start_from_tip` sets them once the chain is loaded; a
+        // stored row taken in later (`feed_stored`, with tenderlink running) sets them here.
+        if source != Source::Stored || self.launch.is_none() {
+            publish_decided_hot_keys(block_writer, self.hot_keys.as_ref(), &mut self.cosignatures_logged);
+        }
         let () = ASSUME_TIP_PUBLISHED_AFTER_ROW;
         publish_tip(&tip);
+        if network_trace::finality::feedback_enabled() {
+            let origin = match source {
+                Source::Tenderlink => "Engine",
+                Source::Fetched => "Fetched",
+                Source::Imported { require_certificate: true } => "CertifiedImport",
+                Source::Imported { require_certificate: false } => "Import",
+                Source::Stored => "Stored",
+            };
+            network_trace::finality::feedback(|| format!(
+                "Decided {origin} {} {block_hash} {} {}", block.height.0,
+                Hash(block.snapshot_block_hash().0), super::fin::pointer_id(fat_pointer)
+            ));
+        }
+        // Give the regtest observer the committed engine decision even when the
+        // branch recorder is disabled or failed to open.
+        if source == Source::Tenderlink && block.height.0 != 0 && self.rules.network.is_regtest() {
+            if let Some(root) = std::env::var_os("BFT_FEEDBACK_EXPORT") {
+                use std::io::Write;
+                let packet = super::bft_sync::bft_decisions_packet([(BftHeight64(block.height.0.into()), block, fat_pointer)]);
+                let path = std::path::PathBuf::from(root).join(format!("decision-{}.bin", block.height.0));
+                if let Err(error) = std::fs::File::create_new(path).and_then(|mut f| f.write_all(&packet)) {
+                    tracing::error!(%error, "cannot export regtest feedback decision");
+                    network_trace::finality::feedback(|| format!("ExportFailed {}", error.kind()));
+                }
+            }
+        }
         // A repair may have filled a hole below many durable decisions.
         // Resume replay before authorizing any new output.
         if source != Source::Stored && bft_is_suspended()
@@ -3550,6 +4211,7 @@ impl BftRunner {
         let finalized_hash = tracing::field::display(tip.final_snapshot.hash);
         if source == Source::Tenderlink {
             tracing::info!(name: "bft.certificate_committed", height = block.height.0, finalized_hash);
+            log_pq_stats(block.height.0, &fat_pointer, &voted, self.hot_keys.as_ref());
         } else {
             tracing::debug!(name: "bft.certificate_committed", height = block.height.0, finalized_hash);
         }
@@ -3561,7 +4223,7 @@ impl BftRunner {
 
     /// Replay the persisted chain into the store, and start tenderlink at its next height if it
     /// holds anything, at startup only. An empty store means no genesis is stored: BFT genesis is
-    /// built once the PoW chain is at or above the activation height (see `tick`), which may
+    /// built once the PoW chain is at or above the finality height (see `tick`), which may
     /// already be the case. Each stored decision goes through `store_decision` as
     /// `Source::Stored`. Hold output until every stored snapshot and roster is available.
     ///
@@ -3575,27 +4237,28 @@ impl BftRunner {
         // (`HeldBlocks`), so it is never all in memory.
         let stored = |height: BftHeight| block_writer.finalized_state.db.bft_decision(height);
 
-        // A tip past the activation height does not mean genesis was stored. Genesis is decided
+        // A tip past the finality height does not mean genesis was stored. Genesis is decided
         // at the start of a tick and the same tick's commit loop can carry the tip past
-        // activation. On bootstrap networks the first tick can derive genesis
+        // that height. On bootstrap networks the first tick can derive genesis
         // from the headers above h1. A gap below later rows instead suspends
         // participation until a matching repair can replay the stored suffix.
         if stored(BftHeight(0)).is_none() {
-            if let (Some(activation_height), Some((tip, _))) =
-                (self.rules.params.bootstrap.activation_height(), read_state.best_tip())
+            if let (Some(finality_height), Some((tip, _))) =
+                (self.rules.params.bootstrap.finality_height(), read_state.best_tip())
             {
-                if tip.0 >= activation_height {
+                if tip.0 >= finality_height {
                     tracing::info!(
-                        "crosslink restore: tip {} is at or above the BFT activation height {} and no \
+                        "crosslink restore: tip {} is at or above the BFT finality height {} and no \
                          BFT chain is stored; BFT genesis will be derived from the chain on the first tick",
-                        tip.0, activation_height,
+                        tip.0, finality_height,
                     );
                 }
             }
         }
 
         let db = &block_writer.finalized_state.db;
-        // Dropping BFT is permanent for a database (Rule B4 of the Trailing Finality ZIP).
+        // Dropping BFT outlives a restart (Rule B4 of the Trailing Finality ZIP). Only
+        // `recover_from_changed_slashforks`, before this, takes it back.
         if let Some((dropped_height, dropped_hash)) = db.crosslink_bft_dropped() {
             stop_bft(
                 format!(
@@ -3682,8 +4345,8 @@ impl BftRunner {
             let voted = next_voting(&chain, &self.rules.network, slashforks);
             let block_hash = block.blake3_hash();
             // This path cannot sign. A missing snapshot must not fabricate
-            // a verified v3 frontier from the carried-forward fallback roster.
-            match chain.checked_history(&self.rules.network, &block) {
+            // a verified frontier from the carried-forward fallback roster.
+            match chain.checked_history(&block) {
                 Ok(history) => chain.certificate_history = history,
                 Err(reason) => {
                     tracing::warn!(reason, height = block.height.0,
@@ -3700,35 +4363,31 @@ impl BftRunner {
         }
     }
 
-    /// Starts tenderlink at the height after the decided tip held in memory, with the newest
-    /// decided rounds that can be read back from the store. False, starting nothing, when there is
-    /// no tip or the tip's own round cannot be read back (every applied decision's row was
-    /// written, so only a read that fails): a later decision publishes a tip that can be.
+    /// Starts tenderlink at the height after the decided tip held in memory. False, starting
+    /// nothing, when there is no tip or the tip's own decision cannot be read back (every applied
+    /// decision's row was written, so only a read that fails): a later decision publishes a tip
+    /// that can be.
     fn start_from_tip(&mut self, block_writer: &WriteBlockWorkerTask) -> bool {
-        let started = {
-            let chain = BFT_CHAIN.read().unwrap();
-            let Some(tip) = chain.tip.clone() else { return false };
-            let db = &block_writer.finalized_state.db;
-            (tip.clone(), startup_rounds(db, &chain.voting_rosters, tip.height.next(), self.rules.params.active_roster_max_n))
-        };
-        let (tip, ingest) = started;
-        // Tenderlink starts at the height after its newest round, so the tip's own must be read.
-        if ingest.last().map(|round| round.height) != Some(tip.height) {
+        publish_decided_hot_keys(block_writer, self.hot_keys.as_ref(), &mut self.cosignatures_logged);
+        let Some(tip) = BFT_CHAIN.read().unwrap().tip.clone() else { return false };
+        let db = &block_writer.finalized_state.db;
+        if BftHeight::try_from(tip.height).ok().and_then(|height| db.bft_decision(height)).is_none() {
             tracing::warn!(
-                "crosslink: the decided BFT round at the tip, height {}, cannot be read back from the store; \
+                "crosslink: the BFT decision at the tip, height {}, cannot be read back from the store; \
                  tenderlink starts once a later height is decided",
                 tip.height,
             );
             return false;
         }
-        self.spawn_tenderlink(tip.next_roster.clone(), ingest, tip.next_voting.vote_namespace, tip.next_voting.strict_quorum);
+        self.spawn_tenderlink(tip.next_roster.clone(), tip.height.next(), tip.next_voting.vote_namespace);
         true
     }
 
     /// Decide genesis (finalizing h1 on the PoW side and taking h1's aggregated stakes as the
     /// roster for height 1) and start tenderlink at height 1.
     fn bootstrap(&mut self, read_state: &ReadState, block_writer: &mut WriteBlockWorkerTask) {
-        let BftBootstrap::FromChain { roster_height, activation_height, .. } = self.rules.params.bootstrap else {
+        let bootstrap = self.rules.params.bootstrap;
+        let (Some(roster_height), Some(finality_height)) = (bootstrap.roster_height(), bootstrap.finality_height()) else {
             return;
         };
         // Genesis is decided exactly once. `apply_decision` asserts the block it is given validates
@@ -3752,11 +4411,11 @@ impl BftRunner {
         };
         tracing::info!(
             "crosslink bootstrap: PoW reached height {}; deciding BFT genesis {} which finalizes height {}",
-            activation_height, genesis.blake3_hash(), roster_height,
+            finality_height, genesis.blake3_hash(), roster_height,
         );
         match self.store_decision(Source::Tenderlink, &genesis, &fat_pointer, None, read_state, block_writer) {
             Ok(_) => {
-                self.pending_bootstrap = Some(PendingBootstrap { genesis, fat_pointer });
+                self.pending_bootstrap = Some(genesis.blake3_hash());
                 self.finish_bootstrap(block_writer);
             }
             Err(refusal) => tracing::error!("crosslink bootstrap: genesis could not be finalized: {}", refusal.why),
@@ -3764,35 +4423,28 @@ impl BftRunner {
     }
 
     /// Start tenderlink once the bootstrap genesis decision has committed. Genesis finalizes a
-    /// block every chain at the activation height holds, so this normally succeeds on the tick
+    /// block every chain at the finality height holds, so this normally succeeds on the tick
     /// that decided it.
     fn finish_bootstrap(&mut self, block_writer: &mut WriteBlockWorkerTask) {
         if self.pending_bootstrap.is_none() {
             return;
         }
         // Stored once the chain has a tip; a parked genesis waits for its snapshot.
-        let (tip, genesis_voting) = {
-            let chain = BFT_CHAIN.read().unwrap();
-            let Some(tip) = chain.tip.clone() else { return };
-            // Who decided genesis, as stored with it: the roster `next_voting` gives before
-            // genesis, computed there only.
-            (tip, Arc::clone(chain.voting_rosters.first().expect("a decided tip means genesis is stored")))
-        };
-        let PendingBootstrap { genesis, fat_pointer } = self.pending_bootstrap.take().unwrap();
+        let Some(tip) = BFT_CHAIN.read().unwrap().tip.clone() else { return };
+        self.pending_bootstrap = None;
         if tip.height > BftHeight64(0) {
             // More than genesis was decided while it waited: start from the tip as any start does.
             self.start_from_tip(block_writer);
             return;
         }
-        let genesis_round = decided_round_data(&genesis, &fat_pointer, genesis_voting.roster.clone(), &genesis_voting, BftHeight64(0), self.rules.params.active_roster_max_n);
-        self.spawn_tenderlink(tip.next_roster.clone(), vec![genesis_round], tip.next_voting.vote_namespace, tip.next_voting.strict_quorum);
+        self.spawn_tenderlink(tip.next_roster.clone(), tip.height.next(), tip.next_voting.vote_namespace);
     }
 
-    /// Start tenderlink at the height after `ingest` with `roster`, and mark BFT active. Refuses
+    /// Start tenderlink at `initial_height` with `roster`, and mark BFT active. Refuses
     /// an empty roster: BFT height 1's roster is fixed by the stakes at h1, so nothing would ever
     /// change. Dropping the launch on that path is what stops the caller retrying: genesis is
     /// already decided and stored, and `store_decision` refuses to store it twice.
-    fn spawn_tenderlink(&mut self, roster: Vec<SortedRosterMember>, ingest: Vec<RoundData>, vote_namespace: VoteNamespace, _strict_quorum: bool) {
+    fn spawn_tenderlink(&mut self, roster: Vec<SortedRosterMember>, initial_height: BftHeight64, vote_namespace: VoteNamespace) {
         if bft_is_suspended() {
             self.spawn_deferred = true;
             publish_tenderlink_held(true);
@@ -3801,7 +4453,7 @@ impl BftRunner {
         if roster.is_empty() {
             tracing::error!(
                 "BFT height {} has an empty roster: no stake was bonded by the bootstrap roster height ({:?}). BFT will not run on this chain.",
-                height_after(&ingest), self.rules.params.bootstrap,
+                initial_height, self.rules.params.bootstrap,
             );
             self.launch = None;
             return;
@@ -3820,91 +4472,123 @@ impl BftRunner {
             publish_tenderlink_held(true);
             return;
         }
-        if self.launch.is_none() {
-            return;
-        }
-        let initial_height = height_after(&ingest);
-        // D28 does not know the heights an `import-chain` is still loading
+        let Some(launch) = &self.launch else { return };
+        // Tenderlink does not know the heights an `import-chain` is still loading
         // (`IMPORT_SIGNING_FLOOR`): a vote of its own at one of them could race the import's. It
-        // starts only above them.
+        // starts only above them, and above any height its key may have signed at in an image set
+        // aside (`signing_floor`). The node follows its peers' decisions meanwhile.
         let import_floor = IMPORT_SIGNING_FLOOR.lock().unwrap().map(BftHeight64::from);
-        if let Some(floor) = import_floor.filter(|&floor| initial_height <= floor) {
-            if !self.spawn_deferred {
-                tracing::info!("holding D28 back until the decided BFT chain passes height {floor}, the last an import loads");
+        let image = SigningImage {
+            path: &launch.image_path,
+            key: launch.hot_keys.identity(),
+            limits: signing_image_limits(&self.rules.params),
+        };
+        let backend = match image.open_at(initial_height, import_floor.max(self.signing_floor)) {
+            Ok(backend) => backend,
+            Err(ImageRefused::UpTo(floor)) => {
+                if !self.spawn_deferred {
+                    if floor == SIGNS_NOTHING {
+                        tracing::error!("holding tenderlink back: this node signs nothing, for the reason logged when it started");
+                    } else if self.signing_floor == Some(floor) {
+                        tracing::error!(
+                            "holding tenderlink back until the decided BFT chain passes height {floor}: this node's key may have \
+                             signed up to there, in a signing image set aside when the slash fork rules changed. Where the \
+                             finalizers all took one rule out of their config, all are held back, and BFT stays at height \
+                             {initial_height}. A new slash fork rule with bft_certificate_height = {initial_height}, in the config of each, lets them sign.",
+                        );
+                    } else {
+                        tracing::info!("holding tenderlink back until the decided BFT chain passes height {floor}, the last an import loads");
+                    }
+                }
+                // `tick` starts it from the decided tip once the chain is past it.
+                self.spawn_deferred = true;
+                self.start_floor = Some(floor);
+                publish_tenderlink_held(true);
+                return;
             }
-            // `tick` starts it from the decided tip once the chain is past it.
-            self.spawn_deferred = true;
-            self.start_floor = Some(floor);
-            publish_tenderlink_held(true);
-            return;
-        }
+            Err(ImageRefused::Image(error)) => {
+                tracing::error!("tenderlink signing image limits are invalid: {error:?}");
+                self.launch = None;
+                return;
+            }
+        };
         let launch = self.launch.take().expect("checked above");
         self.spawn_deferred = false;
         self.start_floor = None;
         let Some(network) = launch.network else {
-            tracing::error!("D28 requires the node's shared STP transport; BFT was not started");
+            tracing::error!("tenderlink requires the node's shared STP transport; BFT was not started");
             return;
         };
-        let mut config = tenderlink::d28::runtime::RuntimeConfig::new(
-            initial_height.0, roster, vote_namespace.0, self.rules.params.active_roster_max_n,
+        let mut config = tenderlink::engine::runtime::RuntimeConfig::new(
+            initial_height, roster, vote_namespace.0, self.rules.params.active_roster_max_n,
             network.transport, network.seeds,
         );
         config.participation = PARTICIPATION.clone();
         config.max_bft_addresses = launch.max_bft_addresses;
         config.payload_mode = launch.payload_mode;
+        config.persistent_payload_repair = network.public_peer_policy;
+        config.fair_receive_admission = network.public_peer_policy;
+        config.metrics = Some(Arc::clone(&TENDERLINK_METRICS));
+        launch.hot_keys.watch().log_evidence_to(launch.evidence_log.clone());
+        warn_if_published_hot_key_is_not_derived(&self.read_state, &launch.hot_keys);
+        config.next_roster = tenderlink::engine::runtime::NextRoster(Arc::new(|| {
+            NEXT_ROSTER.lock().unwrap().as_ref().map_or_else(|| Arc::from([]), |(_, roster)| Arc::clone(roster))
+        }));
         let image_path = launch.image_path.clone();
-        let backend = match super::d28_image::D28ImageFile::open(
-            &image_path,
-            ed25519_zebra::VerificationKeyBytes::from(&launch.signing_key).into(),
-            tenderlink::d28::durable::Limits { max_members: config.max_members, max_body: config.max_body },
-        ) {
-            Ok(backend) => backend,
-            Err(error) => {
-                tracing::error!("D28 signing image limits are invalid: {error:?}");
-                return;
-            }
-        };
-        let size = tenderlink::d28::AtomicBlockStore::block_size(&backend);
+        let size = tenderlink::engine::AtomicBlockStore::block_size(&backend);
         publish_tenderlink_held(false);
-        tracing::info!("starting D28 bounded engine at BFT height {initial_height} (durable image {size} bytes, {:?} payloads)", config.payload_mode);
+        tracing::info!("starting tenderlink at BFT height {initial_height} (durable image {size} bytes, {:?} payloads)", config.payload_mode);
         BFT_CHAIN.write().unwrap().is_activated = true;
         let rules = self.rules.clone();
         let read_state = self.read_state.clone();
-        let host = tenderlink::d28::runtime::HostCallbacks {
+        let host = tenderlink::engine::runtime::HostCallbacks {
             propose: tenderlink::ClosureToProposeNewBlock(Arc::new(move || {
                 Box::pin(async move {
-                    let permit = Arc::clone(&D28_HOST_REQUESTS).acquire_owned().await.expect("D28 host budget is never closed");
+                    let permit = Arc::clone(&BFT_HOST_REQUESTS).acquire_owned().await.expect("tenderlink host budget is never closed");
                     let (reply, rx) = tokio::sync::oneshot::channel();
-                    if !send_request(bounded_d28_request(BftRequest::Propose { reply }, permit)) {
+                    if !send_request(bounded_request(BftRequest::Propose { reply }, permit)) {
                         return None;
                     }
-                    rx.await.ok().flatten().map(|block| BlockValue(block.zcash_serialize_to_vec().unwrap()))
+                    rx.await.ok().flatten().map(|block| {
+                        let bytes = block.to_proposal_bytes().expect("a proposal carries the tip's certificate with its signatures");
+                        network_trace::finality::feedback(|| format!(
+                            "Submit {} {} {} {}",
+                            zcash_primitives::bft::tfc_body_id(&bytes), block.height,
+                            feedback_hash(block.headers.first().map(|header| Hash(header.prev_block.0))),
+                            trace_pointer(&block.previous_block_fat_ptr),
+                        ));
+                        BlockValue(bytes)
+                    })
                 })
             })),
             validate: tenderlink::ClosureToValidateProposedBlock(Arc::new(move |block| {
-                // D28 calls this on its own validator thread, one body at a time
-                // (tenderlink `d28::validator`), so it validates right here: not
+                // Tenderlink calls this on its own validator thread, one body at a time
+                // (tenderlink `engine::validator`), so it validates right here: not
                 // on the sync thread, not behind the sync queue.
-                Box::pin(std::future::ready(validate_d28_body(&rules, &read_state, &block.0)))
+                Box::pin(std::future::ready(validate_proposal_body(&rules, &read_state, &block.0)))
             })),
-            votes_for: tenderlink::d28::runtime::VotesFor(Arc::new({
+            votes_for: tenderlink::engine::runtime::VotesFor(Arc::new({
                 let (rules, read_state) = (self.rules.clone(), self.read_state.clone());
                 let withheld_at = std::sync::Mutex::new(None);
                 move |bytes| {
                     !bft_is_dropped()
-                        && tfc_from_canonical_bytes(bytes)
+                        && TFC::from_proposal_bytes(bytes)
                             .is_some_and(|block| rules.votes_for(&read_state, &block, &mut withheld_at.lock().unwrap()))
                 }
             })),
+            has_candidate: tenderlink::engine::runtime::HasCandidate(Arc::new({
+                let (sigma, read_state) = (self.rules.params.bc_confirmation_depth_sigma, self.read_state.clone());
+                move |height| has_candidate(&BFT_CHAIN.read().unwrap(), read_state.best_tip().map(|(tip, _)| tip), sigma, height)
+            })),
             push_decided: tenderlink::ClosureToPushDecidedBlock(Arc::new(move |block, fat_pointer| {
                 Box::pin(async move {
-                    let permit = Arc::clone(&D28_HOST_REQUESTS).acquire_owned().await.expect("D28 host budget is never closed");
-                    let block = TFC::zcash_deserialize(&block.0[..]).unwrap();
+                    let permit = Arc::clone(&BFT_HOST_REQUESTS).acquire_owned().await.expect("tenderlink host budget is never closed");
+                    let block = TFC::from_proposal_bytes(&block.0).expect("tenderlink decides only bodies that validation took");
                     let height = BftHeight64::from(block.height);
                     // Subscribe before the hand-off. The existing host admission and
                     // ledger transition remain the sole path for all decisions.
                     let mut tips = DECIDED_TIP.subscribe();
-                    if !send_request(bounded_d28_request(BftRequest::Decided { block, fat_pointer }, permit)) {
+                    if !send_request(bounded_request(BftRequest::Decided { block, fat_pointer }, permit)) {
                         return std::future::pending().await;
                     }
                     loop {
@@ -3931,17 +4615,17 @@ impl BftRunner {
                 *BFT_PEER_STRINGS.lock().unwrap() = peer_strings;
                 Box::pin(async {})
             })),
-            access: tenderlink::d28::runtime::AccessD28(Arc::new(publish_d28_status)),
+            access: tenderlink::engine::runtime::AccessEngine(Arc::new(publish_engine_status)),
             read_tip: tenderlink::ClosureToReadDecidedTip(Arc::new(host_tip)),
         };
         // The backend can still be writing when the sync thread exits or aborts the task.
         let image_lock = self.image_lock.clone().expect("a launch owns the signing image");
         let task = self.rt.spawn(async move {
             let _image_lock = image_lock;
-            if let Err(error) = tenderlink::d28::runtime::run(launch.signing_key, backend, config, host).await {
+            if let Err(error) = tenderlink::engine::runtime::run(launch.hot_keys, backend, config, host).await {
                 publish_tenderlink_held(true);
                 tracing::error!(
-                    "D28 stopped without further signing: {error}; keep its signing image, {}, with the seed, since it is what keeps the key from signing twice",
+                    "tenderlink stopped without further signing: {error}; keep its signing image, {}, with the seed, since it is what keeps the key from signing twice",
                     image_path.display(),
                 );
             }
@@ -3970,13 +4654,52 @@ impl BftRunner {
     }
 }
 
-/// Publish the bounded D28 live view through the existing monitoring structure.
+/// How often the log repeats that tenderlink waits for the height in its signing image.
+const IMAGE_WAIT_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// When the log last said that tenderlink waits for the height in its signing image. `None` while it
+/// does not wait.
+static IMAGE_WAIT_LOGGED_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// Whether to log now that tenderlink waits: when the wait starts, and at each interval after.
+fn image_wait_is_due(logged_at: &mut Option<std::time::Instant>, waits: bool, now: std::time::Instant) -> bool {
+    if !waits {
+        *logged_at = None;
+        return false;
+    }
+    let due = logged_at.is_none_or(|at| now.saturating_duration_since(at) >= IMAGE_WAIT_LOG_INTERVAL);
+    if due {
+        *logged_at = Some(now);
+    }
+    due
+}
+
+/// Logs that this finalizer signs nothing because its image is of a height its chain has not reached.
+/// That passes by itself when the chain was lost or is still syncing. When the seed was used on an
+/// earlier chain it may last for months, and nothing else shows it. The image names no chain, so the
+/// node cannot tell the two apart.
+fn log_image_wait(snapshot: &tenderlink::engine::runtime::Snapshot<'_>) {
+    let next = if snapshot.catching_up { next_height() } else { snapshot.height };
+    let waits = snapshot.height > next;
+    if image_wait_is_due(&mut IMAGE_WAIT_LOGGED_AT.lock().unwrap(), waits, std::time::Instant::now()) {
+        tracing::warn!(
+            name: "bft.signing_image_ahead", image_height = snapshot.height.0, next_height = next.0,
+            "this finalizer does not vote: its signing image is of BFT height {}, and this chain is at {next}. \
+            If the node lost its chain or is still syncing, it votes again once the chain gets there. \
+            If its seed was used on an earlier chain, that can take very long: see FINALIZER_RECOVERY.md",
+            snapshot.height,
+        );
+    }
+}
+
+/// Publish tenderlink's live view through the existing monitoring structure.
 /// No historical round bank or new chain-facing structure is introduced.
-fn publish_d28_status(snapshot: &tenderlink::d28::runtime::Snapshot<'_>, addresses: &BftAddressMap) {
-    use tenderlink::d28::{Status, Step};
+fn publish_engine_status(snapshot: &tenderlink::engine::runtime::Snapshot<'_>, addresses: &BftAddressMap) {
+    use tenderlink::engine::{Status, Step};
+    log_image_wait(snapshot);
     if let Some(config) = snapshot.engine_config {
-        network_trace::roster::live(snapshot.height, snapshot.round, config.hash(), || {
-            traced_sequence(config.members().iter().map(|m| (PubKeyID(m.public_key), m.weight)), false)
+        network_trace::roster::live(snapshot.height.0, snapshot.round, config.hash(), || {
+            traced_sequence(config.members().iter().map(|m| (PubKeyID(m.identity), m.weight)), false)
         });
     }
     let now_utc = chrono::Utc::now().timestamp();
@@ -3997,7 +4720,7 @@ fn publish_d28_status(snapshot: &tenderlink::d28::runtime::Snapshot<'_>, address
         (member.pub_key, status)
     }).collect();
     if let Some(pending) = &snapshot.pending {
-        let pending_height = BftHeight64(pending.height);
+        let pending_height = pending.height;
         // This is retained, fully verified decision evidence, not an untrusted
         // status or an incomplete certificate. Reuse the existing missing-block path.
         if let (Status::Invalid, TMStatusReason::NeedsBlock { hash }) = (pending.validity, &pending.reason) {
@@ -4005,33 +4728,31 @@ fn publish_d28_status(snapshot: &tenderlink::d28::runtime::Snapshot<'_>, address
         }
         let stored = {
             let chain = BFT_CHAIN.read().unwrap();
-            usize::try_from(pending.height).ok().and_then(|height| decided_block(&chain, height))
+            decided_block(&chain, pending_height.index())
                 .map(|block| block.blake3_hash())
         };
         if let Some(stored) = stored.filter(|stored| stored.0 != pending.id) {
             if let Ok(round) = u32::try_from(pending.round) {
                 let signatures: Option<Vec<_>> = pending.certificate.votes.iter().map(|vote| {
-                    let member = active.get(vote.content.signer as usize)?;
-                    Some(zcash_primitives::bft::FatPointerSignature {
-                        pub_key: member.pub_key, vote_signature: vote.signature,
-                    })
+                    let signature = zcash_primitives::bft::scheme::TaggedSignature::from_bytes(vote.signature.as_bytes())?;
+                    Some((vote.content.signer as usize, signature))
                 }).collect();
-                if let Some(signatures) = signatures {
+                if let Some(signatures) = signatures.and_then(Certificate::from_signers) {
                     let certificate = FatPointerToTFC::from_parts(
-                        TFCHash(pending.id), pending_height, round, &signatures,
+                        TFCHash(pending.id), pending_height, round, signatures,
                     );
                     let voting = VotingRoster {
-                        roster: active.to_vec(), vote_namespace: VoteNamespace(snapshot.namespace), strict_quorum: true,
+                        roster: active.to_vec(), vote_namespace: VoteNamespace(snapshot.namespace),
                     };
                     if certificate_is_valid(&certificate, pending_height, &voting) {
-                        report_conflicting_quorum(pending_height, stored, &certificate, "D28 retains a decision quorum for");
+                        report_conflicting_quorum(pending_height, stored, &certificate, voting.signer_identities(&certificate.certificate), "tenderlink holds a decision quorum for");
                     }
                 }
             }
         }
     }
     RECENCY_STATUS.send_replace(TFLRecencyStatus {
-        now_utc, my_height: BftHeight64(snapshot.height),
+        now_utc, my_height: snapshot.height,
         my_round: u32::try_from(snapshot.round).unwrap_or(u32::MAX),
         my_step: match snapshot.step {
             Step::PreRound | Step::Propose => 0,
@@ -4044,112 +4765,92 @@ fn publish_d28_status(snapshot: &tenderlink::d28::runtime::Snapshot<'_>, address
         parked_decision_height: *PARKED_DECISION_HEIGHT.lock().unwrap(),
         bft_restores: BFT_RESTORES.load(std::sync::atomic::Ordering::Relaxed),
         tenderlink_held: snapshot.catching_up,
-        conflicting_quorums: CONFLICTING_QUORUMS_SEEN.load(std::sync::atomic::Ordering::Relaxed),
+        // The lock on the reports is held to the end of this statement, and the count is raised only
+        // under it, so the count must be read after the reports.
         conflicts: CONFLICTING_QUORUMS_REPORTED.lock().unwrap().iter().map(|(conflict, _)| conflict.clone()).collect(),
+        conflicting_quorums: CONFLICTING_QUORUMS_SEEN.load(std::sync::atomic::Ordering::Relaxed),
     });
-}
-
-fn recency_status_from(bft_state: &TMState, bft_key_address_map: &BftAddressMap) -> TFLRecencyStatus {
-    let now_utc = chrono::Utc::now().timestamp();
-    let mut finalizer_statuses = Vec::<(PubKeyID, FinalizerRecencyStatus)>::new();
-
-    for round in &bft_state.rounds_data {
-        let is_my_height = round.height == bft_state.height;
-
-        // The vote arrays are sized to the *active* roster (the top `active_roster_max_n` by
-        // stake); members past that have no slot.
-        let active_n = round.msg_val_sigs.len().min(round.msg_nil_sigs.len());
-        for (roster_i, member) in round.roster.iter().take(active_n).enumerate() {
-            let st = if let Some(v) = finalizer_statuses.iter_mut().find(|(key, _st)| *key == member.pub_key) {
-                v
-            } else {
-                let last_i = finalizer_statuses.len();
-                finalizer_statuses.push((member.pub_key, FinalizerRecencyStatus::default()));
-                &mut finalizer_statuses[last_i]
-            };
-
-            // Simple (not weighted) counts.
-            let cs = ConsensusCounts::from(&(round.msg_val_sigs[roster_i], round.msg_nil_sigs[roster_i], 1, round.proposal_id));
-            if cs.anys > 0 && is_my_height {
-                st.1.no_yes_votes_in_my_height[0][0] += cs.nil_prevotes;
-                st.1.no_yes_votes_in_my_height[0][1] += cs.yes_prevotes;
-                // There are no explicit nil precommits.
-                st.1.no_yes_votes_in_my_height[1][0] += cs.precommits.saturating_sub(cs.yes_precommits);
-                st.1.no_yes_votes_in_my_height[1][1] += cs.yes_precommits;
-                st.1.highest_round_vote = st.1.highest_round_vote.max(round.round);
-            }
-
-            if member.pub_key == bft_state.my_pub_key {
-                st.1.last_direct_connection_utc = Some(now_utc);
-            } else {
-                let utc = bft_key_address_map.last_packet_utcs.get(&member.pub_key);
-                st.1.last_direct_connection_utc = st.1.last_direct_connection_utc.max(utc.copied());
-            }
-        }
-    }
-
-    TFLRecencyStatus {
-        now_utc,
-        my_height: bft_state.height,
-        my_round: bft_state.round,
-        my_step: match bft_state.step {
-            TMStep::Propose => 0,
-            TMStep::Prevote => 1,
-            TMStep::Precommit => 2,
-        },
-        my_locked_round: bft_state.locked_value_round.1,
-        my_valid_round: bft_state.valid_value_round.1,
-        finalizer_statuses,
-        parked_decision_height: *PARKED_DECISION_HEIGHT.lock().unwrap(),
-        bft_restores: BFT_RESTORES.load(std::sync::atomic::Ordering::Relaxed),
-        tenderlink_held: TENDERLINK_HELD.load(std::sync::atomic::Ordering::Relaxed),
-        conflicting_quorums: CONFLICTING_QUORUMS_SEEN.load(std::sync::atomic::Ordering::Relaxed),
-        conflicts: CONFLICTING_QUORUMS_REPORTED.lock().unwrap().iter().map(|(conflict, _)| conflict.clone()).collect(),
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    mod replay;
+    /// The seconds at which the log says that tenderlink waits for its image's height, when it waits
+    /// from second 0 to `until`, runs for a second, and waits again to second 2000.
+    fn image_wait_logs(until: u64) -> Vec<u64> {
+        let start = std::time::Instant::now();
+        let mut logged_at = None;
+        (0..2000)
+            .filter(|&second| {
+                let now = start + std::time::Duration::from_secs(second);
+                image_wait_is_due(&mut logged_at, second != until, now)
+            })
+            .collect()
+    }
 
-    // Neutral fixture only: these tests never open storage, connect, or sign a vote.
+    #[test]
+    fn a_wait_for_the_signing_images_height_is_logged_at_its_start_and_every_ten_minutes() {
+        assert_eq!(image_wait_logs(700), [0, 600, 701, 1301, 1901]);
+    }
+
+    /// As `a_wait_for_the_signing_images_height_is_logged_at_its_start_and_every_ten_minutes`, when
+    /// tenderlink runs from the start, and waits later.
+    #[test]
+    fn a_wait_for_the_signing_images_height_is_logged_at_its_start_and_every_ten_minutes_control() {
+        assert_eq!(image_wait_logs(0), [1, 601, 1201, 1801]);
+    }
+
+    /// The hot key the test node signs with.
+    fn test_signing_key() -> zcash_primitives::bft::scheme::SecretKey {
+        test_hot_key(19)
+    }
+
+    /// A hot key derived from `seed`'s byte repeated, as a test finalizer's only key.
+    fn test_hot_key(seed: u8) -> zcash_primitives::bft::scheme::SecretKey {
+        zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &[seed; 32], 0)
+            .expect("a hot key derives from any seed")
+    }
+
+    mod replay;
+    mod tail_pow;
+
     fn test_bft_launch() -> BftLaunch {
         // Each launch has a directory of its own, kept to the end of the test process, since a
         // runner holds its signing image locked.
         let seed_dir = tempfile::tempdir().unwrap();
-        let image_path = seed_dir.path().join(super::super::d28_image::IMAGE_FILE_NAME);
+        let image_path = seed_dir.path().join(super::super::signing_image::IMAGE_FILE_NAME);
         std::mem::forget(seed_dir);
         BftLaunch {
             max_bft_addresses: 0,
             payload_mode: Default::default(),
-            signing_key: ed25519_zebra::SigningKey::from([19; 32]),
+            hot_keys: tenderlink::engine::HotKeys::single(test_signing_key()),
             public_address: "127.0.0.1:0".to_owned(),
             network: None,
             image_path,
+            evidence_log: None,
         }
     }
 
     #[test]
-    fn d28_export_passes_unchanged_host_certificate_rules() {
+    fn exported_certificates_pass_the_host_rules() {
         use ed25519_zebra::{SigningKey, VerificationKeyBytes};
-        use tenderlink::d28::{self, CertKind, Group, Header, Member, Proposal, ProposalContent,
+        use tenderlink::engine::{self, CertKind, Group, Header, Member, Proposal, ProposalContent,
             Timeouts, Vote, VoteContent, VoteKind, Votes};
         let keys = [SigningKey::from([1; 32]), SigningKey::from([2; 32])];
-        let members: Vec<_> = keys.iter().zip([7, 5]).map(|(key, weight)| Member {
-            public_key: VerificationKeyBytes::from(key).into(), weight,
+        let members: Vec<_> = keys.iter().zip([7, 5]).map(|(key, weight)| {
+            Member::single_ed25519(VerificationKeyBytes::from(key).into(), weight)
         }).collect();
         let roster: Vec<_> = members.iter().scan(0, |cumulative, member| {
             *cumulative += member.weight;
-            Some(SortedRosterMember { pub_key: PubKeyID(member.public_key), stake: member.weight,
+            Some(SortedRosterMember { hot_key: member.hot_key.clone(), key_version: 0, pub_key: PubKeyID(member.identity), stake: member.weight,
                 cumulative_stake: *cumulative })
         }).collect();
-        let block = test_block(2);
-        let body = block.zcash_serialize_to_vec().unwrap();
-        let height = u64::from(block.height.0);
+        let block = test_block(0);
+        let body = block.to_proposal_bytes().unwrap();
+        let height = BftHeight64::from(block.height);
         for namespace in [[0; 32], [31; 32]] {
-            let config = d28::Config::crosslink(namespace, members.clone(), tenderlink::PROPOSAL_MAX_SIZE,
+            let config = engine::Config::crosslink(namespace, members.clone(), tenderlink::PROPOSAL_MAX_SIZE,
                 500, Timeouts { propose: 30, prevote: 10, precommit: 20,
                     inc_propose: 3, inc_prevote: 1, inc_precommit: 2 }).unwrap();
             let id = config.body_id(&body);
@@ -4163,46 +4864,44 @@ mod tests {
                 .unwrap()).collect();
             let proposal = Proposal { header: &header, body: &body };
             let certificate = Group { kind: CertKind::Decision { round: 0, id }, votes: Votes::Dense(&votes) };
-            let pointer = d28::chain::decision_fat_pointer(&config, height, proposal, certificate).unwrap();
-            let mut voting = VotingRoster { roster: roster.clone(), vote_namespace: VoteNamespace(namespace), strict_quorum: true };
-            assert!(certificate_is_valid(&pointer, BftHeight64(height), &voting));
-            voting.strict_quorum = false;
-            assert!(certificate_is_valid(&pointer, BftHeight64(height), &voting));
-            assert_eq!(pointer.signatures[0].vote_signature, votes[0].signature);
-            assert_eq!(pointer.signatures[1].vote_signature, votes[1].signature);
-            let mut unordered = pointer.clone();
-            unordered.signatures.reverse();
-            assert!(!certificate_is_valid(&unordered, BftHeight64(height), &voting));
-            // The old chain rule accepts 7/12; D28 deliberately insists on >2/3.
-            // This does not change either chain rule or the supplied namespace.
-            let mut legacy = pointer.clone();
-            legacy.signatures.truncate(1);
-            assert!(certificate_is_valid(&legacy, BftHeight64(height), &voting));
-            voting.strict_quorum = true;
-            assert!(!certificate_is_valid(&legacy, BftHeight64(height), &voting));
+            let pointer = engine::chain::decision_fat_pointer(&config, 12, height, proposal, certificate).unwrap();
+            let mut voting = VotingRoster { roster: roster.clone(), vote_namespace: VoteNamespace(namespace) };
+            assert!(certificate_is_valid(&pointer, height, &voting));
+            assert_eq!(pointer.certificate.signer_bitmap(), &[0b11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            assert_eq!(pointer.certificate.signatures()[0].as_bytes(), votes[0].signature.as_bytes());
+            assert_eq!(pointer.certificate.signatures()[1].as_bytes(), votes[1].signature.as_bytes());
+            // The same bits with the signatures swapped name each signature's signer wrongly.
+            let mut swapped = pointer.clone();
+            let reversed: Vec<_> = pointer.certificate.signatures().iter().rev().cloned().collect();
+            swapped.certificate = Certificate::from_parts(*pointer.certificate.signer_bitmap(), reversed).unwrap();
+            assert!(!certificate_is_valid(&swapped, height, &voting));
+            // Seven of twelve is more than half and less than two thirds.
+            let mut short = pointer.clone();
+            short.certificate = Certificate::from_signers([(0, pointer.certificate.signatures()[0].clone())]).unwrap();
+            assert!(!certificate_is_valid(&short, height, &voting));
             let weak = Group { kind: certificate.kind, votes: Votes::Dense(&votes[..1]) };
-            assert!(d28::chain::decision_fat_pointer(&config, height, proposal, weak).is_err());
+            assert!(engine::chain::decision_fat_pointer(&config, 12, height, proposal, weak).is_err());
             voting.vote_namespace.0[0] ^= 1;
-            assert!(!certificate_is_valid(&pointer, BftHeight64(height), &voting));
+            assert!(!certificate_is_valid(&pointer, height, &voting));
         }
     }
 
     #[test]
-    fn d28_host_requests_keep_capacity_after_response_cancellation() {
-        let budget = Arc::new(tokio::sync::Semaphore::new(D28_HOST_REQUEST_LIMIT));
+    fn bft_host_requests_keep_capacity_after_response_cancellation() {
+        let budget = Arc::new(tokio::sync::Semaphore::new(BFT_HOST_REQUEST_LIMIT));
         let (tx, rx) = std::sync::mpsc::channel();
         // Cancellation before enqueue releases the owned request and permit.
         let permit = budget.clone().try_acquire_owned().unwrap();
         let (reply, response) = tokio::sync::oneshot::channel();
-        drop(bounded_d28_request(BftRequest::Propose { reply }, permit));
+        drop(bounded_request(BftRequest::Propose { reply }, permit));
         drop(response);
-        assert_eq!(budget.available_permits(), D28_HOST_REQUEST_LIMIT);
+        assert_eq!(budget.available_permits(), BFT_HOST_REQUEST_LIMIT);
         // A busy sync thread retains bodies even after every runtime waiter is
         // cancelled. Their four permits must remain charged to the queued work.
-        for _ in 0..D28_HOST_REQUEST_LIMIT {
+        for _ in 0..BFT_HOST_REQUEST_LIMIT {
             let permit = budget.clone().try_acquire_owned().unwrap();
             let (reply, response) = tokio::sync::oneshot::channel();
-            let request = bounded_d28_request(BftRequest::Validate { block: test_block(2), reply }, permit);
+            let request = bounded_request(BftRequest::Validate { block: test_block(0), reply }, permit);
             assert!(tx.send(request).is_ok());
             drop(response);
         }
@@ -4214,27 +4913,60 @@ mod tests {
         drop(permit);
         assert_eq!(budget.available_permits(), 1);
         let remaining: Vec<_> = rx.try_iter().collect();
-        assert_eq!(remaining.len(), D28_HOST_REQUEST_LIMIT - 1);
+        assert_eq!(remaining.len(), BFT_HOST_REQUEST_LIMIT - 1);
         drop(remaining);
-        assert_eq!(budget.available_permits(), D28_HOST_REQUEST_LIMIT);
+        assert_eq!(budget.available_permits(), BFT_HOST_REQUEST_LIMIT);
         // Failed enqueue owns the request until the error itself is dropped.
         drop(rx);
         let permit = budget.clone().try_acquire_owned().unwrap();
         let (reply, _response) = tokio::sync::oneshot::channel();
-        let failed = tx.send(bounded_d28_request(BftRequest::Propose { reply }, permit));
+        let failed = tx.send(bounded_request(BftRequest::Propose { reply }, permit));
         assert!(failed.is_err());
-        assert_eq!(budget.available_permits(), D28_HOST_REQUEST_LIMIT - 1);
+        assert_eq!(budget.available_permits(), BFT_HOST_REQUEST_LIMIT - 1);
         drop(failed);
-        assert_eq!(budget.available_permits(), D28_HOST_REQUEST_LIMIT);
+        assert_eq!(budget.available_permits(), BFT_HOST_REQUEST_LIMIT);
     }
 
-    fn d28_test_state() -> crate::service::finalized_state::FinalizedState {
+    fn bft_test_state() -> crate::service::finalized_state::FinalizedState {
         crate::service::finalized_state::FinalizedState::new(
             &crate::Config::ephemeral(),
             &Network::Mainnet,
-            #[cfg(feature = "elasticsearch")]
-            false,
         ).expect("an ephemeral database opens")
+    }
+
+    /// The hot key of each identity in `stakes`, at version 0, as a snapshot names it: a test hot
+    /// key's (`test_hot_key`, the signing key's among them) for its identity (`identity_of_key`),
+    /// which signs these tests' votes, and for any other identity a hot key derived from the
+    /// identity's own bytes, which no test signs with. Each key is derived once and kept.
+    fn published_hot_keys(stakes: &[(PubKeyID, u64)]) -> Vec<(PubKeyID, zcash_primitives::bft::hot_key::PublishedHotKey)> {
+        use zcash_primitives::bft::scheme::{PublicKey, SecretKey};
+        static KEYS: std::sync::Mutex<std::collections::BTreeMap<[u8; 32], PublicKey>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+        let mut keys = KEYS.lock().unwrap();
+        if keys.is_empty() {
+            keys.extend((1..=32).map(test_hot_key).map(|signer| (identity_of_key(&signer).0, signer.public_key())));
+        }
+        stakes
+            .iter()
+            .map(|&(identity, _)| {
+                let hot_key = keys
+                    .entry(identity.0)
+                    .or_insert_with(|| {
+                        SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &identity.0, 0)
+                            .expect("a hot key derives from any seed")
+                            .public_key()
+                    })
+                    .clone();
+                (identity, zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key })
+            })
+            .collect()
+    }
+
+    /// [`published_hot_keys`] as a snapshot row holds them, every key kept.
+    fn kept_hot_keys(stakes: &[(PubKeyID, u64)]) -> Vec<(PubKeyID, crate::service::finalized_state::disk_format::SnapshotHotKey)> {
+        published_hot_keys(stakes)
+            .into_iter()
+            .map(|(identity, published)| (identity, crate::service::finalized_state::disk_format::SnapshotHotKey::Kept(published)))
+            .collect()
     }
 
     #[test]
@@ -4242,19 +4974,16 @@ mod tests {
         let _init = zebra_test::init();
         let temp = tempfile::tempdir().unwrap();
         let config = crate::Config { cache_dir: temp.path().to_owned(), ..crate::Config::default() };
-        let mut block = test_block(2);
-        block.height = BftHeight(7);
+        let block = with_parent_certificate(TFC { height: BftHeight(7), ..test_block(0) });
         let id = block.blake3_hash();
         let open = || crate::service::finalized_state::FinalizedState::new(
             &config,
             &Network::Mainnet,
-            #[cfg(feature = "elasticsearch")]
-            false,
         ).unwrap();
         {
             let db = open().db;
             assert_eq!(db.crosslink_bft_dropped(), None);
-            let pointer = FatPointerToTFC::from_parts(id, BftHeight64(7), 0, &[]);
+            let pointer = FatPointerToTFC::from_parts(id, BftHeight64(7), 0, Certificate::EMPTY);
             db.write_bft_pending(&block, &pointer).unwrap();
             assert_eq!(db.bft_pending(), Some((BftHeight(7), id)));
         }
@@ -4265,12 +4994,11 @@ mod tests {
             let parked = db.bft_pending_decision().unwrap();
             assert_eq!(parked.block, block);
             assert_eq!(parked.fat_pointer.points_at_block_hash(), id);
-            let mut other = test_block(3);
-            other.height = BftHeight(7);
-            let other_pointer = FatPointerToTFC::from_parts(other.blake3_hash(), BftHeight64(7), 0, &[]);
+            let other = with_parent_certificate(TFC { height: BftHeight(7), ..test_block(1) });
+            let other_pointer = FatPointerToTFC::from_parts(other.blake3_hash(), BftHeight64(7), 0, Certificate::EMPTY);
             db.write_bft_decision(BftHeight(7), &other, &other_pointer).unwrap();
             assert_eq!(db.bft_pending(), Some((BftHeight(7), id)), "another TFC cannot clear the warning");
-            let pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(7), 0, &[]);
+            let pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(7), 0, Certificate::EMPTY);
             db.write_bft_decision(BftHeight(7), &block, &pointer).unwrap();
             assert_eq!(db.bft_pending(), None);
         }
@@ -4323,16 +5051,16 @@ mod tests {
     /// Isolated lookup rows only: no network, votes, or full decision history is exercised.
     fn snapshot_test_writer(height: Option<Height>, stakes: Option<Vec<(PubKeyID, u64)>>) -> WriteBlockWorkerTask {
         use crate::service::{chain_tip::ChainTipSender, finalized_state::TypedColumnFamily, non_finalized_state::NonFinalizedState};
-        use crate::service::finalized_state::disk_format::AggregatedStakes;
 
-        let state = d28_test_state();
+
+        let state = bft_test_state();
         if let Some(height) = height {
             TypedColumnFamily::<Hash, Height>::new(state.db.db(), "height_by_hash").unwrap()
                 .new_batch_for_writing().zs_insert(&hash(1), &height).write_batch().unwrap();
         }
         if let Some(stakes) = stakes {
             state.db.aggregated_stakes_by_hash_cf().new_batch_for_writing()
-                .zs_insert(&hash(1), &AggregatedStakes(stakes)).write_batch().unwrap();
+                .zs_insert(&hash(1), &AggregatedStakes(stakes.clone(), kept_hot_keys(&stakes))).write_batch().unwrap();
         }
         let non_finalized = NonFinalizedState::new(&Network::Mainnet, Default::default());
         let (sender, _) = tokio::sync::watch::channel(non_finalized.clone());
@@ -4343,11 +5071,11 @@ mod tests {
     /// The authoritative application boundary: resolve before mutating any part of the chain.
     fn apply_snapshot_fixture(chain: &mut BftChain, writer: &WriteBlockWorkerTask) -> Result<Arc<DecidedTip>, Refusal> {
         let snapshot = snapshot_roster(writer, hash(1))?;
-        let mut block = test_block(2);
+        let mut block = test_block(0);
         block.height = BftHeight(u32::try_from(chain.blocks.len()).unwrap());
         block.previous_block_fat_ptr = chain.fat_pointer_to_tip();
         let block_hash = block.blake3_hash();
-        let pointer = FatPointerToTFC::from_parts(block_hash, BftHeight64::from(block.height), 0, &[]);
+        let pointer = FatPointerToTFC::from_parts(block_hash, BftHeight64::from(block.height), 0, Certificate::EMPTY);
         let voted = next_voting(chain, &Network::Mainnet, &[]);
         Ok(apply_decision(chain, &Network::Mainnet, &[], block, block_hash, pointer, voted,
             Some(snapshot.stakes), Some(snapshot.final_snapshot.0)))
@@ -4361,6 +5089,98 @@ mod tests {
         assert_eq!(dropped_snapshot_height(&writer, hash(1), dropped), Some(Height(10)));
         assert_eq!(dropped_snapshot_height(&writer, hash(2), dropped), Some(Height(13)));
         assert_eq!(dropped_snapshot_height(&writer, hash(3), dropped), None);
+    }
+
+    /// A node's keys certify its hot keys: the identity is the chain's identity
+    /// of a BLINCS cold key and intent secret derived from the same secret. Each certificate passes
+    /// the checks consensus makes, speaks for that identity and names the key tenderlink signs with for a
+    /// roster entry of that version; it becomes the newest only once published, not when signed.
+    /// The node's own cold key signs only requests the node prepares: a well-formed request for
+    /// the node's identity naming a hot key it does not hold is refused, though a custody holding
+    /// the cold seed, asked by its owner, would sign it.
+    #[test]
+    fn node_cold_key_signs_only_requests_for_its_own_hot_keys() {
+        use zcash_primitives::bft::{
+            cold_sign::{ColdSignKind, ColdSignRequest, ColdSigner},
+            hot_key::NODE_HOT_KEY_SCHEME,
+            scheme::SecretKey,
+        };
+        const SECRET: [u8; 32] = [0x35; 32];
+        const CHAIN: [u8; 32] = [0x36; 32];
+        let keys = NodeFinalizerKeys::from_secret(&SECRET, CHAIN);
+        let own = keys.prepare_hot_key_certificate(4).unwrap();
+        assert!(keys.sign_own_cold_request(&own).is_ok());
+
+        let ColdSignKind::HotKeyCertificate(mut foreign) = own.kind.clone();
+        foreign.hot_key = SecretKey::derive(NODE_HOT_KEY_SCHEME, &[0x37; 32], 4).unwrap().public_key();
+        let foreign = ColdSignRequest::hot_key_certificate(foreign);
+        assert_eq!(foreign.check(), Ok(()));
+        let refused = keys.sign_own_cold_request(&foreign).unwrap_err();
+        assert!(refused.contains("signs only a request the node prepares"), "{refused}");
+        assert!(keys.cold_signer.sign_request(&foreign).is_ok(), "the custody itself checks only the key and identity");
+    }
+
+    /// A node prepares a certificate only for a version above the one its decided chain carries,
+    /// at most `HOT_KEY_VERSION_STEP_MAX` above (from 0 while it carries none), whoever asks.
+    #[test]
+    fn node_prepares_only_versions_just_above_the_one_in_force() {
+        const SECRET: [u8; 32] = [0x38; 32];
+        const CHAIN: [u8; 32] = [0x39; 32];
+        let keys = NodeFinalizerKeys::from_secret(&SECRET, CHAIN);
+        let prepares = |version: u64| keys.prepare_hot_key_certificate(version).is_ok();
+        assert!(prepares(0) && prepares(HOT_KEY_VERSION_STEP_MAX));
+        assert!(!prepares(HOT_KEY_VERSION_STEP_MAX + 1) && !prepares(u64::MAX));
+
+        let three = keys.hot_keys.public_key(3).unwrap();
+        keys.hot_keys.follow_published(Some((3, &three)));
+        assert!(!prepares(0) && !prepares(3), "at or below the version in force");
+        assert!(prepares(4) && prepares(3 + HOT_KEY_VERSION_STEP_MAX));
+        assert!(!prepares(4 + HOT_KEY_VERSION_STEP_MAX) && !prepares(u64::MAX));
+        let refused = keys.prepare_hot_key_certificate(3).unwrap_err();
+        assert!(refused.contains("version 3 is in force"), "{refused}");
+    }
+
+    #[test]
+    fn node_keys_certify_hot_keys() {
+        use zcash_primitives::bft::{hot_key, identity};
+        const SECRET: [u8; 32] = [0x31; 32];
+        const CHAIN: [u8; 32] = [0x32; 32];
+        let scheme = hot_key::NODE_HOT_KEY_SCHEME;
+        {
+            let keys = NodeFinalizerKeys::from_secret(&SECRET, CHAIN);
+            let derived = identity::ColdIdentity::derive(&hot_key::node_cold_seed(&SECRET), &CHAIN, &keys.cold_signer.key().public_key());
+            assert_eq!((keys.cold_identity, keys.identity()), (derived, PubKeyID(derived.identity)), "{scheme:?}");
+            // A kept counter gives the same keys; a wrong one is ground again.
+            for counter in [derived.intent_counter, derived.intent_counter + 1] {
+                let kept = NodeFinalizerKeys::from_secret_counted(&SECRET, CHAIN, Some(counter));
+                assert_eq!(kept.cold_identity, derived, "{scheme:?}, counter {counter}");
+            }
+            for version in [0, 1] {
+                let certificate = keys.certify(version).unwrap();
+                assert_eq!(certificate.identity(), keys.identity().0);
+                assert_eq!(certificate.check(&CHAIN), Ok(()), "{scheme:?} version {version}");
+                assert_eq!(certificate.hot_key.scheme(), scheme);
+                // Signing the certificate leaves the newest where it was; the certificate carried
+                // by the decided chain moves it.
+                keys.hot_keys.follow_published(None);
+                assert_eq!(keys.hot_keys.newest(), 0, "{scheme:?}: newest before the certificate is mined");
+                keys.hot_keys.follow_published(Some((version, &certificate.hot_key)));
+                assert_eq!(keys.hot_keys.newest(), version, "{scheme:?}: newest once it is");
+                let member = tenderlink::engine::Member {
+                    identity: certificate.identity(),
+                    hot_key: certificate.hot_key.clone(),
+                    key_version: version,
+                    weight: 1,
+                };
+                assert!(keys.hot_keys.signs_as(&member), "{scheme:?} version {version}");
+            }
+        }
+        // The identity is the cold key's, never one named after a hot key.
+        let keys = NodeFinalizerKeys::from_secret(&SECRET, CHAIN);
+        assert!(!keys.hot_keys.signs_as(&tenderlink::engine::Member::single(keys.hot_keys.public_key(0).unwrap(), 1)));
+        // Another chain, another identity.
+        let other = NodeFinalizerKeys::from_secret(&SECRET, [0x33; 32]);
+        assert_ne!(other.identity(), keys.identity());
     }
 
     #[test]
@@ -4393,7 +5213,7 @@ mod tests {
         let _init_guard = zebra_test::init();
         let writer = snapshot_test_writer(Some(Height(10)), Some(Vec::new()));
         let mut chain = BftChain::new();
-        chain.roster = vec![RosterMember { pub_key: PubKeyID([9; 32]), voting_power: 10, ..Default::default() }];
+        chain.roster = vec![RosterMember { pub_key: PubKeyID([9; 32]), voting_power: 10, hot_key: published_hot_keys(&[(PubKeyID([9; 32]), 10)]).pop().map(|(_, key)| key), ..Default::default() }];
         let tip = apply_snapshot_fixture(&mut chain, &writer).unwrap_or_else(|refusal| panic!("{}", refusal.why));
         assert_eq!(chain.blocks.len(), 1);
         assert_eq!(tip.final_snapshot, BftFinalSnapshot { hash: hash(1), height: Some(Height(10)) });
@@ -4415,6 +5235,9 @@ mod tests {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", &format!("new_network::bft::tests::{name}"), "--nocapture", "--test-threads=1"])
             .env("ZEBRA_BFT_HOST_TEST", name)
+            // The current-thread Tokio host runs on the libtest worker. Give
+            // this isolated process the same 16 MiB stack as the node.
+            .env("RUST_MIN_STACK", "16777216")
             .env("TMPDIR", directory.path())
             .output().expect("isolated host test starts");
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -4441,8 +5264,7 @@ mod tests {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             let config = crate::Config::ephemeral();
             let network = host_network(bootstrap);
-            let state = crate::service::finalized_state::FinalizedState::new(&config, &network,
-                #[cfg(feature = "elasticsearch")] false).unwrap();
+            let state = crate::service::finalized_state::FinalizedState::new(&config, &network).unwrap();
             let non_finalized = NonFinalizedState::new(&network, Default::default());
             let (sender, receiver) = tokio::sync::watch::channel(non_finalized.clone());
             let read = ReadState::new(&state, None, crate::service::watch_receiver::WatchReceiver::new(receiver));
@@ -4456,30 +5278,38 @@ mod tests {
         }
 
         fn aggregate(&self, height: u32, stakes: Option<Vec<(PubKeyID, u64)>>) {
-            use crate::service::finalized_state::disk_format::AggregatedStakes;
+
             let hash = host_pow_block(height).hash();
             let cf = self.writer.finalized_state.db.aggregated_stakes_by_hash_cf();
             match stakes {
-                Some(stakes) => cf.new_batch_for_writing().zs_insert(&hash, &AggregatedStakes(stakes)).write_batch(),
+                Some(stakes) => cf.new_batch_for_writing().zs_insert(&hash, &AggregatedStakes(stakes.clone(), kept_hot_keys(&stakes))).write_batch(),
                 None => cf.new_batch_for_writing().zs_delete(&hash).write_batch(),
             }.unwrap();
         }
 
         fn block(&self, height: u32, snapshot: u32) -> TFC {
             let sigma = u32::try_from(self.runner.rules.params.bc_confirmation_depth_sigma).unwrap();
-            TFC::new(&self.runner.rules.params, TFC_VERSION_SLASHFORKS, BftHeight(height),
-                BFT_CHAIN.read().unwrap().fat_pointer_to_tip(),
+            let chain = BFT_CHAIN.read().unwrap();
+            let parent = chain.fat_pointer_to_tip();
+            let history = chain.next_history(&parent).unwrap();
+            let mut block = TFC::new(&self.runner.rules.params, TFC_VERSION, BftHeight(height), parent,
                 (snapshot + 1..=snapshot + sigma).map(|h| bc_hdr_to_lrz(&host_pow_block(h).header)).collect(),
-                Vec::new(), BlockHeight64(0)).unwrap()
+                Vec::new(), BlockHeight64(0)).unwrap();
+            block.set_parent_history(&history);
+            block
         }
 
         fn decision(&self, height: u32, snapshot: u32) -> (TFC, FatPointerToTFC) {
-            let block = self.block(height, snapshot);
-            let mut pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(u64::from(height)), 0, &[]);
+            self.certify_block(self.block(height, snapshot))
+        }
+
+        fn certify_block(&self, block: TFC) -> (TFC, FatPointerToTFC) {
+            let height = block.height.0;
+            let mut pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(u64::from(height)), 0, Certificate::EMPTY);
             if height > 0 {
                 let voting = self.runner.rules.next_voting_roster(&BFT_CHAIN.read().unwrap());
-                let key = test_bft_launch().signing_key;
-                pointer = certificate(pointer.vote_for_block_without_finalizer_public_key, &[key.clone()], &[0], &voting.vote_namespace);
+                let key = test_signing_key();
+                pointer = certificate(pointer.vote_for_block_without_finalizer_public_key, std::slice::from_ref(&key), &[0], &voting.vote_namespace);
                 assert!(certificate_is_valid(&pointer, BftHeight64(u64::from(height)), &voting));
             }
             (block, pointer)
@@ -4494,6 +5324,147 @@ mod tests {
             let genesis = self.decision(0, 0);
             assert!(matches!(self.store(Source::Tenderlink, &genesis), Ok(Stored::Decided)));
         }
+    }
+
+    #[test]
+    fn scheduled_activation_respects_the_decided_parent_bound() {
+        const NAME: &str = "scheduled_activation_respects_the_decided_parent_bound";
+        isolated_host_test(NAME, || {
+            let _init = zebra_test::init();
+            let mut fixture = HostFixture::new(2);
+            let rule = |height, activation| SlashForkConfig {
+                bft_certificate_height: BftHeight64(height),
+                pow_activation_height: BlockHeight64(activation),
+                terminated_finalizers: vec![PubKeyID([0x51; 32])],
+            };
+            let parent_rule = rule(0, 300);
+            let schedule = |rules| Arc::new(zebra_chain::parameters::SlashForkSchedule::new(rules));
+            fixture.runner.rules.slashforks = schedule(vec![parent_rule.clone(), rule(1, 450)]);
+            fixture.aggregate(0, Some(host_stakes(10)));
+            let mut parent = fixture.block(0, 0);
+            parent.do_not_include_until_bc_height = parent_rule.pow_activation_height;
+            parent.slashforks = vec![parent_rule.clone()];
+            assert_eq!(fixture.runner.rules.validate(&BFT_CHAIN.read().unwrap(), &fixture.read, &parent),
+                       (TMStatus::Pass, TMStatusReason::None));
+            let parent_hash = parent.blake3_hash();
+            let certificate = FatPointerToTFC::from_parts(parent_hash, BftHeight64(0), 0, Certificate::EMPTY);
+            assert!(matches!(fixture.store(Source::Tenderlink, &(parent, certificate)), Ok(Stored::Decided)));
+
+            for activation in [150, 300, 450] {
+                let child_rule = rule(1, activation);
+                // The fixed schedule is consistent with the decided parent in the rising
+                // case. A lower or equal new activation cannot follow a prior rule in
+                // one canonical schedule. Supply the same previously admitted parent
+                // under a different child schedule to exercise these guard boundaries.
+                let rules = if activation > 300 {
+                    vec![parent_rule.clone(), child_rule.clone()]
+                } else {
+                    vec![child_rule.clone()]
+                };
+                fixture.runner.rules.slashforks = schedule(rules);
+                let mut child = fixture.block(1, 1);
+                child.slashforks = vec![child_rule];
+                child.do_not_include_until_bc_height = child.slashforks[0].pow_activation_height;
+                let chain = BFT_CHAIN.read().unwrap();
+                let parent = chain.blocks.last().unwrap();
+                assert_eq!(parent.blake3_hash(), child.previous_block_hash());
+                assert_eq!(parent.blake3_hash(), parent_hash);
+                let actual = fixture.runner.rules.validate(&chain, &fixture.read, &child);
+                let expected = if activation < 300 { TMStatus::Fail } else { TMStatus::Pass };
+                assert_eq!(actual, (expected, TMStatusReason::None));
+                println!("P121 ParentBound {} {} {} {} {} {:?}",
+                         parent_hash, parent.do_not_include_until_bc_height.0, child.blake3_hash(),
+                         child.slashforks[0].pow_activation_height.0, child.do_not_include_until_bc_height.0,
+                         actual.0);
+            }
+            if let Some(finish) = network_trace::finality::seal_feedback() {
+                finish.wait().expect("complete the host verdict trace");
+            }
+        });
+    }
+
+    #[test]
+    fn slash_fork_citation_obeys_immutable_activation_height() {
+        const NAME: &str = "slash_fork_citation_obeys_immutable_activation_height";
+        isolated_host_test(NAME, || {
+            // A fixed height that `host_pow_block` has a block for. A staking period can be longer than
+            // that chain, and nothing under test reads the calendar.
+            let activation: u32 = 150;
+            let mut fixture = HostFixture::new(activation);
+            let rule = SlashForkConfig {
+                bft_certificate_height: BftHeight64(1),
+                pow_activation_height: BlockHeight64(u64::from(activation)),
+                terminated_finalizers: vec![PubKeyID([0x51; 32])],
+            };
+            fixture.runner.rules.slashforks = Arc::new(zebra_chain::parameters::SlashForkSchedule::new(vec![rule.clone()]));
+            fixture.genesis();
+            fixture.aggregate(1, Some(host_stakes(10)));
+            let mut block = fixture.block(1, 1);
+            block.do_not_include_until_bc_height = rule.pow_activation_height;
+            block.slashforks = vec![rule];
+            let decision = fixture.certify_block(block);
+            let (block, pointer) = &decision;
+
+            for known in [false, true] {
+                if known {
+                    assert_eq!(fixture.runner.rules.validate(&BFT_CHAIN.read().unwrap(), &fixture.read, block),
+                               (TMStatus::Pass, TMStatusReason::None));
+                    assert!(matches!(fixture.store(Source::Tenderlink, &decision), Ok(Stored::Decided)));
+                }
+                let chain = BFT_CHAIN.read().unwrap();
+                let cited = decided_block_by_hash(&chain, pointer.points_at_block_hash());
+                assert_eq!(cited.is_some(), known);
+                let bound = cited.map(|cited| cited.do_not_include_until_bc_height.0);
+                for height in activation - 1..=activation + 1 {
+                    let parent_hash = host_pow_block(height - 1).hash();
+                    let actual = admit_fat_pointer(&chain, &fixture.runner.rules.params, &fixture.read, parent_hash,
+                                                   &FatPointerToTFC::null(), pointer, Height(height));
+                    let verdict = match actual {
+                        None => "Defer",
+                        Some(CrosslinkVerdict::Reject | CrosslinkVerdict::RejectSignatures) => "Reject",
+                        Some(CrosslinkVerdict::Accept { .. }) => "Accept",
+                    };
+                    let expected = if !known { "Defer" } else if height < activation { "Reject" } else { "Accept" };
+                    assert_eq!(verdict, expected, "citation at height {height}, known {known}");
+                    println!("P121 Citation {} {} {} {} {}", pointer.points_at_block_hash(), parent_hash, height,
+                             bound.map_or_else(|| "-".to_owned(), |value| value.to_string()), verdict);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn prospective_roster_refreshes_when_bft_height_changes() {
+        isolated_host_test("prospective_roster_refreshes_when_bft_height_changes", || {
+            let mut fixture = HostFixture::new(2);
+            let key = host_stakes(10)[0].0;
+            fixture.runner.rules.slashforks = Arc::new(
+                zebra_chain::parameters::SlashForkSchedule::new(vec![SlashForkConfig {
+                    bft_certificate_height: BftHeight64(3),
+                    pow_activation_height: BlockHeight64(150),
+                    terminated_finalizers: vec![key],
+                }]),
+            );
+            fixture.aggregate(1, Some(host_stakes(10)));
+            fixture.aggregate(2, Some(host_stakes(10)));
+            fixture.genesis();
+            assert_eq!(next_height().next(), BftHeight64(2));
+            let best = fixture.read.best_tip();
+            publish_next_roster(&fixture.runner.rules, &fixture.read, &fixture.writer);
+            assert!(NEXT_ROSTER.lock().unwrap().as_ref().unwrap().1.iter().any(|(identity, _)| *identity == key));
+
+            let decision = fixture.decision(1, 1);
+            assert!(matches!(fixture.store(Source::Tenderlink, &decision), Ok(Stored::Decided)));
+            assert_eq!(fixture.read.best_tip(), best, "only BFT height changes");
+            assert_eq!(next_height().next(), BftHeight64(3));
+            publish_next_roster(&fixture.runner.rules, &fixture.read, &fixture.writer);
+            assert!(!NEXT_ROSTER.lock().unwrap().as_ref().unwrap().1.iter().any(|(identity, _)| *identity == key),
+                "prospective roster must apply the newly reached certificate height");
+            let cached = Arc::clone(&NEXT_ROSTER.lock().unwrap().as_ref().unwrap().1);
+            publish_next_roster(&fixture.runner.rules, &fixture.read, &fixture.writer);
+            assert!(Arc::ptr_eq(&cached, &NEXT_ROSTER.lock().unwrap().as_ref().unwrap().1),
+                "unchanged PoW tip and BFT height reuse the cached roster");
+        });
     }
 
     impl Drop for HostFixture {
@@ -4515,6 +5486,7 @@ mod tests {
         static BLOCKS: LazyLock<Vec<Arc<zebra_chain::block::Block>>> = LazyLock::new(|| {
             use crate::tests::FakeChainHelper;
             let mut blocks: Vec<Arc<zebra_chain::block::Block>> = Vec::new();
+            let mut network = None;
             for height in 0..=crate::constants::MAX_BLOCK_REORG_HEIGHT + 6 {
                 let mut block = if height <= 10 {
                     Arc::<zebra_chain::block::Block>::zcash_deserialize(zebra_test::vectors::MAINNET_BLOCKS[&height]).unwrap()
@@ -4526,11 +5498,11 @@ mod tests {
                     // The nonfinalized writer accepts Sapling-or-later transactions.
                     // Retain the fixture coinbase data, but encode it for this network.
                     for tx in &mut block_data.transactions {
-                        if let zebra_chain::transaction::Transaction::V1 { inputs, outputs, lock_time } = tx.as_ref() {
-                            *tx = Arc::new(zebra_chain::transaction::Transaction::V4 {
-                                inputs: inputs.clone(), outputs: outputs.clone(), lock_time: *lock_time,
-                                expiry_height: Height(0), joinsplit_data: None, sapling_shielded_data: None,
-                            });
+                        if tx.version() == 1 {
+                            let lock_time = tx.lock_time().unwrap_or(zebra_chain::transaction::LockTime::unlocked());
+                            *tx = Arc::new(zebra_chain::transaction::Transaction::test_v4(
+                                tx.inputs(), tx.outputs(), lock_time, Height(0),
+                            ));
                         }
                     }
                 }
@@ -4545,6 +5517,17 @@ mod tests {
                 if let Some(parent) = blocks.last() {
                     header.previous_block_hash = parent.hash();
                     header.time = parent.header.time + chrono::Duration::seconds(150);
+                    // The rule on a TFC's carried headers holds them to the difficulty the network requires.
+                    let network = network.get_or_insert_with(|| {
+                        host_network_with_checkpoints(BftBootstrap::Supplied, blocks[0].hash(), Hash([1; 32]))
+                    });
+                    header.difficulty_threshold = AdjustedDifficulty::new_from_header_time(
+                        header.time,
+                        Height(height - 1),
+                        network,
+                        blocks.iter().rev().take(MAX_POW_ADJUSTMENT_BLOCK_SPAN)
+                            .map(|block| (block.header.difficulty_threshold, block.header.time)),
+                    ).expected_difficulty_threshold();
                 }
                 blocks.push(block);
             }
@@ -4554,11 +5537,17 @@ mod tests {
     }
 
     fn host_network(bootstrap: BftBootstrap) -> Network {
+        let last = crate::constants::MAX_BLOCK_REORG_HEIGHT + 6;
+        host_network_with_checkpoints(bootstrap, host_pow_block(0).hash(), host_pow_block(last).hash())
+    }
+
+    fn host_network_with_checkpoints(bootstrap: BftBootstrap, genesis: Hash, last_block: Hash) -> Network {
         use zebra_chain::parameters::testnet::{ConfiguredActivationHeights, ConfiguredCheckpoints, Parameters};
         let last = crate::constants::MAX_BLOCK_REORG_HEIGHT + 6;
         Parameters::build()
             .with_network_name("HostBoundaryTest").unwrap()
-            .with_genesis_hash(host_pow_block(0).hash()).unwrap()
+            .with_slow_start_interval(Height::MIN)
+            .with_genesis_hash(genesis).unwrap()
             .with_activation_heights(ConfiguredActivationHeights {
                 sapling: Some(1), canopy: Some(last + 1), ..Default::default()
             }).unwrap()
@@ -4566,13 +5555,13 @@ mod tests {
             .with_disable_pow(true)
             .with_crosslink_parameters(ZcashCrosslinkParameters { bootstrap, ..zcash_primitives::bft::PROTOTYPE_PARAMETERS }).unwrap()
             .with_checkpoints(ConfiguredCheckpoints::HeightsAndHashes(vec![
-                (Height(0), host_pow_block(0).hash()), (Height(last), host_pow_block(last).hash())
+                (Height(0), genesis), (Height(last), last_block)
             ])).unwrap()
             .to_network().unwrap()
     }
 
     fn host_stakes(weight: u64) -> Vec<(PubKeyID, u64)> {
-        vec![(PubKeyID(ed25519_zebra::VerificationKeyBytes::from(&test_bft_launch().signing_key).into()), weight)]
+        vec![(identity_of_key(&test_signing_key()), weight)]
     }
 
     #[test]
@@ -4701,9 +5690,9 @@ mod tests {
 
     fn host_bootstrap() -> BftBootstrap {
         BftBootstrap::FromChain {
-            staking_height: 0,
-            roster_height: 1,
-            activation_height: crate::constants::MAX_BLOCK_REORG_HEIGHT + 2,
+            activation_height: 0,
+            roster_offset: 1,
+            finality_offset: crate::constants::MAX_BLOCK_REORG_HEIGHT + 2,
         }
     }
 
@@ -4713,8 +5702,8 @@ mod tests {
             let _init = zebra_test::init();
             let bootstrap = host_bootstrap();
             // The fixture opens a checkpointed database with no fin row or BFT decisions.
-            let fixture = HostFixture::with_bootstrap(bootstrap.activation_height().unwrap() + 1, bootstrap);
-            let db = &fixture.writer.finalized_state.db;
+            let mut fixture = HostFixture::with_bootstrap(bootstrap.finality_height().unwrap() + 1, bootstrap);
+            let db = fixture.writer.finalized_state.db.clone();
             let roster = (Height(1), host_pow_block(1).hash());
             assert_eq!(db.crosslink_fin(), Some(roster));
             assert_eq!(crate::new_network::fin::fin(), Some(roster));
@@ -4732,7 +5721,7 @@ mod tests {
     fn signing_image_stays_locked_until_cancelled_task_exits() {
         isolated_host_test("signing_image_stays_locked_until_cancelled_task_exits", || {
             let _init = zebra_test::init();
-            let mut f = HostFixture::with_bootstrap(host_bootstrap().activation_height().unwrap(), host_bootstrap());
+            let mut f = HostFixture::with_bootstrap(host_bootstrap().finality_height().unwrap(), host_bootstrap());
             f.aggregate(1, Some(host_stakes(10)));
             let (genesis, pointer) = f.runner.rules.build_bootstrap_genesis(&f.read).unwrap();
             f.writer.finalized_state.db.write_bft_decision(BftHeight(0), &genesis, &pointer).unwrap();
@@ -4742,7 +5731,7 @@ mod tests {
             let transport = tenderlink::transport::SharedTransport::new(
                 vec![keypair.clone()], 0, None, (1_000_000, 512 * 1024, 8 << 20),
             );
-            launch.network = Some(BftNetwork { transport, keypair, port: 0, seeds: vec![] });
+            launch.network = Some(BftNetwork { public_peer_policy: false, transport, keypair, port: 0, seeds: vec![] });
             let mut runner = BftRunner::new(Some(launch), &crate::Config::ephemeral(),
                 &f.read, &mut f.writer, f.runtime.handle().clone());
             runner.catching_up = false;
@@ -4752,11 +5741,11 @@ mod tests {
             let task = runner.task.as_ref().unwrap().abort_handle();
             drop(runner);
             assert!(!task.is_finished());
-            assert!(super::super::d28_image::lock(&path).is_err());
+            assert!(super::super::signing_image::lock(&path).is_err());
             f.runtime.block_on(async { tokio::task::yield_now().await });
             assert!(task.is_finished());
-            assert!(super::super::d28_image::lock(&path).is_ok());
-            assert!(!super::super::d28_image::exists(&path));
+            assert!(super::super::signing_image::lock(&path).is_ok());
+            assert!(!super::super::signing_image::exists(&path));
             assert!(!bft_is_dropped());
         });
     }
@@ -4779,17 +5768,36 @@ mod tests {
     }
 
     #[test]
-    fn host_integration_signing_files_beside_the_seed_decide_when_d28_starts() {
-        isolated_host_test("host_integration_signing_files_beside_the_seed_decide_when_d28_starts", || {
+    fn host_integration_signing_files_beside_the_seed_decide_when_tenderlink_starts() {
+        isolated_host_test("host_integration_signing_files_beside_the_seed_decide_when_tenderlink_starts", || {
             let _init = zebra_test::init();
-            for (d28_image, import_floor) in [(false, None), (true, None), (true, Some(1)), (true, Some(3))] {
-                let mut fixture = HostFixture::with_bootstrap(host_bootstrap().activation_height().unwrap(), host_bootstrap());
+            for (signing_image, import_floor) in
+                [(None, None), (Some("whole"), None), (Some("whole"), Some(1)), (Some("whole"), Some(3)), (Some("damaged"), None), (Some("damaged"), Some(1))]
+            {
+                let mut fixture = HostFixture::with_bootstrap(host_bootstrap().finality_height().unwrap(), host_bootstrap());
                 fixture.aggregate(1, Some(host_stakes(10)));
                 let (genesis, pointer) = fixture.runner.rules.build_bootstrap_genesis(&fixture.read).unwrap();
                 fixture.writer.finalized_state.db.write_bft_decision(BftHeight(0), &genesis, &pointer).unwrap();
                 let launch = test_bft_launch();
-                if d28_image {
-                    std::fs::write(&launch.image_path, b"damaged").unwrap();
+                match signing_image {
+                    Some("damaged") => std::fs::write(&launch.image_path, b"damaged").unwrap(),
+                    Some(_) => {
+                        use tenderlink::engine::{durable::DurableStore, Config as EngineConfig, Member, Storage, Timeouts};
+                        let limits = signing_image_limits(&fixture.runner.rules.params);
+                        let config = EngineConfig::new(
+                            [42; 32],
+                            vec![Member::single(test_signing_key().public_key(), 1)],
+                            limits.max_body,
+                            10,
+                            Timeouts { propose: 30, prevote: 5, precommit: 10, inc_propose: 3, inc_prevote: 1, inc_precommit: 2 },
+                        )
+                        .unwrap();
+                        let file = super::super::signing_image::SigningImageFile::open(&launch.image_path, launch.hot_keys.identity(), limits).unwrap();
+                        let mut store = DurableStore::open_buffered(file, limits).unwrap();
+                        store.seal_config(&config).unwrap();
+                        store.flush().unwrap();
+                    }
+                    None => {}
                 }
                 *IMPORT_SIGNING_FLOOR.lock().unwrap() = import_floor.map(BftHeight);
                 let restores = BFT_RESTORES.load(std::sync::atomic::Ordering::Relaxed);
@@ -4797,7 +5805,8 @@ mod tests {
                 // signed is beside its seed.
                 fixture.runner = BftRunner::new(Some(launch), &crate::Config::ephemeral(),
                     &fixture.read, &mut fixture.writer, fixture.runtime.handle().clone());
-                let has_signed = d28_image;
+                let has_signed = signing_image.is_some();
+                let damaged = signing_image == Some("damaged");
                 assert_eq!(fixture.runner.has_signing_image, has_signed);
                 assert_eq!(fixture.runner.catching_up, !has_signed);
                 assert_eq!(BFT_RESTORES.load(std::sync::atomic::Ordering::Relaxed), restores + 1);
@@ -4806,12 +5815,14 @@ mod tests {
                 for _ in 0..2 {
                     fixture.runner.tick(&fixture.read, &mut fixture.writer);
                 }
-                // D28 starts at height 1, which only an import floor at or above holds back. Started,
-                // it finds no transport in this fixture and gives up its launch.
-                let held = !has_signed || import_floor.is_some_and(|height| height >= 1);
+                // Tenderlink starts at height 1, which only an import floor at or above, or an image
+                // that cannot be read, holds back. Started, it finds no transport in this fixture
+                // and gives up its launch.
+                let held = !has_signed || damaged || import_floor.is_some_and(|height| height >= 1);
                 assert_eq!(fixture.runner.launch.is_some(), held);
                 assert_eq!(fixture.runner.spawn_deferred, held);
-                assert_eq!(fixture.runner.start_floor, import_floor.map(|height| BftHeight64(u64::from(height))));
+                let floor = if damaged { Some(SIGNS_NOTHING) } else { import_floor.map(|height| BftHeight64(u64::from(height))) };
+                assert_eq!(fixture.runner.start_floor, floor);
                 if !has_signed {
                     fixture.runner.catching_up = false;
                     fixture.runner.tick(&fixture.read, &mut fixture.writer);
@@ -4822,11 +5833,103 @@ mod tests {
         });
     }
 
+    /// A node restarted mid-rotation, its version-1 certificate in the state and no roster naming
+    /// it yet, co-signs with version 1 from the start: its newest key comes from the chain as the
+    /// runner is made, before tenderlink can start and sign, not from the control call it lost with the
+    /// restart. Each tick then follows the chain: the certificate gone, the newest falls back to
+    /// version 0; a version-2 certificate in its place, the newest is 2.
+    #[test]
+    fn host_integration_newest_hot_key_comes_from_the_chain_at_start_and_follows_it() {
+        isolated_host_test("host_integration_newest_hot_key_comes_from_the_chain_at_start_and_follows_it", || {
+            let _init = zebra_test::init();
+            const CHAIN: [u8; 32] = [0x34; 32];
+            let mut fixture = HostFixture::new(3);
+            let keys = NodeFinalizerKeys::from_secret(&[0x33; 32], CHAIN);
+            let identity = keys.identity();
+            let publish = |fixture: &HostFixture, version: Option<u64>| {
+                let cf = fixture.writer.finalized_state.db.finalizer_hot_key_by_id_cf();
+                match version {
+                    Some(version) => cf.new_batch_for_writing().zs_insert(&identity, &keys.certify(version).unwrap().published()).write_batch(),
+                    None => cf.new_batch_for_writing().zs_delete(&identity).write_batch(),
+                }.unwrap();
+            };
+            publish(&fixture, Some(1));
+            let launch = BftLaunch { hot_keys: keys.hot_keys.clone(), ..test_bft_launch() };
+            assert_eq!(keys.hot_keys.newest(), 0, "signing certificates moves nothing");
+            fixture.runner = BftRunner::new(Some(launch), &crate::Config::ephemeral(),
+                &fixture.read, &mut fixture.writer, fixture.runtime.handle().clone());
+            assert_eq!(keys.hot_keys.newest(), 1, "from the chain, before any tick");
+
+            publish(&fixture, None);
+            fixture.runner.tick(&fixture.read, &mut fixture.writer);
+            assert_eq!(keys.hot_keys.newest(), 0, "the certificate gone, back to the key the identity began with");
+
+            publish(&fixture, Some(2));
+            fixture.runner.tick(&fixture.read, &mut fixture.writer);
+            assert_eq!(keys.hot_keys.newest(), 2, "a higher version published");
+        });
+    }
+
+    /// Counts the errors logged on this thread.
+    struct ErrorCount(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl tracing::Subscriber for ErrorCount {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool { *metadata.level() == tracing::Level::ERROR }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id { tracing::span::Id::from_u64(1) }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, _: &tracing::Event<'_>) { self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// A decision parked for its snapshot, whose row then fails to write `failures` times: the first
+    /// failure is logged, and the ticks try again once a second.
+    fn row_failure_after_a_snapshot_park(failures: u64) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let mut fixture = HostFixture::new(1);
+        fixture.genesis();
+        let decision = fixture.decision(1, 1);
+        fixture.aggregate(1, None);
+        assert!(matches!(fixture.store(Source::Tenderlink, &decision), Ok(Stored::Parked)));
+        fixture.aggregate(1, Some(host_stakes(23)));
+
+        zebra_debug_time::advance_instant(std::time::Duration::ZERO); // the clock now stands still
+        let errors = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        tracing::subscriber::with_default(ErrorCount(errors.clone()), || {
+            fail_decision_writes(failures);
+            for left in (0..failures).rev() {
+                for _ in 0..5 {
+                    fixture.runner.tick(&fixture.read, &mut fixture.writer);
+                }
+                assert_eq!((FAILING_DECISION_WRITES.load(SeqCst), decided_len()), (left, 1));
+                assert_eq!(*PARKED_DECISION_HEIGHT.lock().unwrap(), Some(BftHeight64(1)));
+                zebra_debug_time::advance_instant(ROW_RETRY_INTERVAL);
+            }
+            fixture.runner.tick(&fixture.read, &mut fixture.writer);
+        });
+        assert_eq!(decided_len(), 2);
+        assert_eq!(*PARKED_DECISION_HEIGHT.lock().unwrap(), None);
+        assert_eq!(errors.load(SeqCst) as u64, failures.min(1));
+    }
+
+    #[test]
+    fn host_row_failure_after_a_snapshot_park_is_logged_and_tried_each_second() {
+        isolated_host_test("host_row_failure_after_a_snapshot_park_is_logged_and_tried_each_second",
+            || row_failure_after_a_snapshot_park(3));
+    }
+
+    #[test]
+    fn host_row_failure_after_a_snapshot_park_is_logged_and_tried_each_second_control() {
+        isolated_host_test("host_row_failure_after_a_snapshot_park_is_logged_and_tried_each_second_control",
+            || row_failure_after_a_snapshot_park(0));
+    }
+
     #[test]
     fn host_integration_bootstrap_parks_until_aggregate_arrives() {
         isolated_host_test("host_integration_bootstrap_parks_until_aggregate_arrives", || {
             let _init = zebra_test::init();
-            let mut fixture = HostFixture::with_bootstrap(host_bootstrap().activation_height().unwrap(), host_bootstrap());
+            let mut fixture = HostFixture::with_bootstrap(host_bootstrap().finality_height().unwrap(), host_bootstrap());
             fixture.aggregate(1, None);
             fixture.runner = BftRunner::new(Some(test_bft_launch()), &crate::Config::default(),
                 &fixture.read, &mut fixture.writer, fixture.runtime.handle().clone());
@@ -4841,7 +5944,7 @@ mod tests {
                 assert_eq!(*PARKED_DECISION_HEIGHT.lock().unwrap(), Some(BftHeight64(0)));
                 assert!(fixture.writer.finalized_state.db.bft_decision(BftHeight(0)).is_none());
                 assert_eq!(fixture.writer.finalized_state.db.bft_pending(),
-                    Some((BftHeight(0), fixture.runner.pending_bootstrap.as_ref().unwrap().genesis.blake3_hash())));
+                    Some((BftHeight(0), fixture.runner.pending_bootstrap.unwrap())));
                 assert!(fixture.writer.finalized_state.db.test_sequence_number() > before_rows);
             }
             fixture.aggregate(1, Some(host_stakes(37)));
@@ -4902,6 +6005,78 @@ mod tests {
         });
     }
 
+    /// A non-finalized chain holds the hot keys of the identities it stakes alone, so a fork block
+    /// that bonds an identity whose key only the finalized state holds brings that key in: the
+    /// chain's snapshot row for the block is the one the finalized writer writes for it once it is
+    /// finalized.
+    #[test]
+    fn a_fork_block_bonding_a_keyed_unstaked_identity_has_the_row_the_finalized_writer_writes() {
+        use crate::{arbitrary::Prepare, service::{finalized_state::disk_format::SnapshotHotKey, non_finalized_state::NonFinalizedState}};
+        use zcash_primitives::bft::{hot_key::{PublishedHotKey, NODE_HOT_KEY_SCHEME}, identity::grind_intent_secret, scheme::SecretKey, BondKey, BondSalt, BondSignature, FinalizerAddress};
+        use zcash_primitives::transaction::StakingAction;
+        use zebra_chain::transaction::{LockTime, Transaction};
+
+        let _init = zebra_test::init();
+        let network = host_network(BftBootstrap::Supplied);
+        let mut finalized = crate::service::finalized_state::FinalizedState::new(&crate::Config::ephemeral(), &network).unwrap();
+        let mut trees = None;
+        for height in 0..=2 {
+            let block = crate::CheckpointVerifiedBlock::from(host_pow_block(height));
+            trees = Some(finalized.commit_finalized_direct(block.into(), trees.take(), "test").unwrap().1);
+        }
+
+        // An identity with a hot key in the finalized state and no stake.
+        let chain_id = network.genesis_hash().0;
+        let cold_key_hash = [0x81; 32];
+        let (_, intent_secret) = grind_intent_secret(&[0x80; 32], &chain_id, &cold_key_hash);
+        let address = FinalizerAddress { cold_key_hash, intent_secret };
+        let identity = address.identity(&chain_id);
+        let published = PublishedHotKey { key_version: 1, hot_key: SecretKey::derive(NODE_HOT_KEY_SCHEME, &[0x82; 32], 0).unwrap().public_key() };
+        finalized.db.finalizer_hot_key_by_id_cf().new_batch_for_writing().zs_insert(&identity, &published).write_batch().unwrap();
+
+        // Two forks from the finalized tip: block 3, and block 3 with a bond to the identity, funded
+        // by block 1's mature coinbase.
+        let coinbase = &host_pow_block(1).transactions[0];
+        let (index, funding) = coinbase.outputs().into_iter().enumerate().max_by_key(|(_, output)| u64::from(output.value)).unwrap();
+        assert!(u64::from(funding.value) >= 1000);
+        let bond = Arc::new(Transaction::test_v7_with_staking(
+            zebra_chain::parameters::NetworkUpgrade::Crosslink,
+            vec![zebra_chain::transparent::Input::PrevOut {
+                outpoint: zebra_chain::transparent::OutPoint { hash: coinbase.hash(), index: u32::try_from(index).unwrap() },
+                unlock_script: zebra_chain::transparent::Script::new(&[]),
+                sequence: u32::MAX,
+            }],
+            Vec::new(),
+            LockTime::unlocked(),
+            Height(0),
+            Some(StakingAction::Create {
+                amount_zats: 1000, unique_pubkey: BondKey([0x83; 32]), bond_salt: BondSalt([0; 32]), target_finalizer: address, signature: BondSignature::NIL,
+            }),
+        ));
+        let mut staking = zebra_chain::block::Block::clone(&host_pow_block(3));
+        staking.transactions.push(bond);
+        let root = staking.transactions.iter().map(|tx| tx.hash()).collect();
+        Arc::make_mut(&mut staking.header).merkle_root = root;
+        let staking = Arc::new(staking);
+        let mut non_finalized = NonFinalizedState::new(&network, Default::default());
+        non_finalized.commit_new_chain(host_pow_block(3).prepare(), &finalized.db).unwrap();
+        non_finalized.commit_new_chain(staking.clone().prepare(), &finalized.db).unwrap();
+
+        let chain = non_finalized.find_chain(|chain| chain.contains_block_hash(staking.hash())).unwrap();
+        let sorted = |AggregatedStakes(mut stakes, hot_keys): AggregatedStakes| {
+            stakes.sort();
+            AggregatedStakes(stakes, hot_keys)
+        };
+        let held = sorted(chain.aggregated_snapshot_at(staking.hash()).unwrap());
+        assert!(held.0.iter().any(|(staked, _)| *staked == identity), "the fork stakes the identity: {held:?}");
+        assert_eq!(held.1, [(identity, SnapshotHotKey::Kept(published))], "the fork's row keeps its key");
+
+        assert!(non_finalized.crosslink_finalize(staking.hash()).is_some());
+        let finalizable = non_finalized.finalize();
+        assert_eq!(finalized.commit_finalized_direct(finalizable, trees, "test").unwrap().0, staking.hash());
+        assert_eq!(finalized.db.aggregated_snapshot(&staking.hash()).map(sorted), Some(held));
+    }
+
     #[test]
     fn host_integration_stale_read_cannot_supply_writer_aggregate() {
         isolated_host_test("host_integration_stale_read_cannot_supply_writer_aggregate", || {
@@ -4958,21 +6133,26 @@ mod tests {
             nonce: [6; 32],
             solution: vec![7; 1344],
         };
-        TFC {
+        with_parent_certificate(TFC {
             version,
             height: BftHeight(9),
             previous_block_fat_ptr: FatPointerToTFC::null(),
             fat_pointer_history_root: [0; 32],
             headers: vec![header; 3],
             slashforks: Vec::new(),
-            do_not_include_until_bc_height: if version >= 2 { BlockHeight64(11) } else { BlockHeight64(0) },
-        }
+            do_not_include_until_bc_height: BlockHeight64(11),
+        })
     }
 
     #[test]
     fn roster_excludes_only_during_each_slash_fork_window() {
         let network = Network::new_regtest(Default::default());
-        let member = |id| RosterMember { pub_key: PubKeyID([id; 32]), voting_power: 10, ..Default::default() };
+        let member = |id| RosterMember {
+            pub_key: PubKeyID([id; 32]),
+            voting_power: 10,
+            hot_key: Some(zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key: test_hot_key(id).public_key() }),
+            ..Default::default()
+        };
         let stakes = [member(1), member(2), member(3)];
         let rule = |start, activation, ids: &[u8]| SlashForkConfig {
             bft_certificate_height: BftHeight64(start),
@@ -5001,15 +6181,18 @@ mod tests {
     /// gives, follows the roster rules. Restore takes stored decisions in through the same step
     /// (`Source::Stored`), so there is no separate derivation to drift; one once did (a finalizer
     /// jailed a certificate early at a slashfork boundary). The steps cover changed stakes, empty
-    /// stakes (the ghost roster carries the last forward), a watermark crossing FeaturenetUpgrade2
-    /// (the strict quorum starts), and a missing block (only the roster watermark carries forward).
+    /// stakes (the ghost roster carries the last forward), and a missing block (only the roster
+    /// watermark carries forward).
     #[test]
     fn deciding_a_chain_follows_the_roster_rules() {
-        let network = Network::new_regtest(zebra_chain::parameters::testnet::RegtestParameters::from(
-            zebra_chain::parameters::testnet::ConfiguredActivationHeights { featurenet_upgrade_2: Some(50), ..Default::default() },
-        ));
+        let network = Network::new_regtest(Default::default());
         let slashforks: &[SlashForkConfig] = &[];
-        let member = |k: u8, stake: u64| RosterMember { pub_key: PubKeyID([k; 32]), voting_power: stake, txids: Vec::new(), finalizer_address: None };
+        let member = |k: u8, stake: u64| RosterMember {
+            pub_key: PubKeyID([k; 32]),
+            voting_power: stake,
+            hot_key: Some(zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key: test_hot_key(k).public_key() }),
+            ..Default::default()
+        };
         let final_at = |height: u32| Some(Height(height));
         let steps = vec![
             (vec![member(1, 10), member(2, 20), member(6, 0)], final_at(40)),
@@ -5021,13 +6204,13 @@ mod tests {
         let mut chain = BftChain::new();
         let mut previous = FatPointerToTFC::null();
         for (height, (stakes, snapshot_height)) in steps.into_iter().enumerate() {
-            let mut block = test_block(2);
+            let mut block = test_block(0);
             block.height = BftHeight(height as u32);
             block.previous_block_fat_ptr = previous;
             let hash = Hash([height as u8; 32]);
             block.headers[0].prev_block = BlockHash(hash.0);
             let block_hash = block.blake3_hash();
-            let fat_pointer = FatPointerToTFC::from_parts(block_hash, BftHeight64(height as u64), 0, &[]);
+            let fat_pointer = FatPointerToTFC::from_parts(block_hash, BftHeight64(height as u64), 0, Certificate::EMPTY);
             previous = fat_pointer.clone();
             let voted = next_voting(&chain, &network, slashforks);
             apply_decision(&mut chain, &network, slashforks, block, block_hash, fat_pointer, voted, Some(stakes), snapshot_height);
@@ -5042,11 +6225,33 @@ mod tests {
         let mut ghost = keys(&chain.voting_rosters[2]);
         ghost.sort();
         assert_eq!(ghost, vec![1, 2], "empty stakes at height 1's snapshot carry height 0's forward");
-        assert!(!chain.voting_rosters[2].strict_quorum, "watermark 45: before FeaturenetUpgrade2");
-        assert!(chain.voting_rosters[3].strict_quorum, "watermark 50: FeaturenetUpgrade2");
-        assert!(chain.voting_rosters[4].strict_quorum, "an unknown snapshot keeps watermark 50");
         assert_eq!(tip.roster_watermark, final_at(55));
         assert!(*tip.next_voting == *next_voting(&chain, &network, slashforks), "the tip holds the next height's roster");
+    }
+
+    /// The active roster is the first finalizers in roster order up to the network's cap, so of
+    /// two with equal stake on either side of the cap the larger identity takes the seat. The
+    /// control gives the smaller identity one zat more, and it takes the seat instead.
+    #[test]
+    fn a_tie_at_the_roster_cap_seats_the_larger_identity() {
+        let network = zebra_chain::parameters::testnet::Parameters::build()
+            .with_slow_start_interval(Height::MIN)
+            .with_crosslink_parameters(ZcashCrosslinkParameters { active_roster_max_n: 2, ..zcash_primitives::bft::PROTOTYPE_PARAMETERS })
+            .unwrap()
+            .to_network()
+            .unwrap();
+        let member = |k: u8, stake: u64| RosterMember {
+            pub_key: PubKeyID([k; 32]),
+            voting_power: stake,
+            hot_key: Some(zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key: test_hot_key(k).public_key() }),
+            ..Default::default()
+        };
+        let seated = |stakes: &[RosterMember]| -> Vec<u8> {
+            let (_, voting) = roster_for_bft_height(&network, &[], stakes, BftHeight64(1), None);
+            voting.roster.iter().map(|m| m.pub_key.0[0]).collect()
+        };
+        assert_eq!(seated(&[member(1, 30), member(2, 20), member(3, 20)]), [1, 3], "the tie goes to the larger identity");
+        assert_eq!(seated(&[member(1, 30), member(2, 21), member(3, 20)]), [1, 2], "control: more stake wins the seat");
     }
 
     /// While decided-chain PoW blocks stay missing, the wait is reported every
@@ -5091,187 +6296,452 @@ mod tests {
         assert_eq!(blocks.held().next_back().map(|(height, _)| height), Some(decided_n - 1));
     }
 
+    /// The raw host validator must reject invalid bytes before a semantic
+    /// lookup can enqueue the missing snapshot. Check the queue directly,
+    /// then compare the raw and typed paths when the context becomes available.
     #[test]
-    fn only_the_canonical_encoding_of_a_tfc_is_accepted() {
-        for version in [1, 2] {
-            let block = test_block(version);
-            let bytes = block.zcash_serialize_to_vec().unwrap();
-            assert_eq!(tfc_from_canonical_bytes(&bytes), Some(block.clone()));
+    fn raw_proposal_validation_checks_bytes_before_requesting_snapshot_context() {
+        isolated_host_test("raw_proposal_validation_checks_bytes_before_requesting_snapshot_context", || {
+            let _init = zebra_test::init();
+            let mut fixture = HostFixture::new(0);
+            let block = fixture.block(0, 1);
+            let snapshot = host_pow_block(1).hash();
+            assert_eq!(block.snapshot_block_hash().0, snapshot.0);
+            assert!(fixture.read.known_block(snapshot).is_none());
+            assert!(MISSING.lock().unwrap().requested.is_empty());
 
-            let mut trailing = bytes.clone();
+            let canonical = block.to_proposal_bytes().unwrap();
+            let mut trailing = canonical.clone();
             trailing.push(0);
-            assert_eq!(TFC::zcash_deserialize(&trailing[..]).unwrap(), block);
-            assert_eq!(tfc_from_canonical_bytes(&trailing), None);
+            let truncated = canonical[..canonical.len() - 1].to_vec();
+            let mut intrinsic = block.clone();
+            intrinsic.headers.last_mut().unwrap().bits = 0x217f_ffff;
+            let intrinsic = intrinsic.to_proposal_bytes().unwrap();
+            assert!(TFC::from_proposal_bytes(&intrinsic).is_some());
 
-            assert_eq!(tfc_from_canonical_bytes(&bytes[..bytes.len() - 1]), None);
+            let bad_payloads = [&trailing, &truncated, &intrinsic];
+            let reject = (TMStatus::Fail, TMStatusReason::None);
+            for payload in bad_payloads {
+                let before = MISSING.lock().unwrap().requested.clone();
+                assert_eq!(validate_proposal_body(&fixture.runner.rules, &fixture.read, payload), reject);
+                let after = MISSING.lock().unwrap().requested.clone();
+                assert_eq!(after, before);
+            }
+            let missing = (
+                TMStatus::Fail,
+                TMStatusReason::NeedsBlock {
+                    hash: zcash_primitives::block::BlockHash(snapshot.0),
+                },
+            );
+            assert_eq!(validate_proposal_body(&fixture.runner.rules, &fixture.read, &canonical), missing);
+            assert_eq!(
+                fixture.runner.rules.validate(&BFT_CHAIN.read().unwrap(), &fixture.read, &block),
+                missing,
+            );
+            assert_eq!(
+                MISSING.lock().unwrap().requested.keys().copied().collect::<Vec<_>>(),
+                [snapshot],
+            );
+
+            // Commit the missing block through the existing checkpoint writer.
+            // The host fixture supplies the checked ledger/PoW premises here.
+            fixture.writer.commit_checkpoint_verified(host_pow_block(1).into()).unwrap();
+            assert!(fixture.read.known_block(snapshot).is_some());
+            let accept = (TMStatus::Pass, TMStatusReason::None);
+            assert_eq!(validate_proposal_body(&fixture.runner.rules, &fixture.read, &canonical), accept);
+            assert_eq!(
+                fixture.runner.rules.validate(&BFT_CHAIN.read().unwrap(), &fixture.read, &block),
+                accept,
+            );
+            for payload in bad_payloads {
+                let before = MISSING.lock().unwrap().requested.clone();
+                assert_eq!(validate_proposal_body(&fixture.runner.rules, &fixture.read, payload), reject);
+                let after = MISSING.lock().unwrap().requested.clone();
+                assert_eq!(after, before);
+            }
+        });
+    }
+
+    /// The database against a model of it: appending decisions whose TFC commits to the stored
+    /// certificate of its parent, to another quorum's or to other signatures of the same signers, with
+    /// signatures or without, writing one again, dropping the top, citing a certificate in a PoW block
+    /// and damaging a row of signatures. Every height keeps one certificate, the one its successor
+    /// commits to. Signatures once stored stay, a set the TFC has another digest of is never read as
+    /// its parent's, and a damaged row reads as missing until a decision writes it again.
+    ///
+    /// Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay one).
+    #[test]
+    fn each_height_keeps_the_certificate_its_successor_commits_to() {
+        use rand::{Rng, RngExt, SeedableRng};
+        use crate::service::finalized_state::{
+            bft::CERTIFICATE_SIGNATURES,
+            disk_format::{bft::CertificateKey, RawBytes},
+            DiskWriteBatch, WriteDisk,
+        };
+        use zcash_primitives::bft::scheme::TaggedSignature;
+
+        let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| rand::rng().next_u64());
+        eprintln!("CROSSLINK_FUZZ_SEED={seed}");
+        let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(seed);
+        let state = bft_test_state();
+        let db = &state.db;
+
+        // Genesis has a certificate nobody signed.
+        let certify = |block: &TFC, rng: &mut rand_chacha::ChaCha20Rng| {
+            let mut signed = Vec::new();
+            if block.height.0 != 0 {
+                let first = rng.random_range(0..100usize);
+                for position in first..first + rng.random_range(1..5) {
+                    let mut signature = [0; 64];
+                    rng.fill_bytes(&mut signature);
+                    signed.push((position, TaggedSignature::ed25519(signature)));
+                }
+            }
+            FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64::from(block.height), rng.random_range(0..3), Certificate::from_signers(signed).unwrap())
+        };
+        let sign_again = |pointer: &FatPointerToTFC, rng: &mut rand_chacha::ChaCha20Rng| {
+            let positions: Vec<usize> = pointer.certificate.positions().collect();
+            let signed = positions.into_iter().map(|position| {
+                let mut signature = [0; 64];
+                rng.fill_bytes(&mut signature);
+                (position, TaggedSignature::ed25519(signature))
+            });
+            pointer.bft_info().with_certificate(Certificate::from_signers(signed).unwrap())
+        };
+        let some_unsigned = |mut pointer: FatPointerToTFC, rng: &mut rand_chacha::ChaCha20Rng| {
+            if rng.random_range(0..3) == 0 {
+                pointer.certificate = pointer.certificate.without_signatures();
+            }
+            pointer
+        };
+        // The TFCs, the certificate of each height, and the signatures: `None` where the row is damaged.
+        let (mut blocks, mut rows): (Vec<TFC>, Vec<FatPointerToTFC>) = Default::default();
+        let mut signatures: HashMap<[u8; 60], Option<FatPointerToTFC>> = HashMap::new();
+        let keep = |signatures: &mut HashMap<[u8; 60], Option<FatPointerToTFC>>, pointer: &FatPointerToTFC, replace: bool| {
+            if pointer.certificate.holds_signatures() && !pointer.certificate.is_empty() {
+                if replace {
+                    signatures.insert(pointer.vote_and_signers(), Some(pointer.clone()));
+                } else {
+                    signatures.entry(pointer.vote_and_signers()).or_insert_with(|| Some(pointer.clone()));
+                }
+            }
+        };
+        let (mut replaced, mut other_set, mut rewritten, mut dropped, mut cited, mut damaged) = (0, 0, 0, 0, 0, 0);
+        for step in 0..1500 {
+            let context = format!("seed {seed} step {step}");
+            match rng.random_range(0..14) {
+                12 if !blocks.is_empty() => {
+                    let pointer = &rows[rng.random_range(rows.len().saturating_sub(4)..rows.len())];
+                    let pointer = if rng.random_bool(0.5) { sign_again(pointer, &mut rng) } else { certify(blocks.last().unwrap(), &mut rng) };
+                    let pointer = some_unsigned(pointer, &mut rng);
+                    let mut batch = DiskWriteBatch::new();
+                    batch.insert_certificate_signatures(db.db(), &pointer, false);
+                    db.write_batch(batch).unwrap();
+                    keep(&mut signatures, &pointer, false);
+                    cited += 1;
+                }
+                13 if !blocks.is_empty() => {
+                    let key = rows[rng.random_range(rows.len().saturating_sub(4)..rows.len())].vote_and_signers();
+                    if let Some(Some(pointer)) = signatures.get(&key) {
+                        let mut bytes = Vec::new();
+                        pointer.certificate.write_signatures(&mut bytes).unwrap();
+                        match rng.random_range(0..3) {
+                            0 => bytes.truncate(rng.random_range(0..bytes.len())),
+                            1 => bytes.push(rng.random()),
+                            _ => bytes[0] = 0xff,
+                        }
+                        let mut batch = DiskWriteBatch::new();
+                        batch.zs_insert(&db.db().cf_handle(CERTIFICATE_SIGNATURES).unwrap(), CertificateKey(key), RawBytes::new_raw_bytes(bytes));
+                        db.write_batch(batch).unwrap();
+                        signatures.insert(key, None);
+                        damaged += 1;
+                    }
+                }
+                0 if !blocks.is_empty() => {
+                    let from = rng.random_range(blocks.len().saturating_sub(4)..blocks.len());
+                    db.drop_bft_decisions_from(BftHeight(from as u32)).unwrap();
+                    blocks.truncate(from);
+                    rows.truncate(from);
+                    dropped += 1;
+                }
+                1 | 2 if !blocks.is_empty() => {
+                    let at = rng.random_range(blocks.len().saturating_sub(4)..blocks.len());
+                    let own = some_unsigned(rows[at].clone(), &mut rng);
+                    db.write_bft_decision(blocks[at].height, &blocks[at], &own).unwrap();
+                    keep(&mut signatures, &own, true);
+                    if at > 0 {
+                        keep(&mut signatures, &blocks[at].previous_block_fat_ptr, true);
+                    }
+                    rewritten += 1;
+                }
+                _ => {
+                    let mut block = TFC { height: BftHeight(blocks.len() as u32), previous_block_fat_ptr: FatPointerToTFC::null(), ..test_block(TFC_VERSION) };
+                    rng.fill_bytes(&mut block.headers[0].nonce);
+                    if let (Some(parent), Some(row)) = (blocks.last(), rows.last_mut()) {
+                        let carried = match rng.random_range(0..4) {
+                            0 | 1 => row.clone(),
+                            2 => sign_again(row, &mut rng),
+                            _ => certify(parent, &mut rng),
+                        };
+                        let carried = some_unsigned(carried, &mut rng);
+                        replaced += usize::from(row.vote_and_signers() != carried.vote_and_signers());
+                        *row = carried.clone();
+                        block.previous_block_fat_ptr = carried;
+                    }
+                    let own = certify(&block, &mut rng);
+                    db.write_bft_decision(block.height, &block, &some_unsigned(own.clone(), &mut rng)).unwrap();
+                    if let Some(read) = db.certificate_with_signatures(&own.vote_and_signers()) {
+                        assert_eq!(read, own, "{context}");
+                        keep(&mut signatures, &own, true);
+                    }
+                    if !blocks.is_empty() {
+                        keep(&mut signatures, &block.previous_block_fat_ptr, true);
+                    }
+                    blocks.push(block);
+                    rows.push(own);
+                }
+            }
+
+            for at in blocks.len().saturating_sub(6)..blocks.len() {
+                let (height, hash) = (blocks[at].height, blocks[at].blake3_hash());
+                let read = db.bft_decision(height).unwrap();
+                let key = rows[at].vote_and_signers();
+                let held = signatures.get(&key).cloned().flatten();
+                if !rows[at].certificate.is_empty() {
+                    assert_eq!(db.certificate_with_signatures(&key), held, "{context}: height {at}");
+                }
+                assert_eq!(read.fat_pointer, held.unwrap_or(FatPointerToTFC::from_vote_and_signers(&key)), "{context}: height {at}");
+
+                let mut expected = blocks[at].clone();
+                let parent = &mut expected.previous_block_fat_ptr;
+                let held = signatures.get(&parent.vote_and_signers()).cloned().flatten();
+                other_set += usize::from(held.as_ref().is_some_and(|held| !held.is_same(parent)));
+                match held.filter(|held| held.is_same(parent)) {
+                    Some(held) => *parent = held,
+                    None => parent.certificate = parent.certificate.without_signatures(),
+                }
+                assert_eq!(read.block, expected, "{context}: height {at}");
+                assert_eq!(read.block.blake3_hash(), hash);
+
+                let without = db.bft_decisions(height, 1, usize::MAX, false).pop().unwrap();
+                assert_eq!(without.fat_pointer, FatPointerToTFC::from_vote_and_signers(&key));
+                assert_eq!(without.block.blake3_hash(), hash);
+
+                assert!(db.bft_repair_matches(height, hash, &rows[at]), "{context}: height {at}");
+                let successor = blocks.get(at + 1).map(|next| &next.previous_block_fat_ptr);
+                for other in [certify(&blocks[at], &mut rng), sign_again(&rows[at], &mut rng)] {
+                    let matches = successor.is_none_or(|parent| parent.is_same(&other));
+                    assert_eq!(db.bft_repair_matches(height, hash, &other), matches, "{context}: height {at}");
+                }
+            }
+            assert!(db.bft_decision(BftHeight(blocks.len() as u32)).is_none());
+            assert!(!db.bft_history_from(BftHeight(blocks.len() as u32)), "{context}");
         }
+        assert_eq!(db.bft_chain().len(), blocks.len());
+        let counts = [replaced, other_set, rewritten, dropped, cited, damaged];
+        assert!(counts.iter().all(|count| *count > 20), "seed {seed}: each case comes up often: {counts:?}");
     }
 
     fn hash(n: u8) -> Hash {
         Hash([n; 32])
     }
 
+    /// The identity of a test finalizer whose only key is `key`, named after it
+    /// (`tenderlink::engine::single_key_identity`).
+    fn identity_of_key(key: &zcash_primitives::bft::scheme::SecretKey) -> PubKeyID {
+        PubKeyID(tenderlink::engine::single_key_identity(&key.public_key()))
+    }
+
+    /// The stake of a test finalizer whose only key is `key`, with that key published as its
+    /// version 0.
+    fn keyed_stake(key: &zcash_primitives::bft::scheme::SecretKey, voting_power: u64) -> RosterMember {
+        let hot_key = key.public_key();
+        RosterMember {
+            pub_key: identity_of_key(key),
+            voting_power,
+            hot_key: Some(zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key }),
+            ..Default::default()
+        }
+    }
+
     /// Four finalizers of equal stake, in roster order, with their keys.
-    fn four_finalizers(strict_quorum: bool, vote_namespace: VoteNamespace) -> (Vec<ed25519_zebra::SigningKey>, VotingRoster) {
-        let keys: Vec<ed25519_zebra::SigningKey> = (0..4).map(|i| ed25519_zebra::SigningKey::from([i + 1; 32])).collect();
-        let stakes: Vec<RosterMember> = keys
-            .iter()
-            .map(|key| RosterMember {
-                pub_key: PubKeyID(<[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(key))),
-                voting_power: 10,
-                ..Default::default()
-            })
-            .collect();
-        let roster = tenderlink_roster_from_internal(&stakes, &HashSet::new());
-        let keys = roster
-            .iter()
-            .map(|member| keys.iter().find(|key| <[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(*key)) == member.pub_key.0).unwrap().clone())
-            .collect();
-        (keys, VotingRoster { roster, vote_namespace, strict_quorum })
+    fn four_finalizers(vote_namespace: VoteNamespace) -> (Vec<zcash_primitives::bft::scheme::SecretKey>, VotingRoster) {
+        let keys: Vec<zcash_primitives::bft::scheme::SecretKey> = (0..4).map(|i| test_hot_key(i + 1)).collect();
+        let stakes: Vec<RosterMember> = keys.iter().map(|key| keyed_stake(key, 10)).collect();
+        let roster = tenderlink_roster_for(&stakes, &HashSet::new());
+        (in_roster_order(keys, &roster), VotingRoster { roster, vote_namespace })
     }
 
-    /// A certificate over the 44-byte `template`, signed by `signers` (indices into `keys`, in the
-    /// order given) under `namespace`.
-    fn certificate(template: [u8; 44], keys: &[ed25519_zebra::SigningKey], signers: &[usize], namespace: &VoteNamespace) -> FatPointerToTFC {
-        let signatures = signers
+    /// `keys`, each its finalizer's only key, in the order `roster` seats their finalizers.
+    fn in_roster_order(keys: Vec<zcash_primitives::bft::scheme::SecretKey>, roster: &[SortedRosterMember]) -> Vec<zcash_primitives::bft::scheme::SecretKey> {
+        let mut keys: Vec<Option<zcash_primitives::bft::scheme::SecretKey>> = keys.into_iter().map(Some).collect();
+        roster
             .iter()
-            .map(|&i| {
-                let pub_key = PubKeyID(ed25519_zebra::VerificationKeyBytes::from(&keys[i]).into());
-                let mut signed = pub_key.0.to_vec();
-                signed.extend_from_slice(&template);
-                if *namespace != VoteNamespace::NIL {
-                    signed.extend_from_slice(&namespace.0);
-                }
-                zcash_primitives::bft::FatPointerSignature { pub_key, vote_signature: <[u8; 64]>::from(keys[i].sign(&signed)) }
+            .map(|member| {
+                let i = keys.iter().position(|key| key.as_ref().is_some_and(|key| identity_of_key(key) == member.pub_key)).unwrap();
+                keys[i].take().unwrap()
             })
-            .collect();
-        FatPointerToTFC { vote_for_block_without_finalizer_public_key: template, signatures, zk: None }
+            .collect()
     }
 
-    fn template(height: u64, round_bits: u32) -> [u8; 44] {
-        let mut template = [7u8; 44];
+    /// The signature `key`'s finalizer makes over the 44-byte `template` under `namespace`. Hot
+    /// keys sign deterministically, so each vote is signed once and kept.
+    fn signature_over(template: [u8; zcash_primitives::bft::BFT_INFO_SIZE], key: &zcash_primitives::bft::scheme::SecretKey, namespace: &VoteNamespace) -> zcash_primitives::bft::scheme::TaggedSignature {
+        static SIGNED: std::sync::Mutex<std::collections::BTreeMap<Vec<u8>, zcash_primitives::bft::scheme::TaggedSignature>> =
+            std::sync::Mutex::new(std::collections::BTreeMap::new());
+        let mut signed = identity_of_key(key).0.to_vec();
+        signed.extend_from_slice(&template);
+        signed.extend_from_slice(&namespace.0);
+        SIGNED
+            .lock()
+            .unwrap()
+            .entry(signed)
+            .or_insert_with_key(|signed| (&key.sign(zcash_primitives::bft::VOTE_SIGNATURE_CONTEXT, signed).unwrap()).into())
+            .clone()
+    }
+
+    /// A certificate over the 44-byte `template`, signed under `namespace` by `signers`: strictly
+    /// increasing indices into `keys`, which are in roster order, so each is its signer's roster
+    /// position.
+    fn certificate(template: [u8; zcash_primitives::bft::BFT_INFO_SIZE], keys: &[zcash_primitives::bft::scheme::SecretKey], signers: &[usize], namespace: &VoteNamespace) -> FatPointerToTFC {
+        let signed = signers.iter().map(|&i| (i, signature_over(template, &keys[i], namespace)));
+        FatPointerToTFC { vote_for_block_without_finalizer_public_key: template, certificate: Certificate::from_signers(signed).unwrap() }
+    }
+
+    fn template(height: u64, round_bits: u32) -> [u8; zcash_primitives::bft::BFT_INFO_SIZE] {
+        let mut template = [7u8; zcash_primitives::bft::BFT_INFO_SIZE];
         template[32..40].copy_from_slice(&height.to_le_bytes());
         template[40..44].copy_from_slice(&round_bits.to_le_bytes());
         template
     }
 
+    /// The history leaf of a cited TFC takes signers only from the voting roster of the TFC's
+    /// height: a pointer with a signer at the roster's last position gives a leaf, and the same
+    /// pointer with one more signer, at the position the roster's length names, gives none.
     #[test]
-    fn screening_keeps_quorum_and_pending_proof_separate() {
-        let height = BftHeight64(73);
-        let namespace = namespace_for_bft_height(&[], height, true);
-        let (keys, voting) = four_finalizers(true, namespace);
-        let vote = template(height.0, 0x8000_0002);
-        let minority = certificate(vote, &keys, &[0, 1], &namespace);
-        assert!(screen_certificate(&minority, height, &voting, false).is_ok());
-        assert!(matches!(screen_certificate(&minority, height, &voting, true),
-            Err(Refusal { kind: RefusalKind::Refused, .. })));
-        let quorum = certificate(vote, &keys, &[0, 1, 2], &namespace);
-        assert!(screen_certificate(&quorum, height, &voting, true).is_ok());
+    fn history_leaf_refuses_a_signer_at_the_roster_length() {
+        let height = BftHeight64(5);
+        let namespace = namespace_for_bft_height(&[], height);
+        let (keys, voting) = four_finalizers(namespace);
+        let len = voting.roster.len();
+        let good = template(height.0, 2 | 0x8000_0000);
+        let mut chain = BftChain::new();
+        let last = certificate(good, &keys, &[0, 1, len - 1], &namespace);
+        chain.hash_to_height.insert(last.points_at_block_hash(), height);
+        let voting = Arc::new(voting);
+        chain.voting_rosters = vec![voting.clone(); height.index() + 1];
 
-        super::super::zkp::enable(4);
-        let mut stripped = certificate(vote, &keys, &[], &namespace);
-        stripped.zk = Some(zcash_primitives::bft::ZkCertificate {
-            bitmap: 7, r: [0; 32], r_b: [0; 32], entries: None, aggregate: None,
-        });
-        assert!(matches!(screen_certificate(&stripped, height, &voting, true),
-            Err(Refusal { kind: RefusalKind::NeedsProof, .. })));
-        stripped.zk.as_mut().unwrap().bitmap = 3;
-        assert!(matches!(screen_certificate(&stripped, height, &voting, true),
-            Err(Refusal { kind: RefusalKind::Refused, .. })));
+        assert!(chain.history_leaf(&last).is_some(), "a signer at position {} of {len}", len - 1);
+        let mut past = last.clone();
+        let mut signed: Vec<_> = past.certificate.iter().map(|(i, signature)| (i, signature.clone())).collect();
+        signed.push((len, signature_over(good, &test_hot_key(9), &namespace)));
+        past.certificate = Certificate::from_signers(signed).unwrap();
+        assert!(chain.history_leaf(&past).is_none(), "a signer at position {len} of {len}");
     }
 
-    /// Every way a certificate can fail, each alone on an otherwise valid one, at a height that
-    /// decides by the strict quorum (three of four) and at one that decides by 2f+1 (also three
-    /// of four here, so the stake case differs only in namespace).
+    /// Every way a certificate can fail, each alone on an otherwise valid one, where the quorum is
+    /// three of four.
     #[test]
     fn certificate_is_valid_refuses_each_defect_alone() {
-        let namespace = namespace_for_bft_height(&[], BftHeight64(5), true);
-        let (keys, voting) = four_finalizers(true, namespace);
+        let namespace = VoteNamespace([31; 32]);
+        let (keys, voting) = four_finalizers(namespace);
         let good = template(5, 2 | 0x8000_0000);
         assert!(certificate_is_valid(&certificate(good, &keys, &[0, 1, 2], &namespace), BftHeight64(5), &voting));
         assert!(certificate_is_valid(&certificate(good, &keys, &[0, 1, 2, 3], &namespace), BftHeight64(5), &voting));
 
-        let stranger = ed25519_zebra::SigningKey::from([9; 32]);
-        let mut with_stranger = certificate(good, &keys, &[0, 1, 2], &namespace);
-        with_stranger.signatures.push(certificate(good, &[stranger], &[0], &namespace).signatures[0].clone());
+        // A fifth signer, at position 4 of a four-member roster: a bit past the roster's end.
+        let stranger = test_hot_key(9);
+        let mut past_the_roster = certificate(good, &keys, &[0, 1, 2], &namespace);
+        let mut signed: Vec<_> = past_the_roster.certificate.iter().map(|(i, signature)| (i, signature.clone())).collect();
+        let mut at_the_last_bit = past_the_roster.clone();
+        let mut signed_last = signed.clone();
+        signed.push((4, signature_over(good, &stranger, &namespace)));
+        past_the_roster.certificate = Certificate::from_signers(signed).unwrap();
+        // The bitmap's last bit, 127, far past the roster.
+        signed_last.push((127, signature_over(good, &stranger, &namespace)));
+        at_the_last_bit.certificate = Certificate::from_signers(signed_last).unwrap();
         let mut bad_signature = certificate(good, &keys, &[0, 1, 2], &namespace);
-        bad_signature.signatures[1].vote_signature[0] ^= 1;
+        let mut signatures = bad_signature.certificate.signatures().to_vec();
+        signatures[1].body_mut()[0] ^= 1;
+        bad_signature.certificate = Certificate::from_parts(*bad_signature.certificate.signer_bitmap(), signatures).unwrap();
+        // The same bits with two signatures swapped: each names the other's signer.
+        let mut swapped = certificate(good, &keys, &[0, 1, 2], &namespace);
+        let mut signatures = swapped.certificate.signatures().to_vec();
+        signatures.swap(0, 1);
+        swapped.certificate = Certificate::from_parts(*swapped.certificate.signer_bitmap(), signatures).unwrap();
         let mut other_round = certificate(good, &keys, &[0, 1, 2], &namespace);
         other_round.vote_for_block_without_finalizer_public_key[40] ^= 1;
 
         let cases: [(&str, FatPointerToTFC); 10] = [
             ("no signatures", certificate(good, &keys, &[], &namespace)),
-            ("a signer outside the roster", with_stranger),
-            ("a duplicate signer", certificate(good, &keys, &[0, 1, 1, 2], &namespace)),
-            ("signers out of roster order", certificate(good, &keys, &[2, 1, 0], &namespace)),
+            ("a bit past the roster's end", past_the_roster),
+            ("the bitmap's last bit", at_the_last_bit),
+            ("signatures under each other's bits", swapped),
             ("stake below the quorum", certificate(good, &keys, &[0, 1], &namespace)),
             ("the wrong height", certificate(template(6, 2 | 0x8000_0000), &keys, &[0, 1, 2], &namespace)),
             ("the commit bit clear", certificate(template(5, 2), &keys, &[0, 1, 2], &namespace)),
             ("a bad signature", bad_signature),
             ("a round other than the one signed", other_round),
-            ("the old namespace", certificate(good, &keys, &[0, 1, 2], &VoteNamespace::NIL)),
+            ("another namespace", certificate(good, &keys, &[0, 1, 2], &VoteNamespace::NIL)),
         ];
         for (defect, fat_pointer) in cases {
             assert!(!certificate_is_valid(&fat_pointer, BftHeight64(5), &voting), "accepted a certificate with {defect}");
         }
     }
 
-    /// `names_parents_tfc_with_other_bytes` over random pairs of pointers on random rosters (one
-    /// to twelve members, random keys and stakes, either quorum rule): certificates over a few
-    /// TFCs, heights and rounds, by random signer sets, and the null pointer. A child is mostly
+    /// `names_parents_tfc_by_another_certificate` over random pairs of pointers on random rosters
+    /// (one to twelve members, random keys and stakes, with and without a namespace): certificates
+    /// over a few TFCs, heights and rounds, by random signer sets, and the null pointer. A child is mostly
     /// derived from its parent: the same bytes, the same TFC signed again by another valid quorum
     /// or at another round, or a bit changed anywhere. The predicate must hold exactly when the two
-    /// name one TFC and their committed bytes differ, so another TFC and an identical pointer
-    /// never trip it, and two valid certificates for one TFC always do.
-    ///
-    /// Then the same over hash-based certificates on rosters of one to four seats, each carried
-    /// with its signatures, stripped, with an aggregate, or with an empty signature list: the
-    /// answer is the same whatever form either pointer is held in, another form of one certificate
-    /// never trips it, and its ed25519 form, another quorum or round, or a changed committed byte
-    /// always does. A pair that passes adds a PoW tree leaf exactly when the child names another
-    /// TFC with a hash-based certificate.
+    /// name one TFC and their serialized bytes before the signatures differ, so another TFC, an
+    /// identical pointer and a changed signature never trip it.
     ///
     /// Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay one).
     #[test]
-    fn a_child_naming_its_parents_tfc_must_carry_its_parents_pointer_bytes() {
-        use super::super::zkp;
-        use rand::{seq::SliceRandom, Rng, RngCore, SeedableRng};
+    fn a_child_naming_its_parents_tfc_must_carry_its_parents_vote_and_signers() {
+        use rand::{Rng, RngExt, SeedableRng};
         use rand_chacha::ChaCha20Rng;
 
         let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
             .ok()
             .and_then(|s| s.parse().ok())
-            .unwrap_or_else(|| rand::thread_rng().next_u64());
+            .unwrap_or_else(|| rand::rng().next_u64());
         eprintln!("CROSSLINK_FUZZ_SEED={seed}");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
-        let (mut identical, mut other_quorum, mut other_round, mut mangled, mut other_tfc, mut null_pair) = (0, 0, 0, 0, 0, 0);
+        let [mut identical, mut other_signatures, mut other_quorum, mut other_round, mut mangled, mut other_tfc, mut null_pair] = [0; 7];
+
+        // A BLINCS key takes about a second to make and milliseconds to sign, so every roster
+        // draws from the run's twelve keys and three namespaces, and `signature_over` signs each
+        // vote once.
+        let mut pool: Vec<zcash_primitives::bft::scheme::SecretKey> = (0..12)
+            .map(|_| {
+                zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &rng.random::<[u8; 32]>(), 0)
+                    .expect("a hot key derives from any seed")
+            })
+            .collect();
+        let namespaces = [VoteNamespace::NIL, VoteNamespace(rng.random()), VoteNamespace(rng.random())];
 
         for _ in 0..200 {
-            let strict = rng.gen_bool(0.5);
-            let namespace = namespace_for_bft_height(&[], BftHeight64(1), strict);
-            let n = rng.gen_range(1..=12);
-            let keys: Vec<ed25519_zebra::SigningKey> = (0..n).map(|_| ed25519_zebra::SigningKey::from(rng.gen::<[u8; 32]>())).collect();
-            let key_id = |key: &ed25519_zebra::SigningKey| <[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(key));
-            let stakes: Vec<RosterMember> = keys
-                .iter()
-                .map(|key| RosterMember { pub_key: PubKeyID(key_id(key)), voting_power: rng.gen_range(1..=1_000), ..Default::default() })
-                .collect();
-            let roster = tenderlink_roster_from_internal(&stakes, &HashSet::new());
-            let keys: Vec<ed25519_zebra::SigningKey> =
-                roster.iter().map(|member| keys.iter().find(|&key| key_id(key) == member.pub_key.0).unwrap().clone()).collect();
+            let namespace = namespaces[rng.random_range(0..namespaces.len())];
+            let n = rng.random_range(1..=12);
+            let keys: Vec<zcash_primitives::bft::scheme::SecretKey> = (0..n).map(|_| pool.swap_remove(rng.random_range(0..pool.len()))).collect();
+            let stakes: Vec<RosterMember> = keys.iter().map(|key| keyed_stake(key, rng.random_range(1..=1_000))).collect();
+            let roster = tenderlink_roster_for(&stakes, &HashSet::new());
+            let keys = in_roster_order(keys, &roster);
             let total: u64 = roster.iter().map(|member| member.stake).sum();
-            let threshold = tenderlink::decision_threshold(total, strict);
-            let voting = VotingRoster { roster, vote_namespace: namespace, strict_quorum: strict };
+            let threshold = tenderlink::decision_threshold(total);
+            let voting = VotingRoster { roster, vote_namespace: namespace };
 
-            // Roster-ordered signers with a quorum of stake when `quorum`, else any signers in
-            // any order.
+            // Roster-ordered signers with a quorum of stake when `quorum`, else any signers. A
+            // certificate names its signers by a bitmap, so they have no other order.
             let random_signers = |rng: &mut ChaCha20Rng, quorum: bool| -> Vec<usize> {
                 loop {
-                    let mut signers: Vec<usize> = (0..n).filter(|_| rng.gen_bool(0.7)).collect();
+                    let signers: Vec<usize> = (0..n).filter(|_| rng.random_bool(0.7)).collect();
                     if !quorum {
-                        if rng.gen_bool(0.2) {
-                            signers.shuffle(rng);
-                        }
                         return signers;
                     }
                     if signers.iter().map(|&i| voting.roster[i].stake).sum::<u64>() >= threshold {
@@ -5283,25 +6753,24 @@ mod tests {
                 if tfc == 0 {
                     return FatPointerToTFC::null();
                 }
-                let height = if quorum { 1 } else { rng.gen_range(0..4) };
-                let mut template = template(height, rng.gen_range(0..4u32) | 0x8000_0000);
+                let height = if quorum { 1 } else { rng.random_range(0..4) };
+                let mut template = template(height, rng.random_range(0..4u32) | 0x8000_0000);
                 template[..32].fill(tfc);
                 certificate(template, &keys, &random_signers(rng, quorum), &namespace)
             };
 
             for _ in 0..50 {
-                let parent_tfc = if rng.gen_bool(0.1) { 0 } else { rng.gen_range(1..=3u8) };
-                let quorum = rng.gen_bool(0.7);
+                let parent_tfc = if rng.random_bool(0.1) { 0 } else { rng.random_range(1..=3u8) };
+                let quorum = rng.random_bool(0.7);
                 let parent = random_pointer(&mut rng, parent_tfc, quorum);
-                let child = match rng.gen_range(0..6) {
+                let child = match rng.random_range(0..6) {
                     0 | 1 => parent.clone(),
                     2 if parent_tfc != 0 => {
                         let mut template = parent.vote_for_block_without_finalizer_public_key;
-                        if rng.gen_bool(0.5) {
-                            let round = u32::from_le_bytes(template[40..44].try_into().unwrap()) ^ (1 + rng.gen_range(0..3u32));
+                        if rng.random_bool(0.5) {
+                            let round = u32::from_le_bytes(template[40..44].try_into().unwrap()) ^ (1 + rng.random_range(0..3u32));
                             template[40..44].copy_from_slice(&round.to_le_bytes());
-                            let signers: Vec<usize> =
-                                parent.signatures.iter().map(|s| keys.iter().position(|key| key_id(key) == s.pub_key.0).unwrap()).collect();
+                            let signers: Vec<usize> = parent.certificate.positions().collect();
                             certificate(template, &keys, &signers, &namespace)
                         } else {
                             certificate(template, &keys, &random_signers(&mut rng, quorum), &namespace)
@@ -5309,199 +6778,76 @@ mod tests {
                     }
                     3 => {
                         let mut bytes = parent.to_bytes();
-                        let at = rng.gen_range(0..bytes.len());
-                        bytes[at] ^= 1 << rng.gen_range(0..8);
+                        let at = rng.random_range(0..bytes.len());
+                        bytes[at] ^= 1 << rng.random_range(0..8);
                         FatPointerToTFC::try_from_bytes(&bytes).unwrap_or_else(|| parent.clone())
                     }
                     _ => {
-                        let tfc = rng.gen_range(0..=3u8);
+                        let tfc = rng.random_range(0..=3u8);
                         random_pointer(&mut rng, tfc, quorum)
                     }
                 };
 
                 let same_tfc = child.points_at_block_hash() == parent.points_at_block_hash();
-                let same_bytes = zkp::committed_bytes(&child) == zkp::committed_bytes(&parent);
-                assert_eq!(same_bytes, child.to_bytes() == parent.to_bytes(), "seed {seed}: an ed25519 pointer is committed whole");
-                let rejected = names_parents_tfc_with_other_bytes(&parent, &child);
+                let same_bytes = child.to_bytes()[..60] == parent.to_bytes()[..60];
+                let rejected = names_parents_tfc_by_another_certificate(&parent, &child);
                 assert_eq!(rejected, same_tfc && !same_bytes, "seed {seed}: parent {parent:?}, child {child:?}");
-                assert!(!names_parents_tfc_with_other_bytes(&child, &child), "seed {seed}: a pointer differs from itself");
+                assert!(!names_parents_tfc_by_another_certificate(&child, &child), "seed {seed}: a pointer differs from itself");
 
                 let both_valid = certificate_is_valid(&parent, BftHeight64(1), &voting) && certificate_is_valid(&child, BftHeight64(1), &voting);
                 let same_vote = child.vote_for_block_without_finalizer_public_key == parent.vote_for_block_without_finalizer_public_key;
                 match (same_tfc, same_bytes) {
                     _ if parent_tfc == 0 && child == FatPointerToTFC::null() => null_pair += 1,
+                    (true, true) if child != parent => other_signatures += 1,
                     (true, true) => identical += 1,
                     (true, false) if both_valid && same_vote => other_quorum += 1,
                     (true, false) if both_valid => other_round += 1,
                     (true, false) => mangled += 1,
                     (false, _) => other_tfc += 1,
                 }
-                if same_tfc && !same_bytes && both_valid {
-                    assert!(rejected, "seed {seed}: two valid certificates for one TFC passed");
-                }
             }
+            pool.extend(keys);
         }
-        eprintln!("identical {identical}, another valid quorum {other_quorum}, another valid round {other_round}, other bytes {mangled}, another TFC {other_tfc}, both null {null_pair}");
+        eprintln!("identical {identical}, other signatures {other_signatures}, another valid quorum {other_quorum}, another valid round {other_round}, other bytes {mangled}, another TFC {other_tfc}, both null {null_pair}");
         assert!(
-            identical > 1_500 && other_quorum > 150 && other_round > 300 && mangled > 500 && other_tfc > 1_000 && null_pair > 50,
+            identical > 1_500 && other_signatures > 500 && other_quorum > 150 && other_round > 300 && mangled > 100 && other_tfc > 1_000 && null_pair > 50,
             "seed {seed}: too few cases reached every path"
-        );
-
-        // Hash-based certificates on small rosters drawn from a pool of keys, since each new key
-        // costs a Winternitz and a BLINCS key. Each pointer is generated whole, with its
-        // signatures, and carried in a random form of it.
-        const ZK_SEATS: usize = 4;
-        zkp::enable(ZK_SEATS);
-        let pool: Vec<PubKeyID> = (0..6).map(|_| PubKeyID(rng.gen())).collect();
-        let (mut reformed, mut zk_other_quorum, mut zk_other_round, mut zk_mangled, mut other_form, mut zk_other_tfc, mut zk_null) = (0, 0, 0, 0, 0, 0, 0);
-        let carried = |rng: &mut ChaCha20Rng, full: &FatPointerToTFC| -> FatPointerToTFC {
-            if full.zk.is_none() {
-                return full.clone();
-            }
-            let mut out = full.stripped();
-            match rng.gen_range(0..4) {
-                0 => return full.clone(),
-                1 => {}
-                2 => out.zk.as_mut().unwrap().aggregate = Some((0..rng.gen_range(0..64)).map(|_| rng.gen::<u8>()).collect()),
-                _ => out.zk.as_mut().unwrap().entries = Some(Vec::new()),
-            }
-            out
-        };
-
-        for _ in 0..8 {
-            let strict = rng.gen_bool(0.5);
-            let n = rng.gen_range(1..=ZK_SEATS);
-            let mut members = pool.clone();
-            members.shuffle(&mut rng);
-            let stakes: Vec<RosterMember> = members[..n]
-                .iter()
-                .map(|&pub_key| RosterMember { pub_key, voting_power: rng.gen_range(1..=1_000), ..Default::default() })
-                .collect();
-            let roster = tenderlink_roster_from_internal(&stakes, &HashSet::new());
-            let voting = VotingRoster { roster, vote_namespace: namespace_for_bft_height(&[], BftHeight64(1), strict), strict_quorum: strict };
-            let quorums: Vec<u16> = (1..1u16 << n).filter(|&bitmap| zkp::quorum(bitmap, &voting).is_some()).collect();
-            assert!(!quorums.is_empty(), "seed {seed}: a roster with no minimal quorum");
-            let mut signed: HashMap<(u8, u32, u16), FatPointerToTFC> = HashMap::new();
-            let mut sign = |tfc: u8, round: u32, bitmap: u16| -> FatPointerToTFC {
-                if tfc == 0 {
-                    return FatPointerToTFC::null();
-                }
-                signed
-                    .entry((tfc, round, bitmap))
-                    .or_insert_with(|| {
-                        let mut template = template(1, round | 0x8000_0000);
-                        template[..32].fill(tfc);
-                        let signers: Vec<usize> = (0..n).filter(|j| bitmap >> j & 1 == 1).collect();
-                        zkp::sign_certificate(template, &voting, &signers, ZK_SEATS)
-                    })
-                    .clone()
-            };
-
-            for _ in 0..40 {
-                let parent_tfc = if rng.gen_bool(0.1) { 0 } else { rng.gen_range(1..=3u8) };
-                let parent_round = rng.gen_range(0..3u32);
-                let parent_bitmap = quorums[rng.gen_range(0..quorums.len())];
-                let parent = sign(parent_tfc, parent_round, parent_bitmap);
-                let child = match rng.gen_range(0..8) {
-                    0 | 1 => parent.clone(),
-                    2 if parent_tfc != 0 => {
-                        let others: Vec<u16> = quorums.iter().copied().filter(|&bitmap| bitmap != parent_bitmap).collect();
-                        if others.is_empty() {
-                            sign(parent_tfc, parent_round + 1 + rng.gen_range(0..3), parent_bitmap)
-                        } else {
-                            sign(parent_tfc, parent_round, others[rng.gen_range(0..others.len())])
-                        }
-                    }
-                    3 if parent_tfc != 0 => sign(parent_tfc, parent_round + 1 + rng.gen_range(0..3), parent_bitmap),
-                    4 if parent_tfc != 0 => {
-                        let mut child = parent.clone();
-                        let zk = child.zk.as_mut().unwrap();
-                        match rng.gen_range(0..4) {
-                            0 => child.vote_for_block_without_finalizer_public_key[rng.gen_range(32..44)] ^= 1 << rng.gen_range(0..8),
-                            1 => zk.bitmap ^= 1 << rng.gen_range(0..16),
-                            2 => zk.r[rng.gen_range(0..32)] ^= 1 << rng.gen_range(0..8),
-                            _ => zk.r_b[rng.gen_range(0..32)] ^= 1 << rng.gen_range(0..8),
-                        }
-                        child
-                    }
-                    5 if parent_tfc != 0 => FatPointerToTFC { zk: None, ..parent.clone() },
-                    _ => {
-                        let tfc = rng.gen_range(0..=3u8);
-                        let bitmap = quorums[rng.gen_range(0..quorums.len())];
-                        sign(tfc, rng.gen_range(0..3), bitmap)
-                    }
-                };
-                let (parent_sent, child_sent) = (carried(&mut rng, &parent), carried(&mut rng, &child));
-
-                let same_tfc = child.points_at_block_hash() == parent.points_at_block_hash();
-                let same_bytes = zkp::committed_bytes(&child) == zkp::committed_bytes(&parent);
-                let rejected = names_parents_tfc_with_other_bytes(&parent_sent, &child_sent);
-                assert_eq!(rejected, same_tfc && !same_bytes, "seed {seed}: parent {parent_sent:?}, child {child_sent:?}");
-                assert_eq!(rejected, names_parents_tfc_with_other_bytes(&parent, &child), "seed {seed}: the form a pointer is held in changed the answer");
-                assert!(!names_parents_tfc_with_other_bytes(&child, &carried(&mut rng, &child)), "seed {seed}: a pointer differs from another form of itself");
-
-                // With the rule in force, a block adds a PoW tree leaf exactly when it names
-                // another TFC than its parent with a hash-based certificate.
-                if !rejected {
-                    assert_eq!(
-                        zkp::adds_pow_leaf(&parent_sent, &child_sent),
-                        !same_tfc && child.zk.is_some(),
-                        "seed {seed}: parent {parent_sent:?}, child {child_sent:?}"
-                    );
-                }
-
-                let valid = |fp: &FatPointerToTFC| certificate_verdict(fp, BftHeight64(1), &voting) == Verdict::Valid;
-                let both_valid = valid(&parent) && valid(&child);
-                let same_vote = child.vote_for_block_without_finalizer_public_key == parent.vote_for_block_without_finalizer_public_key;
-                match (same_tfc, same_bytes) {
-                    _ if parent_tfc == 0 && child == FatPointerToTFC::null() => zk_null += 1,
-                    (true, true) if parent_sent.to_bytes() != child_sent.to_bytes() => reformed += 1,
-                    (true, true) => {}
-                    (true, false) if child.zk.is_none() => other_form += 1,
-                    (true, false) if both_valid && same_vote => zk_other_quorum += 1,
-                    (true, false) if both_valid => zk_other_round += 1,
-                    (true, false) => zk_mangled += 1,
-                    (false, _) => zk_other_tfc += 1,
-                }
-                if same_tfc && !same_bytes && both_valid {
-                    assert!(rejected, "seed {seed}: two valid hash-based certificates for one TFC passed");
-                }
-            }
-        }
-        eprintln!(
-            "hash-based: another form {reformed}, another valid quorum {zk_other_quorum}, another valid round {zk_other_round}, \
-             other bytes {zk_mangled}, the ed25519 form {other_form}, another TFC {zk_other_tfc}, both null {zk_null}"
-        );
-        assert!(
-            reformed > 30 && zk_other_quorum > 0 && zk_other_round > 15 && zk_mangled > 15 && other_form > 10 && zk_other_tfc > 40 && zk_null > 0,
-            "seed {seed}: too few hash-based cases reached every path"
         );
     }
 
-    /// 2f+1 and the strict quorum differ at seven of twelve, the deployed shape.
+    /// The quorum is nine of twelve: more than two thirds, which eight of twelve only equals.
     #[test]
-    fn certificate_is_valid_counts_by_the_heights_quorum() {
-        let keys: Vec<ed25519_zebra::SigningKey> = (0..12).map(|i| ed25519_zebra::SigningKey::from([i + 1; 32])).collect();
-        let stakes: Vec<RosterMember> = keys
-            .iter()
-            .map(|key| RosterMember { pub_key: PubKeyID(<[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(key))), voting_power: 1, ..Default::default() })
-            .collect();
-        let roster = tenderlink_roster_from_internal(&stakes, &HashSet::new());
-        let keys: Vec<ed25519_zebra::SigningKey> = roster
-            .iter()
-            .map(|member| keys.iter().find(|key| <[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(*key)) == member.pub_key.0).unwrap().clone())
-            .collect();
+    fn certificate_is_valid_needs_more_than_two_thirds() {
+        let keys: Vec<zcash_primitives::bft::scheme::SecretKey> = (0..12).map(|i| test_hot_key(i + 1)).collect();
+        let stakes: Vec<RosterMember> = keys.iter().map(|key| keyed_stake(key, 1)).collect();
+        let roster = tenderlink_roster_for(&stakes, &HashSet::new());
+        let keys = in_roster_order(keys, &roster);
         let good = template(3, 0x8000_0000);
-        for (strict_quorum, signers, valid) in [(false, 7, true), (true, 7, false), (true, 8, false), (true, 9, true)] {
-            let namespace = namespace_for_bft_height(&[], BftHeight64(3), strict_quorum);
-            let voting = VotingRoster { roster: roster.clone(), vote_namespace: namespace, strict_quorum };
+        for (signers, valid) in [(7, false), (8, false), (9, true)] {
+            let voting = VotingRoster { roster: roster.clone(), vote_namespace: VoteNamespace::NIL };
             let signers: Vec<usize> = (0..signers).collect();
             assert_eq!(
-                certificate_is_valid(&certificate(good, &keys, &signers, &namespace), BftHeight64(3), &voting),
+                certificate_is_valid(&certificate(good, &keys, &signers, &VoteNamespace::NIL), BftHeight64(3), &voting),
                 valid,
-                "{} of 12 under the {} quorum", signers.len(), if strict_quorum { "strict" } else { "2f+1" },
+                "{} of 12", signers.len(),
             );
         }
+    }
+
+    /// The roster builder names every member's published hot key, and a member with none has no
+    /// seat.
+    #[test]
+    fn roster_names_each_hot_key_and_seats_no_keyless_member() {
+        use zcash_primitives::bft::{hot_key::{PublishedHotKey, NODE_HOT_KEY_SCHEME}, scheme::SecretKey};
+        let published = PublishedHotKey { key_version: 3, hot_key: SecretKey::derive(NODE_HOT_KEY_SCHEME, &[9; 32], 3).unwrap().public_key() };
+        let stakes = [
+            RosterMember { pub_key: PubKeyID([1; 32]), voting_power: 2, hot_key: Some(published.clone()), ..Default::default() },
+            RosterMember { pub_key: PubKeyID([2; 32]), voting_power: 1, ..Default::default() },
+        ];
+        let roster = tenderlink_roster_for(&stakes, &HashSet::new());
+        assert_eq!(roster.len(), 1);
+        assert_eq!(roster[0].pub_key, PubKeyID([1; 32]));
+        assert_eq!((roster[0].hot_key.clone(), roster[0].key_version), (published.hot_key, 3));
     }
 
     #[test]
@@ -5514,7 +6860,7 @@ mod tests {
                 let genesis = fixture.decision(0, 0);
                 assert!(matches!(fixture.store(Source::Tenderlink, &genesis), Ok(Stored::Decided)));
                 let next = fixture.block(1, 1);
-                let pointer = FatPointerToTFC::from_parts(next.blake3_hash(), BftHeight64(1), 0, &[]);
+                let pointer = FatPointerToTFC::from_parts(next.blake3_hash(), BftHeight64(1), 0, Certificate::EMPTY);
                 let refusal = fixture.store(source, &(next, pointer)).err().expect("an empty roster has no quorum");
                 assert!(refusal.why.contains("no stake"), "{source:?}: {}", refusal.why);
                 assert_eq!(decided_len(), 1);
@@ -5524,10 +6870,10 @@ mod tests {
 
     #[test]
     fn vr5_empty_roster_accepts_only_genesis() {
-        let nil = VotingRoster { roster: Vec::new(), vote_namespace: VoteNamespace::NIL, strict_quorum: false };
+        let nil = VotingRoster { roster: Vec::new(), vote_namespace: VoteNamespace::NIL };
         for height in [0, 1, 2] {
             let h = BftHeight64(height);
-            let pointer = FatPointerToTFC::from_parts(TFCHash([7; 32]), h, 0, &[]);
+            let pointer = FatPointerToTFC::from_parts(TFCHash([7; 32]), h, 0, Certificate::EMPTY);
             assert_eq!(certificate_is_valid(&pointer, h, &nil), height == 0, "BFT height {height}");
         }
     }
@@ -5535,38 +6881,12 @@ mod tests {
     /// The nil roster decides only genesis: no signatures, round 0, commit bit set.
     #[test]
     fn certificate_is_valid_takes_only_an_empty_round_0_certificate_from_the_nil_roster() {
-        let nil = VotingRoster { roster: Vec::new(), vote_namespace: VoteNamespace::NIL, strict_quorum: false };
-        let genesis = FatPointerToTFC::from_parts(TFCHash([7; 32]), BftHeight64(0), 0, &[]);
+        let nil = VotingRoster { roster: Vec::new(), vote_namespace: VoteNamespace::NIL };
+        let genesis = FatPointerToTFC::from_parts(TFCHash([7; 32]), BftHeight64(0), 0, Certificate::EMPTY);
         assert!(certificate_is_valid(&genesis, BftHeight64(0), &nil));
-        assert!(!certificate_is_valid(&FatPointerToTFC::from_parts(TFCHash([7; 32]), BftHeight64(0), 1, &[]), BftHeight64(0), &nil));
-        let (keys, _) = four_finalizers(false, VoteNamespace::NIL);
+        assert!(!certificate_is_valid(&FatPointerToTFC::from_parts(TFCHash([7; 32]), BftHeight64(0), 1, Certificate::EMPTY), BftHeight64(0), &nil));
+        let (keys, _) = four_finalizers(VoteNamespace::NIL);
         assert!(!certificate_is_valid(&certificate(template(0, 0x8000_0000), &keys, &[0], &VoteNamespace::NIL), BftHeight64(0), &nil));
-    }
-
-    /// The rule switches on the height of the roster's snapshot, and with it the namespace: nil
-    /// below activation with no slashforks, the branch ID's from it on, and different from the
-    /// slashforks' own namespace when there are some.
-    #[test]
-    fn strict_quorum_and_its_namespace_start_at_the_roster_snapshot_on_featurenet_upgrade_2() {
-        let network = Network::new_regtest(zebra_chain::parameters::testnet::RegtestParameters::from(
-            zebra_chain::parameters::testnet::ConfiguredActivationHeights { featurenet_upgrade_2: Some(50), ..Default::default() },
-        ));
-        assert!(!strict_quorum_at(&network, None));
-        assert!(!strict_quorum_at(&network, Some(Height(49))));
-        assert!(strict_quorum_at(&network, Some(Height(50))));
-        let default = Network::new_regtest(Default::default());
-        let default_height =
-            zcash_protocol::consensus::Parameters::activation_height(&default, NetworkUpgrade::FeaturenetUpgrade2)
-                .expect("Regtest schedules FeaturenetUpgrade2 by default");
-        assert!(!strict_quorum_at(&default, Some(Height(u32::from(default_height) - 1))));
-        assert!(strict_quorum_at(&default, Some(Height(u32::from(default_height)))));
-
-        assert_eq!(namespace_for_bft_height(&[], BftHeight64(7), false), VoteNamespace::NIL);
-        assert_ne!(namespace_for_bft_height(&[], BftHeight64(7), true), VoteNamespace::NIL);
-        let (_, below) = roster_for_bft_height(&network, &[], &[], BftHeight64(7), Some(Height(49)));
-        let (_, at) = roster_for_bft_height(&network, &[], &[], BftHeight64(7), Some(Height(50)));
-        assert_eq!((below.strict_quorum, below.vote_namespace), (false, VoteNamespace::NIL));
-        assert_eq!((at.strict_quorum, at.vote_namespace), (true, namespace_for_bft_height(&[], BftHeight64(7), true)));
     }
 
     #[test]
@@ -5641,13 +6961,13 @@ mod tests {
     /// Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay one).
     #[test]
     fn a_snapshot_is_as_deep_as_the_blocks_above_it_in_the_best_chain() {
-        use rand::{Rng, RngCore, SeedableRng};
+        use rand::{Rng, RngExt, SeedableRng};
         use rand_chacha::ChaCha20Rng;
 
         let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
             .ok()
             .and_then(|s| s.parse().ok())
-            .unwrap_or_else(|| rand::thread_rng().next_u64());
+            .unwrap_or_else(|| rand::rng().next_u64());
         eprintln!("CROSSLINK_FUZZ_SEED={seed}");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
         let id = |block: usize| block_id(0, block as u32);
@@ -5655,12 +6975,12 @@ mod tests {
 
         for _ in 0..2_000 {
             // Block 0 is the root, and every other block's parent comes before it.
-            let n = rng.gen_range(1..=60);
+            let n = rng.random_range(1..=60);
             let mut parent = vec![usize::MAX];
             let mut height = vec![0u32];
             for block in 1..n {
-                let near = block - 1 - rng.gen_range(0..block.min(3));
-                let p = if rng.gen_bool(0.8) { near } else { rng.gen_range(0..block) };
+                let near = block - 1 - rng.random_range(0..block.min(3));
+                let p = if rng.random_bool(0.8) { near } else { rng.random_range(0..block) };
                 parent.push(p);
                 height.push(height[p] + 1);
             }
@@ -5678,17 +6998,17 @@ mod tests {
             };
 
             for _ in 0..20 {
-                let tip = (!rng.gen_bool(0.05)).then(|| rng.gen_range(0..n));
+                let tip = (!rng.random_bool(0.05)).then(|| rng.random_range(0..n));
                 let snapshot = match tip {
-                    _ if rng.gen_bool(0.1) => n + rng.gen_range(0..5),
-                    Some(tip) if rng.gen_bool(0.6) => {
+                    _ if rng.random_bool(0.1) => n + rng.random_range(0..5),
+                    Some(tip) if rng.random_bool(0.6) => {
                         let mut at = tip;
-                        for _ in 0..rng.gen_range(0..=height[tip]) {
+                        for _ in 0..rng.random_range(0..=height[tip]) {
                             at = parent[at];
                         }
                         at
                     }
-                    _ => rng.gen_range(0..n),
+                    _ => rng.random_range(0..n),
                 };
                 let depth = best_chain_depth(
                     id(snapshot),
@@ -5716,28 +7036,28 @@ mod tests {
 
     #[test]
     fn difficulty_context_follows_the_snapshot_across_a_side_chain() {
-        // Branch 1 is the finalized prefix and best chain, heights 0 to 40. Branch 2 is a side
-        // chain forking above height 30, heights 31 to 35.
+        // Branch 1 is the finalized prefix and best chain, heights 0 to 140. Branch 2 is a side
+        // chain forking above height 130, heights 131 to 135.
         let mut held: HashMap<Hash, Arc<Header>> = HashMap::new();
         let mut add = |branch: u8, height: u32, parent: Hash| {
             let bits = CompactDifficulty(0x1f00_0000 + height);
             held.insert(block_id(branch, height), Arc::new(header(parent, branch_time(branch, height), bits)));
         };
         add(1, 0, zebra_chain::parameters::GENESIS_PREVIOUS_BLOCK_HASH);
-        for height in 1..=40 {
+        for height in 1..=140 {
             add(1, height, block_id(1, height - 1));
         }
-        add(2, 31, block_id(1, 30));
-        for height in 32..=35 {
+        add(2, 131, block_id(1, 130));
+        for height in 132..=135 {
             add(2, height, block_id(2, height - 1));
         }
         let entry = |branch: u8, height: u32| (CompactDifficulty(0x1f00_0000 + height), time(branch_time(branch, height)));
 
-        // A full node validating the block above side-chain block 35 reads that block and its 27
-        // ancestors on its own chain: 35 to 31 on the side chain, then 30 down to 8 below the fork.
-        let context = difficulty_context_above(block_id(2, 35), Height(35), |hash| held.get(&hash).cloned());
-        let expected: Vec<_> = (31..=35).rev().map(|h| entry(2, h)).chain((8..=30).rev().map(|h| entry(1, h))).collect();
-        assert_eq!(context.len(), POW_ADJUSTMENT_BLOCK_SPAN);
+        // The context above side-chain block 135 is that block and its 112 ancestors on its own
+        // chain: 135 to 131 on the side chain, then 130 down to 23 below the fork.
+        let context = difficulty_context_above(block_id(2, 135), Height(135), |hash| held.get(&hash).cloned());
+        let expected: Vec<_> = (131..=135).rev().map(|h| entry(2, h)).chain((23..=130).rev().map(|h| entry(1, h))).collect();
+        assert_eq!(context.len(), MAX_POW_ADJUSTMENT_BLOCK_SPAN);
         assert_eq!(context.into_iter().collect::<Vec<_>>(), expected);
 
         // Near genesis the context is shorter and ends at genesis, without asking for its parent.
@@ -5754,17 +7074,15 @@ mod tests {
     fn carried_headers_must_carry_the_difficulty_their_position_requires() {
         use zebra_chain::work::difficulty::ParameterDifficulty as _;
 
-        // Default Testnet far below its minimum-difficulty start height, so ThresholdBits
-        // applies with no exemption. The history runs at the target spacing with nBits well
-        // below PoWLimit.
+        // The history runs at the target spacing with nBits well below PoWLimit.
         let network = Network::new_default_testnet();
         let snapshot_height = Height(1_000);
         let spacing = zebra_chain::parameters::NetworkUpgrade::target_spacing_for_height(&network, snapshot_height).num_seconds();
         let pow_limit = network.target_difficulty_limit().to_compact();
         let history_bits = (network.target_difficulty_limit() / 1_000u64).to_compact();
         let snapshot_time = 2_000_000_000;
-        let context: VecDeque<_> = (0..POW_ADJUSTMENT_BLOCK_SPAN)
-            .map(|depth| (history_bits, time(snapshot_time - spacing * i64::try_from(depth).expect("depth is below 28"))))
+        let context: VecDeque<_> = (0..MAX_POW_ADJUSTMENT_BLOCK_SPAN)
+            .map(|depth| (history_bits, time(snapshot_time - spacing * i64::try_from(depth).expect("depth is small"))))
             .collect();
 
         let required = |context: &VecDeque<(CompactDifficulty, DateTime<Utc>)>, previous: Height, seconds: i64| {
@@ -5800,59 +7118,482 @@ mod tests {
         assert!(check(&[&early]).is_err());
     }
 
-    /// A carried header declaring PoWLimit more than six spacings after the snapshot, above the
-    /// minimum-difficulty start height: a legitimate minimum-difficulty header on stock Testnet
-    /// parameters with FeaturenetUpgrade2 moved above it, refused on parameters that switch the
-    /// exemption off and once FeaturenetUpgrade2 is active, as it is on stock Testnet itself.
+    /// `recover_from_changed_slashforks` through random lives of one finalizer, on a real database
+    /// and real signing images. Between restarts its slash fork rules gain, lose or edit a rule
+    /// (some at a decided height, some above the chain, some for proof of work alone) or go back
+    /// to an earlier set, it loses its state, its image, images set aside or the floor file, and a
+    /// proof-of-work block cites a TFC. It starts with a journal the image holds none of, with an
+    /// image a passing error keeps it from reading, or with a stored decision missing or damaged.
+    /// While it runs it signs, decides, parks a decision, sees conflicting certificates and drops
+    /// BFT. Some recoveries crash with the image moved, or only its journal, or neither, and the
+    /// decisions still there.
+    ///
+    /// Held throughout: the key never signs a height twice under one vote namespace, though only
+    /// `SigningImage::open_at` holds it back; decisions
+    /// below the first height that differs are never touched, and those from there up go together
+    /// or, where one is cited, stay together; every image taken is kept as it was; a second run
+    /// changes nothing; and a key whose rules changed once, with nothing lost, can sign the height
+    /// that is decided again.
+    ///
+    /// A lost image is modelled as the node treats it: the key signs once its chain has passed what
+    /// its peers had decided.
+    ///
+    /// Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay one).
     #[test]
-    fn a_minimum_difficulty_carried_header_passes_only_where_the_exemption_holds() {
-        use zebra_chain::parameters::testnet::{self, ConfiguredActivationHeights};
+    fn changed_slashforks_take_back_only_the_state_made_under_other_rules() {
+        use super::super::signing_image::{
+            exists, last_signed, tear_last_replacement, SigningImageFile, ASIDE_PREFIX, FLOOR_FILE_NAME, IMAGE_FILE_NAME, JOURNAL_FILE_NAME,
+        };
+        use crate::service::finalized_state::{
+            bft::BFT_BLOCK_BY_HEIGHT,
+            disk_format::RawBytes,
+            TypedColumnFamily,
+        };
+        use rand::{Rng, RngExt, SeedableRng};
+        use rand_chacha::ChaCha20Rng;
+        use std::collections::{BTreeMap, BTreeSet};
+        use std::path::Path;
+        use tenderlink::engine::{
+            durable::{DurableStore, Limits},
+            Config as EngineConfig, Engine, Frame, Group, HotKeys, Member, Proposal, Sink, Storage, Target, Timeouts,
+        };
+
+        const LIMITS: Limits = Limits { max_members: 4, max_body: 128 };
+
+        struct Quiet;
+        impl Sink for Quiet {
+            fn send(&mut self, _: Target, _: Frame<'_>) {}
+            fn decided(&mut self, _: BftHeight64, _: Proposal<'_>, _: Group<'_>) {}
+        }
+
+        /// Brings the image in `file` to `height`, as tenderlink does before it signs there.
+        fn enter(file: SigningImageFile, height: BftHeight64, namespace: [u8; 32]) {
+            let keys = HotKeys::single(test_signing_key());
+            let config = EngineConfig::new(
+                namespace,
+                vec![Member::single(test_signing_key().public_key(), 1)],
+                LIMITS.max_body,
+                10,
+                Timeouts { propose: 30, prevote: 5, precommit: 10, inc_propose: 3, inc_prevote: 1, inc_precommit: 2 },
+            )
+            .unwrap();
+            let store = DurableStore::open_buffered(file, LIMITS).unwrap();
+            let engine = if store.descriptor().is_some() {
+                Engine::recover(store, keys, &mut Quiet)
+            } else {
+                Engine::boot(store, keys, config.clone())
+            };
+            assert!(engine.unwrap().init(&config, height, 1, &mut Quiet).unwrap(), "the image is at {height} or above");
+        }
+
+        // The schedule is in the order of the proof-of-work heights, along which real certificate
+        // heights never decrease.
+        fn random_rule(rng: &mut ChaCha20Rng) -> SlashForkConfig {
+            let (certificate_height, pow_height) = if rng.random_range(0..8) == 0 {
+                (SlashForkConfig::NEVER, rng.random_range(1..2000u64))
+            } else {
+                let height = rng.random_range(0..16u64);
+                (BftHeight64(height), height * 100 + rng.random_range(1..100u64))
+            };
+            SlashForkConfig {
+                pow_activation_height: BlockHeight64(pow_height),
+                bft_certificate_height: certificate_height,
+                terminated_finalizers: vec![PubKeyID([rng.random_range(1..4u8); 32])],
+            }
+        }
+        fn change_rules(rules: &mut Vec<SlashForkConfig>, past: &[Vec<SlashForkConfig>], rng: &mut ChaCha20Rng) {
+            match rng.random_range(0..5) {
+                0 if !rules.is_empty() => {
+                    let i = rng.random_range(0..rules.len());
+                    rules.remove(i);
+                }
+                1 if !rules.is_empty() => {
+                    let i = rng.random_range(0..rules.len());
+                    rules[i] = random_rule(rng);
+                }
+                2 if !past.is_empty() => *rules = past[rng.random_range(0..past.len())].clone(),
+                _ => rules.push(random_rule(rng)),
+            }
+            rules.sort_by_key(|hf| hf.pow_activation_height);
+            rules.dedup();
+        }
+        fn scheduled(rules: &[SlashForkConfig], height: u32) -> Vec<SlashForkConfig> {
+            rules.iter().filter(|hf| hf.bft_certificate_height.0 == u64::from(height)).cloned().collect()
+        }
+        fn random_block(parent: Option<&TFC>, rules: &[SlashForkConfig], rng: &mut ChaCha20Rng) -> TFC {
+            let height = parent.map_or(0, |parent| parent.height.0 + 1);
+            let previous_block_fat_ptr = parent.map_or_else(FatPointerToTFC::null, pointer_to);
+            let mut block = TFC { height: BftHeight(height), previous_block_fat_ptr, slashforks: scheduled(rules, height), ..test_block(TFC_VERSION) };
+            rng.fill_bytes(&mut block.headers[0].nonce);
+            block
+        }
+        /// The one certificate these tests give `block`.
+        fn pointer_to(block: &TFC) -> FatPointerToTFC {
+            let hash = block.blake3_hash();
+            let signed = (block.height.0 != 0).then(|| (0, zcash_primitives::bft::scheme::TaggedSignature::ed25519([hash.0[0]; 64])));
+            FatPointerToTFC::from_parts(hash, BftHeight64::from(block.height), 0, Certificate::from_signers(signed).unwrap())
+        }
+
+        /// What the database holds, or should.
+        #[derive(Clone, Default, Debug, PartialEq)]
+        struct Held {
+            decided: Vec<TFC>,
+            parked: Option<TFC>,
+            dropped: bool,
+            conflicts: BTreeSet<(u32, [u8; 32])>,
+        }
+        fn held(db: &ZebraDb) -> Held {
+            Held {
+                decided: db.bft_chain().into_iter().map(|decision| decision.block).collect(),
+                parked: db.bft_pending_decision().map(|decision| decision.block),
+                dropped: db.crosslink_bft_dropped().is_some(),
+                conflicts: db.bft_conflicting_certificates().into_iter().map(|(height, other, _)| (height.0, other.0)).collect(),
+            }
+        }
+        fn write_conflict(db: &ZebraDb, block: &TFC, other: [u8; 32]) {
+            db.write_bft_conflicting_certificate(block.height, TFCHash(other), &pointer_to(block)).unwrap();
+        }
+        fn files_set_aside(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+            std::fs::read_dir(dir).unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .filter(|name| name.starts_with(ASIDE_PREFIX))
+                .map(|name| { let bytes = std::fs::read(dir.join(&name)).unwrap(); (name, bytes) })
+                .collect()
+        }
+        /// Deletes or garbles the row of the TFC stored at `height`.
+        fn damage_decision(db: &ZebraDb, height: BftHeight, delete: bool) {
+            let batch = TypedColumnFamily::<BftHeight, RawBytes>::new(db.db(), BFT_BLOCK_BY_HEIGHT).unwrap().new_batch_for_writing();
+            let batch = if delete { batch.zs_delete(&height) } else { batch.zs_insert(&height, &RawBytes::new_raw_bytes(vec![0])) };
+            batch.write_batch().unwrap();
+        }
+
+        let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| rand::rng().next_u64());
+        eprintln!("CROSSLINK_FUZZ_SEED={seed}");
+        let cases: u64 = std::env::var("CROSSLINK_FUZZ_CASES").ok().and_then(|s| s.parse().ok()).unwrap_or(96);
+        let key = HotKeys::single(test_signing_key()).identity();
+        let namespace_at = |rules: &[SlashForkConfig], height: BftHeight64| namespace_for_bft_height(rules, height).0;
+
+        let (mut taken_back, mut refused_as_cited, mut set_aside_count, mut rejoined) = (0, 0, 0, 0);
+        let (mut crashes, mut held_back, mut signed_again, mut checked_can_sign) = (0, 0, 0, 0);
+        let (mut asides_lost, mut floors_lost, mut torn, mut unreadable_images, mut damaged_decisions) = (0, 0, 0, 0, 0);
+        for case in 0..cases {
+            let mut rng = ChaCha20Rng::seed_from_u64(seed ^ case.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let state = bft_test_state();
+            let db = &state.db;
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(IMAGE_FILE_NAME);
+            let journal_path = dir.path().join(JOURNAL_FILE_NAME);
+            let floor_path = dir.path().join(FLOOR_FILE_NAME);
+            let signing_image = SigningImage { path: &path, key, limits: LIMITS };
+
+            let mut rules: Vec<SlashForkConfig> = Vec::new();
+            let mut past: Vec<Vec<SlashForkConfig>> = Vec::new();
+            let mut model = Held::default();
+            // Every height the key signed at, with the namespace it signed under.
+            let mut signed: BTreeSet<(BftHeight64, [u8; 32])> = BTreeSet::new();
+            let mut image: Option<(BftHeight64, [u8; 32])> = None;
+            let mut image_rules: Vec<SlashForkConfig> = Vec::new();
+            let mut lost_image_up_to: Option<BftHeight64> = None;
+            let mut lost_anything = false;
+            let mut lost_aside = false;
+
+            for step in 0..rng.random_range(3..14) {
+                let context = format!("seed {seed} case {case} step {step}");
+                if rng.random_bool(0.6) {
+                    change_rules(&mut rules, &past, &mut rng);
+                }
+                past.push(rules.clone());
+                if rng.random_range(0..10) == 0 {
+                    db.drop_bft_decisions_from(BftHeight(0)).unwrap();
+                    model = Held::default();
+                    lost_anything = true;
+                }
+                if image.is_some() && rng.random_range(0..12) == 0 {
+                    std::fs::remove_file(&path).unwrap();
+                    std::fs::remove_file(&journal_path).ok();
+                    image = None;
+                    lost_image_up_to = signed.last().map(|(height, _)| *height);
+                    lost_anything = true;
+                }
+                // Either the images set aside or the floor file go, and never both: that leaves
+                // nothing to say what the key signed.
+                let set_aside_names: Vec<String> = files_set_aside(dir.path()).into_keys().collect();
+                match rng.random_range(0..8) {
+                    0 | 1 if !set_aside_names.is_empty() => {
+                        for name in set_aside_names {
+                            let file = dir.path().join(&name);
+                            match rng.random_range(0..4) {
+                                0 => continue,
+                                1 => std::fs::rename(&file, dir.path().join(format!("old.{name}"))).unwrap(),
+                                _ => std::fs::remove_file(&file).unwrap(),
+                            }
+                            lost_aside = true;
+                            lost_anything = true;
+                            asides_lost += 1;
+                        }
+                    }
+                    2 if !set_aside_names.is_empty() && !lost_aside => {
+                        std::fs::remove_file(&floor_path).unwrap();
+                        lost_anything = true;
+                        floors_lost += 1;
+                    }
+                    _ => {}
+                }
+                if image.is_some() && rng.random_bool(0.4) && tear_last_replacement(&path, key, LIMITS) {
+                    torn += 1;
+                }
+                let cited = rng.random_bool(0.25).then(|| BftHeight64(rng.random_range(0..=model.decided.len() as u64)));
+                let recover = || recover_from_changed_slashforks(&rules, db, cited, Some(&signing_image));
+
+                // A start that cannot read the image, which the next one can.
+                if image.is_some() && rng.random_range(0..10) == 0 {
+                    let away = dir.path().join("away");
+                    std::fs::rename(&path, &away).unwrap();
+                    std::fs::create_dir(&path).unwrap();
+                    assert_eq!(recover().unwrap(), Some(SIGNS_NOTHING), "{context}: the key signs nothing while its image cannot be read");
+                    std::fs::remove_dir(&path).unwrap();
+                    std::fs::rename(&away, &path).unwrap();
+                    model = held(db);
+                    lost_anything = true;
+                    unreadable_images += 1;
+                }
+
+                // The restart.
+                let before = model.clone();
+                let aside_before = files_set_aside(dir.path());
+                let highest = before.decided.iter().chain(&before.parked).map(|block| block.height.0).max();
+                let from = before.decided.iter().chain(&before.parked)
+                    .filter(|block| block.slashforks != scheduled(&rules, block.height.0))
+                    .map(|block| block.height.0)
+                    .min();
+                let refused = from.is_some_and(|from| cited.is_some_and(|cited| cited.0 >= u64::from(from)));
+                if !model.decided.is_empty() && rng.random_range(0..5) == 0 {
+                    let damaged = &before.decided[rng.random_range(0..before.decided.len())];
+                    damage_decision(db, damaged.height, rng.random_bool(0.5));
+                    let stale_below = before.decided.iter().any(|block| {
+                        block.height < damaged.height && block.slashforks != scheduled(&rules, block.height.0)
+                    });
+                    if refused || !stale_below {
+                        let files = || (files_set_aside(dir.path()), std::fs::read(&path).ok(), std::fs::read(&journal_path).ok());
+                        let unchanged = (db.test_sequence_number(), files());
+                        assert_eq!(recover().unwrap(), Some(SIGNS_NOTHING), "{context}: a decision that cannot be read, at {}", damaged.height);
+                        assert_eq!((db.test_sequence_number(), files()), unchanged, "{context}: nothing is taken back on a guess");
+                        db.write_bft_decision(damaged.height, damaged, &pointer_to(damaged)).unwrap();
+                    }
+                    // A stale decision below has it dropped with the rest, whatever it held.
+                    lost_anything = true;
+                    damaged_decisions += 1;
+                }
+                let floor = recover().unwrap();
+
+                if !refused {
+                    if let Some(from) = from {
+                        model.decided.truncate(from as usize);
+                        model.parked.take_if(|block| block.height.0 >= from);
+                        model.conflicts.retain(|(height, _)| *height < from);
+                        model.dropped = false;
+                        taken_back += 1;
+                    }
+                    let next = model.decided.len() as u64;
+                    if model.dropped && model.parked.is_none() && next > 0 && cited.is_none_or(|cited| cited.0 < next)
+                        && rules.iter().any(|hf| hf.bft_certificate_height.0 == next)
+                    {
+                        model.dropped = false;
+                        rejoined += 1;
+                    }
+                } else {
+                    assert_eq!(floor, Some(SIGNS_NOTHING), "{context}: the key signs nothing while its decisions are under other rules");
+                    let next = BftHeight64::from_index(model.decided.len());
+                    assert!(matches!(signing_image.open_at(next, floor), Err(ImageRefused::UpTo(SIGNS_NOTHING))), "{context}: tenderlink gets no image");
+                    refused_as_cited += 1;
+                }
+                assert_eq!(held(db), model, "{context}: rules {rules:?}, cited {cited:?}");
+
+                let moves = !refused && image.is_some_and(|(height, namespace)| namespace != namespace_at(&rules, height));
+                let new_image = || {
+                    let mut new = files_set_aside(dir.path()).into_keys().filter(|name| name.ends_with(".img") && !aside_before.contains_key(name));
+                    let name = new.next();
+                    assert!(new.next().is_none(), "{context}: one image is set aside at a time");
+                    name.map(|name| dir.path().join(name))
+                };
+                assert_eq!(new_image().is_some(), moves, "{context}: an image is set aside when its rules are not the configured ones");
+
+                // Crashed before the decisions went, and perhaps before, between or after the two
+                // renames with the floor file saying that the image is being moved.
+                if (moves || from.is_some()) && !refused && rng.random_bool(0.5) {
+                    if from.is_some() {
+                        for block in &before.decided[model.decided.len()..] {
+                            db.write_bft_decision(block.height, block, &pointer_to(block)).unwrap();
+                        }
+                        for &(height, other) in &before.conflicts {
+                            write_conflict(db, &before.decided[height as usize], other);
+                        }
+                        if let Some(block) = &before.parked {
+                            db.write_bft_pending(block, &pointer_to(block)).unwrap();
+                        }
+                        if before.dropped {
+                            db.write_crosslink_bft_dropped(Height(7), hash(8)).unwrap();
+                        }
+                        assert_eq!(held(db), before, "{context}: the fixture puts the decisions back");
+                    }
+                    if moves && rng.random_bool(0.7) {
+                        let line = std::fs::read_to_string(&floor_path).unwrap();
+                        assert!(line.ends_with(" settled\n"), "{context}: {line}");
+                        std::fs::write(&floor_path, line.replace("settled", "moving")).unwrap();
+                        if rng.random_bool(0.7) {
+                            let moved = new_image().unwrap();
+                            let moved_journal = moved.with_extension("journal");
+                            if moved_journal.exists() && rng.random_bool(0.5) {
+                                std::fs::rename(moved_journal, &journal_path).unwrap();
+                            }
+                            std::fs::rename(moved, &path).unwrap();
+                        }
+                    }
+                    assert_eq!(recover().unwrap(), floor, "{context}: after a crash");
+                    assert_eq!(held(db), model, "{context}: after a crash");
+                    crashes += 1;
+                }
+
+                let aside = files_set_aside(dir.path());
+                assert!(aside_before.iter().all(|(name, bytes)| aside.get(name) == Some(bytes)), "{context}: a file set aside before was changed");
+                if moves {
+                    assert!(!exists(&path), "{context}: nothing is left of the image where tenderlink looks");
+                    assert_eq!(last_signed(&new_image().unwrap(), key, LIMITS).unwrap(), image, "{context}: the image set aside");
+                    let (height, _) = image.take().unwrap();
+                    set_aside_count += 1;
+                    let unstored_rule = image_rules.iter().any(|hf| {
+                        hf.bft_certificate_height <= height && highest.is_none_or(|highest| hf.bft_certificate_height.0 > u64::from(highest))
+                    });
+                    if !lost_anything && aside_before.is_empty() && !unstored_rule {
+                        assert!(floor.is_none_or(|floor| floor.0 < model.decided.len() as u64),
+                            "{context}: floor {floor:?} keeps the key from the height decided again, {}", model.decided.len());
+                        checked_can_sign += 1;
+                    }
+                } else {
+                    assert_eq!(last_signed(&path, key, LIMITS).unwrap(), image, "{context}: the image is left alone");
+                }
+                let live = || (std::fs::read(&path).ok(), std::fs::read(&journal_path).ok());
+                let live_before = live();
+                assert_eq!(recover().unwrap(), floor, "{context}: a second run");
+                assert_eq!((held(db), files_set_aside(dir.path()), live()), (model.clone(), aside, live_before), "{context}: a second run changes nothing");
+
+                let is_up_to = |height: BftHeight64, bound: Option<BftHeight64>| bound.is_some_and(|bound| height <= bound);
+                for &(height, namespace) in &signed {
+                    assert!(
+                        namespace != namespace_at(&rules, height)
+                            || is_up_to(height, floor)
+                            || is_up_to(height, image.map(|(at, _)| at))
+                            || is_up_to(height, lost_image_up_to),
+                        "{context}: the key signed at {height} under the namespace configured there, and nothing says so: floor {floor:?}, image {image:?}",
+                    );
+                }
+
+                // The node runs until the next restart.
+                if refused || model.dropped {
+                    continue;
+                }
+                if let Some(parked) = model.parked.take_if(|_| rng.random_bool(0.6)) {
+                    db.write_bft_decision(parked.height, &parked, &pointer_to(&parked)).unwrap();
+                    model.decided.push(parked);
+                }
+                if model.parked.is_none() {
+                    let votes = rng.random_bool(0.85);
+                    for _ in 0..rng.random_range(0..7) {
+                        let next = BftHeight64::from_index(model.decided.len());
+                        let here = (next, namespace_at(&rules, next));
+                        match signing_image.open_at(next, floor) {
+                            Err(ImageRefused::UpTo(_)) => held_back += 1,
+                            Err(err) => panic!("{context}: {err:?}"),
+                            Ok(file) => {
+                                if votes && next.0 > 0 && !is_up_to(next, lost_image_up_to) && image.is_none_or(|(at, _)| at <= next) {
+                                    if image != Some(here) {
+                                        if signed.iter().any(|(height, _)| *height == next) {
+                                            signed_again += 1;
+                                        }
+                                        assert!(signed.insert(here), "{context}: the key signs at {next} a second time under one namespace");
+                                        enter(file, here.0, here.1);
+                                        image = Some(here);
+                                    }
+                                    image_rules = rules.clone();
+                                }
+                            }
+                        }
+                        if rng.random_range(0..6) == 0 {
+                            break;
+                        }
+                        let block = random_block(model.decided.last(), &rules, &mut rng);
+                        db.write_bft_decision(block.height, &block, &pointer_to(&block)).unwrap();
+                        model.decided.push(block);
+                    }
+                    if rng.random_range(0..6) == 0 {
+                        let block = random_block(model.decided.last(), &rules, &mut rng);
+                        db.write_bft_pending(&block, &pointer_to(&block)).unwrap();
+                        model.parked = Some(block);
+                    }
+                }
+                if !model.decided.is_empty() && rng.random_bool(0.3) {
+                    let block = &model.decided[rng.random_range(0..model.decided.len())];
+                    let mut other = [0; 32];
+                    rng.fill_bytes(&mut other);
+                    write_conflict(db, block, other);
+                    model.conflicts.insert((block.height.0, other));
+                }
+                if rng.random_range(0..6) == 0 {
+                    db.write_crosslink_bft_dropped(Height(7), hash(8)).unwrap();
+                    model.dropped = true;
+                }
+            }
+
+            let recover = |rules: &[SlashForkConfig]| recover_from_changed_slashforks(rules, db, None, Some(&signing_image));
+            if image.is_some() {
+                let mut damaged = std::fs::read(&path).unwrap();
+                damaged[0] ^= 1;
+                std::fs::write(&path, &damaged).unwrap();
+                assert_eq!(recover(&[random_rule(&mut rng)]).unwrap(), Some(SIGNS_NOTHING), "seed {seed} case {case}: a damaged image");
+                assert_eq!(std::fs::read(&path).unwrap(), damaged, "seed {seed} case {case}: an image that cannot be read stays where it is");
+            }
+            std::fs::write(dir.path().join(format!("{ASIDE_PREFIX}7.img")), b"").unwrap();
+            assert!(recover(&rules).is_err(), "seed {seed} case {case}: a file set aside whose name says nothing stops the node");
+        }
+        eprintln!(
+            "{taken_back} recoveries took decisions back, {refused_as_cited} refused as cited, {set_aside_count} images set aside, {crashes} crashes, \
+             {rejoined} rejoined, {held_back} heights held back, {signed_again} signed again under other rules, {checked_can_sign} checked to sign at once, \
+             {asides_lost} files set aside and {floors_lost} floor files lost, {torn} images behind their journal, \
+             {unreadable_images} unreadable images, {damaged_decisions} damaged decisions",
+        );
+        if cases >= 96 {
+            for (count, what) in [
+                (taken_back, "took decisions back"), (refused_as_cited, "were refused as cited"), (set_aside_count, "set an image aside"),
+                (crashes, "crashed"), (rejoined, "rejoined"), (held_back, "held a height back"), (signed_again, "signed again under other rules"),
+                (checked_can_sign, "were checked to sign at once"), (asides_lost, "lost a file set aside"), (floors_lost, "lost the floor file"),
+                (torn, "found an image behind its journal"), (unreadable_images, "could not read the image"),
+                (damaged_decisions, "found a damaged decision"),
+            ] {
+                assert!(count > 0, "seed {seed}: no recoveries {what}");
+            }
+        }
+    }
+
+    /// ZIPs 205 and 208 exempt a Zcash Testnet block from the required difficulty after a gap of
+    /// six spacings. Crosslink has no such exemption, so a PoWLimit header past the gap is refused.
+    #[test]
+    fn a_carried_header_after_a_long_gap_still_needs_the_required_difficulty() {
         use zebra_chain::work::difficulty::ParameterDifficulty as _;
 
-        let stock = Network::new_default_testnet();
-        let Network::Testnet(stock_params) = &stock else {
-            unreachable!("the default testnet is a Testnet");
-        };
-        let mut heights = ConfiguredActivationHeights::from(stock_params.activation_heights());
-        let last_scheduled = stock_params.activation_heights().keys().last().expect("Testnet has upgrades").0;
-        let snapshot_height = Height(last_scheduled.max(400_000));
-        // FeaturenetUpgrade3 to FeaturenetUpgrade5 must follow FeaturenetUpgrade2, so they are
-        // unscheduled here.
-        heights.featurenet_upgrade_2 = Some(snapshot_height.0 + 2);
-        heights.featurenet_upgrade_3 = None;
-        heights.featurenet_upgrade_4 = None;
-        heights.featurenet_upgrade_5 = None;
-        let exempt = testnet::Parameters::build()
-            .with_activation_heights(heights)
-            .expect("valid activation heights")
-            .to_network()
-            .expect("valid parameters");
-        heights.featurenet_upgrade_2 = Some(snapshot_height.0);
-        let upgraded = testnet::Parameters::build()
-            .with_activation_heights(heights)
-            .expect("valid activation heights")
-            .to_network()
-            .expect("valid parameters");
-        let featurenet = testnet::Parameters::build()
-            .with_minimum_difficulty_start_height(None)
-            .to_network()
-            .expect("valid parameters");
-
-        let check = |network: &Network| {
-            let spacing = zebra_chain::parameters::NetworkUpgrade::target_spacing_for_height(network, snapshot_height).num_seconds();
-            let history_bits = (network.target_difficulty_limit() / 1_000u64).to_compact();
-            let snapshot_time = 2_000_000_000;
-            let context: VecDeque<_> = (0..POW_ADJUSTMENT_BLOCK_SPAN)
-                .map(|depth| (history_bits, time(snapshot_time - spacing * i64::try_from(depth).expect("depth is below 28"))))
-                .collect();
-            let gapped = header(block_id(1, snapshot_height.0), snapshot_time + spacing * 6 + 1, network.target_difficulty_limit().to_compact());
-            headers_meet_required_difficulty(network, snapshot_height, context, &[bc_hdr_to_lrz(&gapped)])
-        };
-
-        assert_eq!(check(&exempt), Ok(()));
-        for network in [&stock, &featurenet, &upgraded] {
-            let err = check(network).expect_err("no minimum-difficulty exemption applies");
-            assert!(err.contains("is not equal to the expected difficulty"), "{err}");
-        }
+        let network = Network::new_default_testnet();
+        let snapshot_height = Height(400_000);
+        let spacing = zebra_chain::parameters::NetworkUpgrade::target_spacing_for_height(&network, snapshot_height).num_seconds();
+        let history_bits = (network.target_difficulty_limit() / 1_000u64).to_compact();
+        let snapshot_time = 2_000_000_000;
+        let context: VecDeque<_> = (0..MAX_POW_ADJUSTMENT_BLOCK_SPAN)
+            .map(|depth| (history_bits, time(snapshot_time - spacing * i64::try_from(depth).expect("depth is small"))))
+            .collect();
+        let gapped = header(block_id(1, snapshot_height.0), snapshot_time + spacing * 6 + 1, network.target_difficulty_limit().to_compact());
+        let err = headers_meet_required_difficulty(&network, snapshot_height, context, &[bc_hdr_to_lrz(&gapped)])
+            .expect_err("a PoWLimit header where the chain requires more is refused");
+        assert!(err.contains("is not equal to the expected difficulty"), "{err}");
     }
 }

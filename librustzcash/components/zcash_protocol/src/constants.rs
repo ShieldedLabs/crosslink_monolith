@@ -41,6 +41,13 @@ pub const V6_TX_VERSION: u32 = 6;
 /// The version group ID for Zcash v6 transactions.
 pub const V6_VERSION_GROUP_ID: u32 = 0xD884B698;
 
+/// Transaction version 7, supported from NU8 and specified in [ZIP 248](https://zips.z.cash/zip-0248).
+pub const V7_TX_VERSION: u32 = 7;
+/// The version group ID for Zcash v7 transactions, assigned by [ZIP 248].
+///
+/// [ZIP 248]: https://zips.z.cash/zip-0248
+pub const V7_VERSION_GROUP_ID: u32 = 0x8787A320;
+
 /// The maximum size in bytes of a Zcash block, and therefore the maximum size of any single
 /// transaction within one.
 ///
@@ -49,22 +56,3 @@ pub const V6_VERSION_GROUP_ID: u32 = 0xD884B698;
 ///
 /// This constant is called `MAX_BLOCK_SIZE` in the zcashd source.
 pub const MAX_BLOCK_BYTES: usize = 2_000_000;
-
-/// Crosslink transaction version and version group ID.
-pub const VCROSSLINK_TX_VERSION: u32 = 7;
-pub const VCROSSLINK_VERSION_GROUP_ID: u32 = 0xFFFF_FFFE;
-
-/// This version is used exclusively for in-development transaction
-/// serialization, and will never be active under the consensus rules.
-/// When new consensus transaction versions are added, all call sites
-/// using this constant should be inspected, and uses should be
-/// removed as appropriate in favor of the new transaction version.
-#[cfg(zcash_unstable = "zfuture")]
-pub const ZFUTURE_TX_VERSION: u32 = 0x0000FFFF;
-/// This version group ID is used exclusively for in-development transaction
-/// serialization, and will never be active under the consensus rules.
-/// When new consensus version group IDs are added, all call sites
-/// using this constant should be inspected, and uses should be
-/// removed as appropriate in favor of the new version group ID.
-#[cfg(zcash_unstable = "zfuture")]
-pub const ZFUTURE_VERSION_GROUP_ID: u32 = 0xFFFFFFFF;

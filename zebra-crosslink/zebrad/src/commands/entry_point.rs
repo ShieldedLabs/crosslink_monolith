@@ -2,18 +2,21 @@
 
 use abscissa_core::{Command, Configurable, FrameworkError, Runnable};
 use clap::Parser;
-use std::{ffi::OsString, path::PathBuf};
+use std::{ffi::OsString, path::PathBuf, sync::LazyLock};
 
-use crate::config::ZebradConfig;
+use crate::{application::build_version, config::ZebradConfig};
 
 use super::ZebradCmd;
+
+/// The build version that `--version` and `--help` print.
+static BUILD_VERSION: LazyLock<String> = LazyLock::new(|| build_version().to_string());
 
 /// Toplevel entrypoint command.
 ///
 /// Handles obtaining toplevel help as well as verbosity settings.
 #[derive(Debug, clap::Parser)]
 #[clap(
-    version = clap::crate_version!(),
+    version = BUILD_VERSION.as_str(),
     author="Zcash Foundation <zebra@zfnd.org>",
     help_template = "\
 {name} {version}\n
@@ -42,14 +45,6 @@ pub struct EntryPoint {
     // This can be applied to the default start command if no subcommand is provided.
     #[clap(long, help = "tracing filters which override the zebrad.toml config")]
     filters: Vec<String>,
-
-    /// Run the `fixup-db-stake` subcommand instead of starting the node.
-    #[clap(
-        long,
-        help = "check the state cache's aggregated-stakes rows and repair any missing ones, \
-                then exit"
-    )]
-    fixup_db_stake: bool,
 }
 
 impl EntryPoint {
@@ -79,23 +74,12 @@ impl EntryPoint {
     pub fn process_cli_args(mut args: Vec<OsString>) -> clap::error::Result<Vec<OsString>> {
         let entry_point = EntryPoint::try_parse_from(&args)?;
 
-        if entry_point.fixup_db_stake && !entry_point.should_add_default_subcommand() {
-            return Err(clap::Error::raw(
-                clap::error::ErrorKind::ArgumentConflict,
-                "--fixup-db-stake replaces the subcommand; pass it alone\n",
-            ));
-        }
-
         // Add the default subcommand to args after the top-level args if cmd is None
         if entry_point.should_add_default_subcommand() {
-            if entry_point.fixup_db_stake {
-                args.push("fixup-db-stake".into());
-            } else {
-                args.push(EntryPoint::default_cmd_as_str().into());
-                // This duplicates the top-level filters args, but the tracing component only checks `StartCmd.filters`.
-                for filter in entry_point.filters {
-                    args.push(filter.into())
-                }
+            args.push(EntryPoint::default_cmd_as_str().into());
+            // This duplicates the top-level filters args, but the tracing component only checks `StartCmd.filters`.
+            for filter in entry_point.filters {
+                args.push(filter.into())
             }
         }
 

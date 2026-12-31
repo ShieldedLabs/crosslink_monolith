@@ -10,7 +10,7 @@ use bond_accel::{BankEarns, Dust, Policy};
 #[test]
 #[ignore]
 fn cycler_error_trace() {
-    let policy = Policy { bank_earns: BankEarns::Always, ..Policy::FU1 };
+    let policy = Policy { bank_earns: BankEarns::Always, ..Policy::NODE };
     let spec = Spec::presets(0.3).into_iter().find(|s| s.name == "roster-cycler").expect("preset exists");
     let mut r = Reference::new(policy);
     let mut m = SharePool::new(policy, Options { commission_in_shares: true, ..Options::new(40, Dust::Burn, BankRep::Shares) });
@@ -22,9 +22,9 @@ fn cycler_error_trace() {
                     r.create(bond, amount, finalizer);
                     m.create(bond, amount, finalizer);
                 }
-                Action::Retarget { bond, to } => {
-                    r.retarget(bond, to);
-                    m.retarget(bond, to);
+                Action::Redelegate { bond, to } => {
+                    r.redelegate(bond, to);
+                    m.redelegate(bond, to);
                 }
                 Action::Unbond { bond } | Action::Burn { bond } => {
                     r.remove(bond);

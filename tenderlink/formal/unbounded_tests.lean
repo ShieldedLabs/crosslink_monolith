@@ -1,7 +1,7 @@
 import unbounded_protocol
 
 /-! Kernel-checked nonvacuity witnesses and protocol-rule boundary checks. -/
-namespace D28.Tests
+namespace Tenderlink.Tests
 noncomputable section
 
 /-- One correct positive-weight signer is enough for a nonvacuous safety model. -/
@@ -207,12 +207,12 @@ theorem rounded_strict_quorum (P : Fin 5 → Prop) :
 theorem rounded_no_correct_quorum : ¬ rounded.quorum (fun n => ¬ rounded.faulty n) := by
   simp [ThresholdNetwork.quorum, rounded, mass]
 
-#print axioms D28.Tests.arbitrary_round_decision
-#print axioms D28.Tests.boundary_no_correct_quorum
-#print axioms D28.Tests.older_justification_reachable
-#print axioms D28.Tests.rounded_beyond_third
-#print axioms D28.Tests.rounded_strict_quorum
-#print axioms D28.Tests.rounded_no_correct_quorum
+#print axioms Tenderlink.Tests.arbitrary_round_decision
+#print axioms Tenderlink.Tests.boundary_no_correct_quorum
+#print axioms Tenderlink.Tests.older_justification_reachable
+#print axioms Tenderlink.Tests.rounded_beyond_third
+#print axioms Tenderlink.Tests.rounded_strict_quorum
+#print axioms Tenderlink.Tests.rounded_no_correct_quorum
 
 end
-end D28.Tests
+end Tenderlink.Tests

@@ -18,11 +18,12 @@ import sys
 source, template = map(Path, sys.argv[1:])
 host = source.read_text().splitlines(keepends=True)
 text = template.read_text()
-for marker, start, end in (("DISPATCH", 214, 256), ("LEAF", 325, 337), ("PARENT", 372, 373)):
+for marker, start, end in (("DISPATCH", 214, 256), ("DRAIN", 284, 289), ("LEAF", 341, 356), ("PARENT", 392, 393)):
     slot = "// INSERT_" + marker
     if text.count(slot) != 1:
         raise ValueError(f"Missing or duplicated {marker} slot")
     text = text.replace(slot, "".join(host[start - 1:end]))
+text = text.replace("crate::checked::", "")
 Path("examples/trace.rs").write_text(text)
 PYTHON
 export CARGO_BUILD_JOBS=4

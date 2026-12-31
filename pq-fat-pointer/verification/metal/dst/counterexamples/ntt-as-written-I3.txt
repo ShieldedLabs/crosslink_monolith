@@ -1,0 +1,25 @@
+# metal-dst counterexample: replay with `dst --replay FILE`
+path=ntt
+host=as-written
+steps=64
+invariant=I3
+choices=0,0,0,0,0,0,0,0,0,1
+# alloc witness stack at 0x20000
+# alloc codeword at 0x30000
+# register codeword
+# alloc level digests at 0x40000
+# alloc parent scratch at 0x50000
+# alloc eval table at 0x60000
+# commit 0: blit block 0 (will fail)
+# command 0 fails
+# commit 1: chain leaves
+# commit 2: chain leaves
+# command 1 completes
+# command 2 completes
+# VIOLATION I3: Tree::levels consumes level digests[1], output of a failed command
+# VIOLATION I3: the opening consumes codeword[1], output of a failed command
+# release codeword
+# free codeword
+# release witness stack
+# free witness stack
+# outcome reported to the caller: Gpu

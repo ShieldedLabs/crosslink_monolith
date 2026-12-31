@@ -1,0 +1,159 @@
+{
+  "handwritten": {
+    "RustLayout/FunsExternal.lean": "26374af3f7c80ae98750d7d608cb456a3a139f04e31a56111096d8b4bd75a9f8",
+    "RustLayout/TypesExternal.lean": "93e631ecd43d2a6387830ae89022b05b6d4aa9bc744e3e80f4703b5c69b658db"
+  },
+  "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
+  "projector_sha256": "bea55c204a130478b4974cc4ddfca6e1cd8f244f986b2d2a1b9ba39917fca7cc",
+  "scope": "Flat layout getters and stack shape on the constructor's Instance.",
+  "translation": {
+    "aeneas": [
+      "-backend",
+      "lean",
+      "-namespace",
+      "RustLayout",
+      "-loops-to-rec",
+      "-warnings-as-errors",
+      "-abort-on-error",
+      "-no-progress-bar",
+      "-split-files",
+      "-all-computable"
+    ],
+    "charon": [
+      "--sysroot",
+      "default",
+      "--preset=aeneas",
+      "--opaque",
+      "crate::v5::paths",
+      "--include",
+      "core::num::_::next_power_of_two",
+      "--include",
+      "core::num::_::checked_next_power_of_two"
+    ],
+    "core": {
+      "nonzero.rs": "e4a17973fbf0d8bd0a57a158867231bfcef5309e501d22a4f0fd62fb138ef880",
+      "uint_macros.rs": "b2a9c6a570a44e56955c60ca0c5007f7318e27286e53d3b9180bb34c8064e506"
+    },
+    "differential": {
+      "first": "b6dab12f3a76b0621bd95d64a7c17f69ad5bc1aa76931336752ad95ccf8209e9",
+      "test": "add32b21d00172ddf274134c3cb864b8260e97c17aadca13d949295a1654c35e"
+    },
+    "generated": {
+      "Funs.lean": "6391c94cee6d3fe60173c3e3a1124d475059798fc8915c3732b2cbba88456d38",
+      "FunsExternal_Template.lean": "173276697087214232dc9cb04065e9d28df640a076d181667c0a9e16e06cfdd6",
+      "Types.lean": "e561e75c4ac972341cf9b76d05f4f173da82f26c26046444687ac564495cd044",
+      "TypesExternal_Template.lean": "c817bc62d29f49f127d679a27d675d403964c2e5f0739e6a940fcf3c2972ba99"
+    },
+    "inputs": {
+      "engine.rs": {
+        "full": "9bf0e4af5cb903b29b7a59eb5252d805937c1e6d290fa8ebb40c3655e344c9cd",
+        "path": "native-blake3/src/engine.rs",
+        "projection": "79f183811797917b430b785579798c13ed53f231dedc0ad625b9d091b556afcc",
+        "retained": [
+          [
+            17,
+            19
+          ]
+        ]
+      },
+      "hash.rs": {
+        "full": "27962770eb7110ce1dbd61e00a9bc5fb1a4b397c3ec829220c63c03a09e13479",
+        "path": "engine/upstream/crates/verifier/src/hash.rs",
+        "projection": "df03d480a4b5edcce8a24d3d7feedbc77954c9f87a2831e9681b897fdaa341ba",
+        "retained": [
+          [
+            100,
+            100
+          ]
+        ]
+      },
+      "lib.rs": {
+        "full": "f1a0d761c70b0ab3a5a77715db57c800583918414f8da905d836cd503b26dd20",
+        "path": "engine/src/flat/mod.rs",
+        "projection": "25abb67e8fd7fe22e62646394679d683b874144d5c7dffa4d1c018d24a8a6c05",
+        "retained": [
+          [
+            54,
+            54
+          ],
+          [
+            80,
+            94
+          ],
+          [
+            102,
+            118
+          ],
+          [
+            125,
+            131
+          ]
+        ]
+      },
+      "v5/paths.rs": {
+        "full": "ae1452bb2ebcf8989119cd5ab71d726ba94d6e78afcfde8e79f4790e215eaeda",
+        "path": "engine/src/flat/v5/paths.rs",
+        "projection": "3baa20aff04975b96687b54a199d4c3f2284a414d42616a4a7981770dfdb78bc",
+        "retained": [
+          [
+            106,
+            110
+          ]
+        ]
+      },
+      "verifier.rs": {
+        "full": "9a2a1e068ae560c7e8a02f6f2f998caabeaee0fc2e865edc25487f4599deb90e",
+        "path": "engine/upstream/crates/verifier/src/whir.rs",
+        "projection": "092ab3e9bd61b07cf2d5cdf82e43eef0c07dd7ea69f01882fb5704b038b88109",
+        "retained": [
+          [
+            15,
+            15
+          ]
+        ]
+      },
+      "wiring.rs": {
+        "full": "bfd378bc70a5ecbfa31bbd4d8a0c57dbdc092509ebb2db21a92a2ebf74b8f9dd",
+        "path": "engine/src/flat/wiring.rs",
+        "projection": "ae01a060a6dccd8c37bca2872f1c125422a60047584556708d634938bb8d9d48",
+        "retained": [
+          [
+            8,
+            8
+          ],
+          [
+            12,
+            12
+          ]
+        ]
+      },
+      "witness.rs": {
+        "full": "3fa5d1776a287091df8a4997954294edd816073b26c85c85576399089b2ac788",
+        "path": "engine/upstream/crates/prover/lean_vm_core/src/witness.rs",
+        "projection": "290f90e2c2b5109f3bdd2a22dead3a4dd85f2e02eaf6a83b5941c2981097ebe3",
+        "retained": [
+          [
+            17,
+            20
+          ]
+        ]
+      }
+    },
+    "llbc": "e317330e4fd61ceb39749ca0dff6e772d2b6685d4ed8e1ca75ea98fd6d2ef537",
+    "rust": [
+      "--crate-type",
+      "lib",
+      "--crate-name",
+      "rust_layout",
+      "--edition",
+      "2024",
+      "--target",
+      "x86_64-unknown-linux-gnu",
+      "-C",
+      "opt-level=3",
+      "-C",
+      "overflow-checks=yes",
+      "lib.rs"
+    ]
+  }
+}

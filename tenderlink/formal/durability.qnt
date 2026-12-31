@@ -1,5 +1,5 @@
 // -*- mode: Bluespec; -*-
-// D28 durable signing-authority abstraction (finite, abstract).
+// Tenderlink durable signing-authority abstraction (finite, abstract).
 //
 // This is NOT a model of AtomicBlockStore bytes, codecs, RocksDB, STP, gossip
 // or Tendermint quorums. It models one honest signer whose state is split into
@@ -15,7 +15,7 @@ module durability {
   const MAX_H: int
   const MAX_R: int
   const NV: int
-  // Negative-control switches (toy bugs). All false = the D28 discipline.
+  // Negative-control switches (toy bugs). All false = the tenderlink discipline.
   const SKIP_WRITE_BEFORE_SIGN: bool   // sign from the volatile intent only
   const ALLOW_ROLLBACK: bool           // crash may restore an older image
   const SPLIT_LOCK_WRITE: bool         // precommit intent and lock not atomic
@@ -74,7 +74,7 @@ module durability {
     vol' = vol, signed' = signed, published' = published,
   }
 
-  // Sign the current intent. D28 materialize(): checkpoint precedes try_sign,
+  // Sign the current intent. Tenderlink materialize(): checkpoint precedes try_sign,
   // modelled as the precondition that the durable image already holds the
   // same (h, r) and intent (and therefore the lock written with it).
   action Sign(k: int): bool = all {
@@ -222,7 +222,7 @@ module durability {
   val ObsResignAfterCrash = signed.exists(s => s.h == 1 and s.r == 1 and s.k == 1 and s.v > 0)
 }
 
-// The D28 discipline.
+// The tenderlink discipline.
 module durability_ok {
   import durability(MAX_H = 1, MAX_R = 1, NV = 2, SKIP_WRITE_BEFORE_SIGN = false,
                     ALLOW_ROLLBACK = false, SPLIT_LOCK_WRITE = false).*

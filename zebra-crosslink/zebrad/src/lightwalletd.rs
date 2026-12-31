@@ -160,6 +160,14 @@ const KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1
 const KEEPALIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 #[cfg(test)]
 const KEEPALIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long a request may take to arrive whole, counted from its headers. One still unfinished
+/// then is reset, however recently more of it arrived. Its answer may take any time. This holds
+/// for callers on this host too, since a proxy here may carry other hosts' requests. A minute is
+/// enough for the largest request, REQ_MAX, at 0.6 Mbit/s, and wallets send theirs in one go.
+#[cfg(not(test))]
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+#[cfg(test)]
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 /// Readiness-probe connections at once, and how long one may take to send its request.
 const MAX_READY_CONNS: usize = 32;
 const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -167,10 +175,17 @@ const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// Transparent addresses one request may name.
 const MAX_ADDRESSES: usize = 256;
 /// UTXOs one GetAddressUtxos(Stream) answer may carry, whatever `max_entries` asks.
+#[cfg(not(test))]
 const MAX_UTXO_ENTRIES: usize = 10_000;
+#[cfg(test)]
+const MAX_UTXO_ENTRIES: usize = 4;
 /// Blocks one GetBlockRange(Nullifiers) request may span. The node's own wallet asks for
 /// 1,024 at a time.
 const MAX_BLOCK_RANGE: u32 = 10_000;
+/// Entries a GetMempoolTx exclude list may have: the limit of Zebra's own server and of
+/// lightwalletd. An entry names one mempool transaction and the mempool holds 8,000 at most by
+/// default, so no wallet needs more.
+const MAX_EXCLUDE_ENTRIES: usize = 20_000;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Method {
@@ -247,6 +262,18 @@ fn too_many_addresses(count: usize) -> Result<(), Grr> {
     Ok(())
 }
 
+/// The state request for the unspent outputs of `addresses` from `start_height`, in chain order: at
+/// most one more than `limit`, which is how an answer over the limit shows.
+fn utxos_request(addresses: HashSet<transparent::Address>, start_height: u64, limit: usize) -> ReadRequest {
+    // A start height above any block's selects nothing.
+    let start = u32::try_from(start_height).map_or(Height::MAX, |height| Height(height).min(Height::MAX));
+    ReadRequest::UtxosByAddresses {
+        addresses,
+        height_range: start..=Height::MAX,
+        max_entries: Some(limit.saturating_add(1)),
+    }
+}
+
 fn internal(e: impl std::fmt::Display) -> Grr {
     (GRPC_INTERNAL, e.to_string())
 }
@@ -303,6 +330,8 @@ struct Stream {
     path: Vec<u8>,
     req: Vec<u8>,
     req_done: bool,
+    /// When its headers began to arrive.
+    opened: std::time::Instant,
     dispatched: bool,
     out: VecDeque<u8>,
     done: bool,
@@ -659,6 +688,21 @@ fn spawn_server(
                                 lap = true;
                             }
 
+                            // Reset requests still unfinished at REQUEST_TIMEOUT. What has arrived
+                            // is freed here, not when the RST_STREAM goes out, which waits for
+                            // the peer to read.
+                            let late: Vec<i32> = (*c)
+                                .streams
+                                .iter()
+                                .filter(|(_, s)| !s.req_done && now.duration_since(s.opened) > REQUEST_TIMEOUT)
+                                .map(|(id, _)| *id)
+                                .collect();
+                            for id in late {
+                                (*c).streams.remove(&id);
+                                ng::nghttp2_submit_rst_stream(session, ng::NGHTTP2_FLAG_NONE as u8, id, ng::NGHTTP2_CANCEL);
+                                lap = true;
+                            }
+
                             // 1. flush bytes the socket wouldn't take last lap
                             if !(*c).pending.is_empty() {
                                 // flush_pending
@@ -954,7 +998,7 @@ fn spawn_server(
                                                             let mut svc = c.mempool.clone();
                                                             svc.ready().await.map_err(internal)?
                                                                 .call(mempool::Request::Queue(vec![
-                                                            mempool::Gossip::Tx(tx.into()),
+                                                            mempool::Gossip::Tx(std::sync::Arc::new(tx).into()),
                                                         ]))
                                                                 .await
                                                                 .map_err(internal)?
@@ -1195,7 +1239,7 @@ fn spawn_server(
                                                     let utxos = match c
                                                         .read_state
                                                         .clone()
-                                                        .oneshot(ReadRequest::UtxosByAddresses(set))
+                                                        .oneshot(utxos_request(set, req.start_height, limit))
                                                         .await
                                                         .map_err(internal)?
                                                     {
@@ -1206,9 +1250,6 @@ fn spawn_server(
                                                     let mut replies = Vec::new();
                                                     for (address, txid, location, output) in utxos.utxos() {
                                                         let height = location.height().0 as u64;
-                                                        if height < req.start_height {
-                                                            continue;
-                                                        }
                                                         if replies.len() == limit {
                                                             if caller_limits {
                                                                 break;
@@ -1290,7 +1331,14 @@ fn spawn_server(
                                                     version: env!("CARGO_PKG_VERSION").to_string(),
                                                     vendor: "Crosslink zebrad".to_string(),
                                                     taddr_support: true,
-                                                    chain_name: ctx.network.bip70_network_name(),
+                                                    // As lightwalletd names zcashd's chains. A wallet
+                                                    // writes and reads finalizer addresses in this
+                                                    // network's text form, so Regtest is not "test".
+                                                    chain_name: match ctx.network.kind() {
+                                                        zebra_chain::parameters::NetworkKind::Mainnet => "main",
+                                                        zebra_chain::parameters::NetworkKind::Testnet => "test",
+                                                        zebra_chain::parameters::NetworkKind::Regtest => "regtest",
+                                                    }.to_string(),
                                                     sapling_activation_height: ctx.network.sapling_activation_height().0 as u64,
                                                     consensus_branch_id: branch_id,
                                                     block_height: tip_height as u64,
@@ -1375,6 +1423,7 @@ fn spawn_server(
                                                         .oneshot(ReadRequest::TransactionIdsByAddresses {
                                                             addresses: [addr].into(),
                                                             height_range: Height(start)..=Height(end),
+                                                            max_entries: None,
                                                         })
                                                         .await
                                                         .map_err(internal)?
@@ -1392,6 +1441,9 @@ fn spawn_server(
                                             Method::GetMempoolTx => {
                                                 // begin_mempool_tx
                                                 let req: Exclude = dec(one_msg(&body)?)?;
+                                                if req.txid.len() > MAX_EXCLUDE_ENTRIES {
+                                                    return Err((GRPC_INVALID, format!("too many exclude entries: the limit is {MAX_EXCLUDE_ENTRIES}")));
+                                                }
                                                 // lightwalletd semantics: exclude txids arrive in wire (internal) order
                                                 // and are prefix-matched against the display-order txid
                                                 let excludes: Vec<Vec<u8>> = req
@@ -1434,18 +1486,18 @@ fn spawn_server(
                                                         let outputs: Vec<CompactSaplingOutput> = tx
                                                             .sapling_outputs()
                                                             .map(|o| CompactSaplingOutput {
-                                                                cmu: o.cm_u.to_bytes().to_vec(),
-                                                                ephemeral_key: <[u8; 32]>::from(o.ephemeral_key).to_vec(),
-                                                                ciphertext: <[u8; 580]>::from(o.enc_ciphertext)[..52].to_vec(),
+                                                                cmu: o.cmu().to_bytes().to_vec(),
+                                                                ephemeral_key: o.ephemeral_key().0.to_vec(),
+                                                                ciphertext: o.enc_ciphertext()[..52].to_vec(),
                                                             })
                                                             .collect();
                                                         let actions: Vec<CompactOrchardAction> = tx
                                                             .orchard_actions()
                                                             .map(|a| CompactOrchardAction {
-                                                                nullifier: <[u8; 32]>::from(a.nullifier).to_vec(),
-                                                                cmx: <[u8; 32]>::from(a.cm_x).to_vec(),
-                                                                ephemeral_key: <[u8; 32]>::from(a.ephemeral_key).to_vec(),
-                                                                ciphertext: <[u8; 580]>::from(a.enc_ciphertext)[..52].to_vec(),
+                                                                nullifier: a.nullifier().to_bytes().to_vec(),
+                                                                cmx: a.cmx().to_bytes().to_vec(),
+                                                                ephemeral_key: a.encrypted_note().epk_bytes.to_vec(),
+                                                                ciphertext: a.encrypted_note().enc_ciphertext.0[..52].to_vec(),
                                                             })
                                                             .collect();
                                                         // Ironwood actions are a separate bundle with its own note commitment
@@ -1455,10 +1507,10 @@ fn spawn_server(
                                                         let ironwood_actions: Vec<CompactOrchardAction> = tx
                                                             .ironwood_actions()
                                                             .map(|a| CompactOrchardAction {
-                                                                nullifier: <[u8; 32]>::from(a.nullifier).to_vec(),
-                                                                cmx: <[u8; 32]>::from(a.cm_x).to_vec(),
-                                                                ephemeral_key: <[u8; 32]>::from(a.ephemeral_key).to_vec(),
-                                                                ciphertext: <[u8; 580]>::from(a.enc_ciphertext)[..52].to_vec(),
+                                                                nullifier: a.nullifier().to_bytes().to_vec(),
+                                                                cmx: a.cmx().to_bytes().to_vec(),
+                                                                ephemeral_key: a.encrypted_note().epk_bytes.to_vec(),
+                                                                ciphertext: a.encrypted_note().enc_ciphertext.0[..52].to_vec(),
                                                             })
                                                             .collect();
                                                         if spends.is_empty() && outputs.is_empty() && actions.is_empty()
@@ -2053,6 +2105,7 @@ unsafe extern "C" fn cb_begin_headers(
                 path: Vec::new(),
                 req: Vec::new(),
                 req_done: false,
+                opened: std::time::Instant::now(),
                 dispatched: false,
                 out: VecDeque::new(),
                 done: false,
@@ -2261,9 +2314,9 @@ fn compact_block(b: &Block, nulls: bool) -> CompactBlock {
             } else {
                 tx.sapling_outputs()
                     .map(|o| CompactSaplingOutput {
-                        cmu: o.cm_u.to_bytes().to_vec(),
-                        ephemeral_key: <[u8; 32]>::from(o.ephemeral_key).to_vec(),
-                        ciphertext: <[u8; 580]>::from(o.enc_ciphertext)[..52].to_vec(),
+                        cmu: o.cmu().to_bytes().to_vec(),
+                        ephemeral_key: o.ephemeral_key().0.to_vec(),
+                        ciphertext: o.enc_ciphertext()[..52].to_vec(),
                     })
                     .collect()
             };
@@ -2273,17 +2326,17 @@ fn compact_block(b: &Block, nulls: bool) -> CompactBlock {
                 .map(|a| {
                     if nulls {
                         CompactOrchardAction {
-                            nullifier: <[u8; 32]>::from(a.nullifier).to_vec(),
+                            nullifier: a.nullifier().to_bytes().to_vec(),
                             cmx: Vec::new(),
                             ephemeral_key: Vec::new(),
                             ciphertext: Vec::new(),
                         }
                     } else {
                         CompactOrchardAction {
-                            nullifier: <[u8; 32]>::from(a.nullifier).to_vec(),
-                            cmx: <[u8; 32]>::from(a.cm_x).to_vec(),
-                            ephemeral_key: <[u8; 32]>::from(a.ephemeral_key).to_vec(),
-                            ciphertext: <[u8; 580]>::from(a.enc_ciphertext)[..52].to_vec(),
+                            nullifier: a.nullifier().to_bytes().to_vec(),
+                            cmx: a.cmx().to_bytes().to_vec(),
+                            ephemeral_key: a.encrypted_note().epk_bytes.to_vec(),
+                            ciphertext: a.encrypted_note().enc_ciphertext.0[..52].to_vec(),
                         }
                     }
                 })
@@ -2300,17 +2353,17 @@ fn compact_block(b: &Block, nulls: bool) -> CompactBlock {
                 .map(|a| {
                     if nulls {
                         CompactOrchardAction {
-                            nullifier: <[u8; 32]>::from(a.nullifier).to_vec(),
+                            nullifier: a.nullifier().to_bytes().to_vec(),
                             cmx: Vec::new(),
                             ephemeral_key: Vec::new(),
                             ciphertext: Vec::new(),
                         }
                     } else {
                         CompactOrchardAction {
-                            nullifier: <[u8; 32]>::from(a.nullifier).to_vec(),
-                            cmx: <[u8; 32]>::from(a.cm_x).to_vec(),
-                            ephemeral_key: <[u8; 32]>::from(a.ephemeral_key).to_vec(),
-                            ciphertext: <[u8; 580]>::from(a.enc_ciphertext)[..52].to_vec(),
+                            nullifier: a.nullifier().to_bytes().to_vec(),
+                            cmx: a.cmx().to_bytes().to_vec(),
+                            ephemeral_key: a.encrypted_note().epk_bytes.to_vec(),
+                            ciphertext: a.encrypted_note().enc_ciphertext.0[..52].to_vec(),
                         }
                     }
                 })
@@ -2348,7 +2401,9 @@ mod tests {
     use super::*;
 
     use tonic::{metadata::MetadataValue, Code, Request};
-    use zcash_client_backend::proto::service::{compact_tx_streamer_client::CompactTxStreamerClient, Empty, FaucetRequest};
+    use zcash_client_backend::proto::service::{
+        compact_tx_streamer_client::CompactTxStreamerClient, Empty, FaucetRequest, GetMempoolTxRequest,
+    };
 
     type Client = CompactTxStreamerClient<tonic::transport::Channel>;
 
@@ -2373,7 +2428,7 @@ mod tests {
         }
     }
 
-    /// A server on loopback with no mempool and no TFL service, over an empty state.
+    /// A server on loopback with an empty mempool and no TFL service, over an empty state.
     /// Unless `loopback_trusted`, its loopback callers are treated as other hosts.
     async fn serve(loopback_trusted: bool) -> Server {
         serve_with_tls(loopback_trusted, None).await
@@ -2383,9 +2438,35 @@ mod tests {
     async fn serve_with_tls(loopback_trusted: bool, tls: Option<std::sync::Arc<rustls::ServerConfig>>) -> Server {
         let network = Network::new_default_testnet();
         let (_state, read_state, tip, _changes) = zebra_state::init_test_services(&network).await;
+        serve_state(loopback_trusted, tls, network, read_state, tip)
+    }
+
+    /// [`serve`], over a state that holds the genesis block.
+    async fn serve_genesis(loopback_trusted: bool) -> Server {
+        let network = Network::new_default_testnet();
+        let genesis = Block::zcash_deserialize(&zebra_test::vectors::BLOCK_TESTNET_GENESIS_BYTES[..]).expect("a block");
+        let (_state, read_state, tip, _changes) =
+            zebra_state::populated_state([std::sync::Arc::new(genesis)], &network).await;
+        serve_state(loopback_trusted, None, network, read_state, tip)
+    }
+
+    fn serve_state(
+        loopback_trusted: bool,
+        tls: Option<std::sync::Arc<rustls::ServerConfig>>,
+        network: Network,
+        read_state: ReadStateService,
+        tip: LatestChainTip,
+    ) -> Server {
         let mempool: MempoolSvc = tower::buffer::Buffer::new(
-            BoxService::new(tower::service_fn(|_: mempool::Request| async {
-                Err::<mempool::Response, BoxError>("no mempool in this test".into())
+            BoxService::new(tower::service_fn(|request: mempool::Request| async move {
+                match request {
+                    mempool::Request::FullTransactions => Ok::<_, BoxError>(mempool::Response::FullTransactions {
+                        transactions: Vec::new(),
+                        transaction_dependencies: Default::default(),
+                        last_seen_tip_hash: block::Hash([0; 32]),
+                    }),
+                    _ => Err("this test's mempool only lists its transactions".into()),
+                }
             })),
             8,
         );
@@ -2704,6 +2785,46 @@ mod tests {
         assert!(started.elapsed() >= IDLE_TIMEOUT, "GOAWAY too soon: {:?}", started.elapsed());
     }
 
+    /// A request that sends an address every tenth of a second and ends after `length`.
+    fn slow_request(length: std::time::Duration) -> impl futures::Stream<Item = Address> + Send + 'static {
+        futures::stream::unfold(std::time::Instant::now(), move |started| async move {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let address = Address { address: "tmYXBYJj1K7vhejSec5osXK2QsGa5MTisUQ".to_string() };
+            (started.elapsed() < length).then_some((address, started))
+        })
+    }
+
+    /// A request that has not ended by REQUEST_TIMEOUT is reset, though more of it keeps arriving,
+    /// and its connection still answers other requests.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unfinished_request_is_reset() {
+        let server = serve_genesis(true).await;
+        let mut client = client(&server).await;
+        let started = std::time::Instant::now();
+        let answer = tokio::time::timeout(
+            REQUEST_TIMEOUT * 3,
+            client.get_taddress_balance_stream(slow_request(REQUEST_TIMEOUT * 10)),
+        ).await;
+        let status = answer.expect("reset at the timeout").expect_err("reset, not answered");
+        assert_eq!(status.code(), Code::Cancelled, "{status:?}");
+        assert!(started.elapsed() >= REQUEST_TIMEOUT, "reset too soon: {:?}", started.elapsed());
+        client.get_lightd_info(Empty {}).await.expect("answered on the same connection");
+    }
+
+    /// A slow request that ends in time is answered, and an answer may take longer than
+    /// REQUEST_TIMEOUT: a mempool stream stays open.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unfinished_request_is_reset_control() {
+        let server = serve_genesis(true).await;
+        let mut client = client(&server).await;
+        let balance = client.get_taddress_balance_stream(slow_request(REQUEST_TIMEOUT / 2)).await.expect("answered");
+        assert_eq!(balance.into_inner().value_zat, 0);
+
+        let mut mempool = client.get_mempool_stream(Empty {}).await.expect("a stream").into_inner();
+        let ended = tokio::time::timeout(REQUEST_TIMEOUT * 2, mempool.message()).await;
+        assert!(ended.is_err(), "the stream ended: {ended:?}");
+    }
+
     /// One request may name at most MAX_ADDRESSES addresses; the control shows the address
     /// count is what refuses it.
     #[tokio::test(flavor = "multi_thread")]
@@ -2737,6 +2858,35 @@ mod tests {
         assert_eq!(code_of_stream(client.clone().get_block_range(range(over - 1)).await).await, Code::OutOfRange);
     }
 
+    /// The code GetMempoolTx answers an exclude list of `count` entries with, and its message.
+    async fn exclude(count: usize) -> (Code, String) {
+        let server = serve(true).await;
+        let request = GetMempoolTxRequest { exclude_txid_suffixes: vec![vec![1, 2, 3, 4]; count], pool_types: Vec::new() };
+        let answer = client(&server).await.get_mempool_tx(request).await;
+        let end = match answer {
+            Err(status) => Err(status),
+            Ok(response) => response.into_inner().message().await,
+        };
+        match end {
+            Err(status) => (status.code(), status.message().to_owned()),
+            Ok(_) => (Code::Ok, String::new()),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_long_exclude_list_is_refused() {
+        let (code, message) = exclude(MAX_EXCLUDE_ENTRIES + 1).await;
+        assert_eq!(code, Code::InvalidArgument, "{message}");
+        assert!(message.contains("too many exclude entries"), "{message}");
+    }
+
+    /// A list at the limit is answered.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_long_exclude_list_is_refused_control() {
+        let (code, message) = exclude(MAX_EXCLUDE_ENTRIES).await;
+        assert_eq!(code, Code::Ok, "{message}");
+    }
+
     /// SendTransaction still refuses bytes that are not a transaction, now parsed off the
     /// server thread.
     #[tokio::test(flavor = "multi_thread")]
@@ -2747,5 +2897,70 @@ mod tests {
         let refused = refused.expect_err("refused");
         assert_eq!(refused.code(), Code::InvalidArgument);
         assert!(refused.message().contains("bad transaction bytes"), "{refused:?}");
+    }
+
+    /// GetAddressUtxos asks the state for the outputs from its start height, and for one more than
+    /// it may answer with, not for every output of its addresses.
+    #[test]
+    fn the_utxos_request_carries_the_start_height_and_the_limit() {
+        for (start_height, limit, start) in [
+            (0, MAX_UTXO_ENTRIES, Height(0)),
+            (7, 3, Height(7)),
+            (u64::from(Height::MAX.0), 1, Height::MAX),
+            (u64::from(u32::MAX), 1, Height::MAX),
+            (u64::MAX, 1, Height::MAX),
+        ] {
+            let ReadRequest::UtxosByAddresses { height_range, max_entries, .. } =
+                utxos_request(HashSet::new(), start_height, limit)
+            else {
+                panic!("not a request for UTXOs");
+            };
+            assert_eq!(height_range, start..=Height::MAX);
+            assert_eq!(max_entries, Some(limit + 1));
+        }
+    }
+
+    /// The answers for every start height and limit over an address with one output in each of blocks
+    /// 1 to 10: those at or above the start height, in chain order, cut at the limit the caller set,
+    /// and refused when there are more than MAX_UTXO_ENTRIES and the caller set none, or a higher one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_utxos_request_carries_the_start_height_and_the_limit_control() {
+        let network = Network::Mainnet;
+        let blocks: Vec<std::sync::Arc<Block>> = zebra_test::vectors::CONTINUOUS_MAINNET_BLOCKS
+            .values()
+            .map(|bytes| std::sync::Arc::new(Block::zcash_deserialize(&bytes[..]).expect("a block")))
+            .collect();
+        let address = blocks[1].transactions[0].outputs()[1].address(&network).expect("a P2SH output").to_string();
+        let (_state, read_state, tip, _changes) = zebra_state::populated_state(blocks, &network).await;
+        let server = serve_state(true, None, network, read_state, tip);
+        let client = client(&server).await;
+        let cap = MAX_UTXO_ENTRIES;
+        for start_height in [0, 1, 5, 7, 8, 10, 11, 1 << 31, u64::from(u32::MAX) + 5, u64::MAX] {
+            for max_entries in [0, 1, 3, cap, cap + 1, 1000] {
+                let arg = GetAddressUtxosArg { addresses: vec![address.clone()], start_height, max_entries: max_entries as u32 };
+                let mut expected: Vec<u64> = (start_height.max(1)..=10).collect();
+                let caller_limits = (1..=cap).contains(&max_entries);
+                let refused = !caller_limits && expected.len() > cap;
+                if caller_limits {
+                    expected.truncate(max_entries);
+                }
+                let answer = client.clone().get_address_utxos(arg.clone()).await;
+                let mut stream = client.clone().get_address_utxos_stream(arg).await;
+                if refused {
+                    let status = answer.expect_err("over the limit");
+                    assert_eq!(status.code(), Code::ResourceExhausted, "{start_height} {max_entries}: {status:?}");
+                    assert_eq!(code_of_stream(stream).await, Code::ResourceExhausted);
+                    continue;
+                }
+                let utxos = answer.expect("answered").into_inner().address_utxos;
+                assert_eq!(utxos.iter().map(|utxo| utxo.height).collect::<Vec<_>>(), expected, "{start_height} {max_entries}");
+                let stream = stream.as_mut().expect("answered").get_mut();
+                let mut streamed = Vec::new();
+                while let Some(utxo) = stream.message().await.expect("no error") {
+                    streamed.push(utxo);
+                }
+                assert_eq!(streamed, utxos);
+            }
+        }
     }
 }

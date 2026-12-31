@@ -47,13 +47,11 @@ pub fn run(
 
                 if !should_index_at_height {
                     if let Some(spend) = tx
-                        .inputs()
-                        .iter()
-                        .filter_map(|input| Some(input.outpoint()?.into()))
-                        .chain(tx.sprout_nullifiers().cloned().map(Spend::from))
-                        .chain(tx.sapling_nullifiers().cloned().map(Spend::from))
-                        .chain(tx.orchard_nullifiers().cloned().map(Spend::from))
-                        // `ironwood_nullifiers()` already yields owned `ironwood::Nullifier`s.
+                        .spent_outpoints()
+                        .map(Spend::from)
+                        .chain(tx.sprout_nullifiers().map(Spend::from))
+                        .chain(tx.sapling_nullifiers().map(Spend::from))
+                        .chain(tx.orchard_nullifiers().map(Spend::from))
                         .chain(tx.ironwood_nullifiers().map(Spend::from))
                         .next()
                     {
@@ -70,14 +68,11 @@ pub fn run(
                     };
                 }
 
-                for input in tx.inputs() {
+                // Legacy and post-quantum inputs spend from the one UTXO set.
+                for spent_outpoint in tx.spent_outpoints() {
                     if !matches!(cancel_receiver.try_recv(), Err(TryRecvError::Empty)) {
                         return Err(CancelFormatChange);
                     }
-
-                    let spent_outpoint = input
-                        .outpoint()
-                        .expect("should filter out coinbase transactions");
 
                     let spent_output_location = zebra_db
                         .output_location(&spent_outpoint)

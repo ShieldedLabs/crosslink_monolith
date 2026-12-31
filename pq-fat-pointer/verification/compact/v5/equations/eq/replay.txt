@@ -1,0 +1,6 @@
+Stock Lean 4.35.0 rebuilt the exact source projection and checked the table loops.
+Checked axiom dependencies of 76 declarations across 7 modules
+replaying Eq.Audit with --fresh
+The native GKR build accepted all eight pinned flat proofs under the 8 GiB cap.
+b9504ce70e2f295b25507e01677b76ae137ca3abcfc1179fb31e9978844a8601  stock.log
+7a76d5bfdad001e41c46010eb7a14b63154799be6e27a7985f5f7e24104a75b3  native-gkr.log

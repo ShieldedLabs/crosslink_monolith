@@ -1,0 +1,36 @@
+{
+  "aeneas": [
+    "-backend",
+    "lean",
+    "-namespace",
+    "RustPhase",
+    "-loops-to-rec",
+    "-warnings-as-errors",
+    "-abort-on-error",
+    "-no-progress-bar"
+  ],
+  "charon": [
+    "--sysroot",
+    "default",
+    "--preset=aeneas"
+  ],
+  "model": "ea04a573852244f7b634432df32b08895688ac371475f80d57f16d7b06776bfd",
+  "phase_rs": "ee3c6211773cf8bf5f30bf69cff06cc1c24c827644e11eac2033652512b79fe2",
+  "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
+  "rust": [
+    "--crate-type",
+    "lib",
+    "--crate-name",
+    "rust_phase",
+    "--edition",
+    "2024",
+    "--target",
+    "x86_64-unknown-linux-gnu",
+    "-C",
+    "opt-level=3",
+    "-C",
+    "overflow-checks=yes",
+    "rust_phase.rs"
+  ],
+  "scope": "Complete v5/phase.rs module with cfg(test) disabled, excluding the caller"
+}

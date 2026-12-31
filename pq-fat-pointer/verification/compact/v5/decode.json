@@ -1,0 +1,36 @@
+{
+  "aeneas": [
+    "-backend",
+    "lean",
+    "-namespace",
+    "RustDecode",
+    "-loops-to-rec",
+    "-warnings-as-errors",
+    "-abort-on-error",
+    "-no-progress-bar"
+  ],
+  "charon": [
+    "--sysroot",
+    "default",
+    "--preset=aeneas"
+  ],
+  "decode_rs": "95e8bbacf29908ee0cfd44a0eaf9ab3a1cd84236adcc81082dfbbfabc5d94862",
+  "model": "ce6f785d78801a1dc13ed7a369d5be3d323a3852d70d91618a42c3f2be6e6dda",
+  "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
+  "rust": [
+    "--crate-type",
+    "lib",
+    "--crate-name",
+    "rust_decode",
+    "--edition",
+    "2024",
+    "--target",
+    "x86_64-unknown-linux-gnu",
+    "-C",
+    "opt-level=3",
+    "-C",
+    "overflow-checks=yes",
+    "rust_decode.rs"
+  ],
+  "scope": "Complete v5/decode.rs module with cfg(test) disabled, excluding the caller"
+}

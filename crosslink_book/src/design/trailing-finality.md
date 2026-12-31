@@ -1,7 +1,7 @@
 # Trailing Finality
 
 Trailing finality is how Crosslink gives Zcash finality. Finalizers decide a second chain, the BFT
-chain, with [bounded Tendermint](./bounded-tendermint.md). Each block of the BFT chain, a trailing
+chain, with [Tenderlink](./bft-protocol.md). Each block of the BFT chain, a trailing
 finality certificate (TFC), finalizes one block of the proof-of-work chain, its snapshot, once that
 block lies under a fixed number $\sigma$ of proof-of-work blocks. The finalization trails the tip of
 the proof-of-work chain, hence the name.
@@ -35,6 +35,6 @@ The ZIP's [Model and assumptions](../zips/draft-shieldedlabs-crosslink-finality.
 [Security properties](../zips/draft-shieldedlabs-crosslink-finality.md#security-properties) and
 [Security argument](../zips/draft-shieldedlabs-crosslink-finality.md#security-argument) say what
 the design assumes and what it promises, and [Security Properties](../concepts/security-properties.md) says what users need from it.
-The pages on [Bounded Tendermint](./bounded-tendermint.md), [Staking](./staking.md),
+The pages on [BFT Protocol](./bft-protocol.md), [Staking](./staking.md),
 [Slash Forks](./slash-forks.md) and [Network Protocol](./network-protocol.md) cover the other
 parts the rules here depend on.

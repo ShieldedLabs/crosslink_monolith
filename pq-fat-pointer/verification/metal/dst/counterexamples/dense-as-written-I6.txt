@@ -1,0 +1,39 @@
+# metal-dst counterexample: replay with `dst --replay FILE`
+path=dense
+host=as-written
+steps=64
+invariant=I6
+choices=0,0,0,1
+# alloc witness stack at 0x20000
+# register witness stack
+# alloc gate storage at 0x30000
+# allocation of gate storage fails
+# register gate storage
+# alloc bit planes at 0x40000
+# alloc weights at 0x50000
+# alloc partial sums at 0x60000
+# alloc sums at 0x70000
+# alloc plane params at 0x80000
+# commit 0: transpose
+# VIOLATION I6: encoder histograms binds gate storage, whose allocation failed unchecked
+# commit 1: histograms
+# commit 2: reduce_sums
+# command 0 completes
+# command 1 completes
+# command 2 completes
+# VIOLATION I6: a CPU worker writes through gate storage, whose allocation failed unchecked
+# VIOLATION I6: a CPU worker writes through gate storage, whose allocation failed unchecked
+# VIOLATION I6: a CPU worker writes through gate storage, whose allocation failed unchecked
+# VIOLATION I6: early_curvature reads the contents of gate storage, whose allocation failed unchecked
+# alloc bit planes at 0x90000
+# alloc eq tables at 0xa0000
+# alloc dense params at 0xb0000
+# VIOLATION I6: encoder dense_rows binds gate storage, whose allocation failed unchecked
+# commit 3: transpose, dense_rows
+# command 3 completes
+# VIOLATION I6: dense_step reads the contents of gate storage, whose allocation failed unchecked
+# release gate storage
+# free gate storage
+# release witness stack
+# free witness stack
+# outcome reported to the caller: Gpu

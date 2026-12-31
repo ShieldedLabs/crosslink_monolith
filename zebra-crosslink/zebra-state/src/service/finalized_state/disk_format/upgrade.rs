@@ -4,6 +4,7 @@ use std::{
     cmp::Ordering,
     sync::Arc,
     thread::{self, JoinHandle},
+    time::Duration,
 };
 
 use crossbeam_channel::{bounded, Receiver, RecvTimeoutError, Sender};
@@ -32,6 +33,9 @@ pub(crate) mod fix_tree_key_type;
 pub(crate) mod no_migration;
 pub(crate) mod prune_trees;
 pub(crate) mod tree_keys_and_caches_upgrade;
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(not(feature = "indexer"))]
 pub(crate) mod drop_tx_locs_by_spends;
@@ -106,7 +110,7 @@ fn format_upgrades(
         )),
         Box::new(block_info_and_address_received::Upgrade),
         Box::new(no_migration::NoMigration::new(
-            "add delegation bonds column families",
+            "add bonds column families",
             Version::new(27, 1, 0),
         )),
         // The NU6.3 Ironwood shielded pool adds new column families and widens the chain value pool
@@ -116,6 +120,20 @@ fn format_upgrades(
         // and the genesis Ironwood anchor is missing for NU6.3 anchor validation). This is a
         // major-version upgrade that is restorable from the previous major database format version.
         Box::new(add_ironwood_tree::Upgrade),
+        // Legacy value pools and block info default the absent NSM balance to zero, so existing
+        // records need no rewrite even though new writes use the wider v29 layout.
+        Box::new(no_migration::NoMigration::new(
+            "add NSM value balance",
+            Version::new(29, 0, 0),
+        )),
+        // Historical value pools and block info keep their bytes, and new writes use the wider
+        // FDLDF layout. Legacy UTXO rows also keep their bytes, and only new post-quantum coins
+        // use the flagged layout. So existing rows need no rewrite. The major version stops v29
+        // readers from opening a database that can hold either.
+        Box::new(no_migration::NoMigration::new(
+            "add FDLDF value balance and post-quantum transparent coins",
+            Version::new(30, 0, 0),
+        )),
         // Backfills the finalizer public key -> verified finalizer address index from the
         // staking actions of already-finalized blocks.
         Box::new(add_finalizer_addresses::Upgrade),
@@ -139,24 +157,25 @@ fn format_upgrades(
         Box::new(add_flyclient_nodes::Upgrade),
         Box::new(no_migration::NoMigration::new(
             "add pow_certificate_history column family",
-            Version::new(32, 2, 0),
+            Version::new(35, 1, 0),
         )),
-    ] as [Box<dyn DiskFormatUpgrade>; 14])
+        Box::new(no_migration::NoMigration::new(
+            "add column families of TFCs and certificates without signatures",
+            Version::new(37, 1, 0),
+        )),
+        Box::new(no_migration::NoMigration::new(
+            "store PoW blocks taken on proofs without their certificate's signatures",
+            Version::new(37, 2, 0),
+        )),
+    ] as [Box<dyn DiskFormatUpgrade>; 18])
         .into_iter()
-        .filter(move |upgrade| upgrade.version() > min_version())
+        .filter(move |upgrade| {
+            upgrade.version().cmp_precedence(&min_version()) == Ordering::Greater
+        })
 }
 
 /// Returns a list of all the major db format versions that can restored from the
 /// previous major database format.
-/// The major format of a database this release opens in place, by moving its directory on its
-/// first normal start: the one before the format in code, when the upgrade to it is reusable.
-/// `None` when the previous format needs a resync. The rule
-/// `DiskDb::try_reusing_previous_db_after_major_upgrade` applies.
-pub fn previous_reusable_major() -> Option<u64> {
-    let current = crate::constants::state_database_format_version_in_code().major;
-    restorable_db_versions().contains(&current).then(|| current.checked_sub(1)).flatten()
-}
-
 pub fn restorable_db_versions() -> Vec<u64> {
     format_upgrades(None)
         .filter_map(|upgrade| {
@@ -622,7 +641,9 @@ impl DbFormatChange {
         };
 
         // Apply or validate format upgrades
-        for upgrade in format_upgrades(Some(older_disk_version.clone())) {
+        for upgrade in format_upgrades(Some(older_disk_version.clone())).filter(|upgrade| {
+            upgrade.version().cmp_precedence(newer_running_version) != Ordering::Greater
+        }) {
             if upgrade.needs_migration() {
                 let timer = CodeTimer::start();
 
@@ -692,7 +713,10 @@ impl DbFormatChange {
         // Do the quick checks first, so we don't have to do this in every detailed check.
         results.push(Self::format_validity_checks_quick(db));
 
-        for upgrade in format_upgrades(None) {
+        let running_version = db.format_version_in_code();
+        for upgrade in format_upgrades(None).filter(|upgrade| {
+            upgrade.version().cmp_precedence(&running_version) != Ordering::Greater
+        }) {
             results.push(upgrade.validate(db, cancel_receiver)?);
         }
 
@@ -897,6 +921,17 @@ impl DbFormatChangeThreadHandle {
     pub fn wait_for_panics(&mut self) {
         self.update_task.wait_for_panics();
     }
+
+    /// Wait for the spawned thread to exit, without joining it, so that other handles can still
+    /// check it for panics.
+    pub fn wait_for_exit(&self) {
+        if let Some(update_task) = self.update_task.as_ref() {
+            // Every handle shares the thread's `JoinHandle`, so none of them can join it.
+            while !update_task.is_finished() {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
 }
 
 impl Drop for DbFormatChangeThreadHandle {
@@ -914,7 +949,10 @@ impl Drop for DbFormatChangeThreadHandle {
 fn format_upgrades_are_in_version_order() {
     let mut last_version = Version::new(0, 0, 0);
     for upgrade in format_upgrades(None) {
-        assert!(upgrade.version() > last_version);
+        assert_eq!(
+            upgrade.version().cmp_precedence(&last_version),
+            Ordering::Greater
+        );
         last_version = upgrade.version();
     }
 }

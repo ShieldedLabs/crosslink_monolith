@@ -21,7 +21,7 @@ use zebra_chain::{
     chain_tip::ChainTip,
     diagnostic::task::WaitForPanics,
     parameters::{Network, NetworkUpgrade},
-    serialization::{AtLeastOne, ZcashSerialize},
+    serialization::AtLeastOne,
     shutdown::is_shutting_down,
     work::equihash::{Solution, SolverCancelled},
 };
@@ -54,7 +54,7 @@ pub fn default_p2pkh_from_entropy<P: zcash_protocol::consensus::Parameters>(
     params: &P,
     entropy: &[u8; 32],
 ) -> Option<zcash_transparent::address::TransparentAddress> {
-    use zcash_transparent::keys::{AccountPrivKey, NonHardenedChildIndex, TransparentKeyScope};
+    use zcash_keys::keys::transparent::{AccountPrivKey, NonHardenedChildIndex, TransparentKeyScope};
     let mnemonic = bip39::Mnemonic::from_entropy_in(bip39::Language::English, entropy).ok()?;
     // ZIP 32 takes the whole 64-byte BIP 39 seed (empty passphrase), as Zcash wallets do.
     let seed = mnemonic.to_seed("");
@@ -480,7 +480,7 @@ where
                 if let Some(previous) = old {
                     let mut new_header = zebra_chain::block::Header::clone(&block.header);
                     new_header.time = previous.block.header.time;
-                    if new_header == *previous.block.header {
+                    if new_header == *previous.block.header && block.fat_pointer_to_tfc == previous.block.fat_pointer_to_tfc {
                         return false;
                     }
                 }
@@ -687,8 +687,8 @@ where
                 break;
             }
             let data = block
-                .zcash_serialize_to_vec()
-                .expect("serializing to Vec never fails");
+                .zcash_serialize_with_signatures()
+                .expect("a template has its certificate's signatures");
 
             match rpc.submit_block_with_session(HexData(data), Some(&session)).await {
                 Ok(SubmitBlockResponse::Accepted) => {

@@ -14,8 +14,10 @@ const SKIP_NETWORK_TESTS: &str = "SKIP_NETWORK_TESTS";
 const SKIP_IPV6_TESTS: &str = "SKIP_IPV6_TESTS";
 
 /// Should we skip Zebra tests which need reliable, fast network connectivity?
-//
-// TODO: separate "good and reliable" from "any network"?
+#[deprecated(
+    note = "Zebra's default tests only use localhost. Tests that need public peers belong in \
+            the `live::` tier, which the default Nextest profile doesn't run."
+)]
 #[allow(clippy::print_stderr)]
 pub fn zebra_skip_network_tests() -> bool {
     if env::var_os(SKIP_NETWORK_TESTS).is_some() {
@@ -31,8 +33,6 @@ pub fn zebra_skip_network_tests() -> bool {
 /// Should we skip Zebra tests which need a local IPv6 network stack and
 /// IPv6 interface addresses?
 ///
-/// Since `zebra_skip_network_tests` only disables tests which need reliable network connectivity,
-/// we allow IPv6 tests even when `SKIP_NETWORK_TESTS` is set.
 #[allow(clippy::print_stderr)]
 pub fn zebra_skip_ipv6_tests() -> bool {
     if env::var_os(SKIP_IPV6_TESTS).is_some() {
@@ -45,88 +45,42 @@ pub fn zebra_skip_ipv6_tests() -> bool {
     false
 }
 
-#[cfg(windows)]
-/// Returns a random port number from the ephemeral port range.
-///
-/// Does not check if the port is already in use. It's impossible to do this
-/// check in a reliable, cross-platform way.
-///
-/// ## Usage
-///
-/// If you want a once-off random unallocated port, use
-/// `random_unallocated_port`. Don't use this function if you don't need
-/// to - it has a small risk of port conflicts.
-///
-/// Use this function when you need to use the same random port multiple
-/// times. For example: setting up both ends of a connection, or reusing
-/// the same port multiple times.
-pub fn random_known_port() -> u16 {
-    use rand::Rng;
-    // Use the intersection of the IANA/Windows/macOS ephemeral port range,
-    // and the Linux ephemeral port range:
-    //   - https://en.wikipedia.org/wiki/Ephemeral_port#Range
-    // excluding ports less than 53500, to avoid:
-    //   - typical Hyper-V reservations up to 52000:
-    //      - https://github.com/googlevr/gvr-unity-sdk/issues/1002
-    //      - https://github.com/docker/for-win/issues/3171
-    //   - the MOM-Clear port 51515
-    //      - https://docs.microsoft.com/en-us/troubleshoot/windows-server/networking/service-overview-and-network-port-requirements
-    //   - the LDAP Kerberos byte-swapped reservation 53249
-    //      - https://docs.microsoft.com/en-us/troubleshoot/windows-server/identity/ldap-kerberos-server-reset-tcp-sessions
-    //   - macOS and Windows sequential ephemeral port allocations,
-    //     starting from 49152:
-    //      - https://dataplane.org/ephemeralports.html
-
-    rand::thread_rng().gen_range(53500..60999)
-}
-
-#[cfg(not(windows))]
-/// Uses the "magic" port number that tells the operating system to
-/// choose a random unallocated port.
-///
-/// The OS chooses a different port each time it opens a connection or
-/// listener with this magic port number.
-///
-/// Creates a TcpListener to find a random unallocated port, then drops the TcpListener to close the socket.
-///
-/// Returns the unallocated port number.
-///
-/// ## Usage
-///
-/// If you want a once-off random unallocated port, use
-/// `random_unallocated_port`. Don't use this function if you don't need
-/// to - it has a small risk of port conflicts when there is a delay
-/// between this fn call and binding the tcp listener.
-///
-/// Use this function when you need to use the same random port multiple
-/// times. For example: setting up both ends of a connection, or reusing
-/// the same port multiple times.
-///
-/// ## Panics
-///
-/// If the OS finds no available ports
-///
-/// If there is an OS error when getting the socket address
-pub fn random_known_port() -> u16 {
-    use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
-
-    let host_ip = Ipv4Addr::new(127, 0, 0, 1);
-    let socket = TcpListener::bind(SocketAddrV4::new(host_ip, random_unallocated_port()))
-        .expect("needs an available port")
-        .local_addr()
-        .expect("OS error: could not get socket addr");
-    socket.port()
-}
-
 /// Returns the "magic" port number that tells the operating system to
 /// choose a random unallocated port.
 ///
 /// The OS chooses a different port each time it opens a connection or
 /// listener with this magic port number.
 ///
-/// ## Usage
-///
-/// See the usage note for `random_known_port`.
+/// Bind the real listener using this port, then query its local address while keeping it open.
+/// Do not probe and release a temporary listener: another process can take the released port.
 pub fn random_unallocated_port() -> u16 {
     0
+}
+
+/// Two different free TCP ports on `[::1]` for a test node's lightwallet_server: its gRPC
+/// address and its readiness port, or `None` if either can't be bound.
+///
+/// The exception to [`random_unallocated_port`]'s rule: lightwallet_server refuses port 0, since
+/// the node must know the port its own wallet reaches, and its default ports, the P2P port
+/// + 10001 and + 10000, are the same in every test that listens on P2P port 0. Tests running side
+/// by side then answered each other's readiness probes, and one that exited partway through an
+/// answer cut another's short. Both listeners are held at once so the ports differ, then
+/// released, so another process may take one before the node binds it; that race is accepted.
+pub fn free_lightwalletd_ports() -> Option<(std::net::SocketAddr, u16)> {
+    let grpc = std::net::TcpListener::bind("[::1]:0").ok()?;
+    let ready = std::net::TcpListener::bind("[::1]:0").ok()?;
+    Some((grpc.local_addr().ok()?, ready.local_addr().ok()?.port()))
+}
+
+/// A free UDP port for a test node's STP endpoint, as an address on `127.0.0.1`, or `None` if
+/// none can be bound.
+///
+/// Another exception to [`random_unallocated_port`]'s rule, for the same reason as
+/// [`free_lightwalletd_ports`]: the endpoint's default port, the P2P port + 10002, is shared by
+/// every test on P2P port 0, and STP can't bind a taken UDP port. Off Linux the endpoint listens
+/// on every interface at that port, so the port is taken from there: one free on 127.0.0.1 alone
+/// was sometimes held on another interface by another process, and the node then failed to start.
+pub fn free_stp_addr() -> Option<std::net::SocketAddr> {
+    let free = std::net::UdpSocket::bind("[::]:0").ok()?.local_addr().ok()?;
+    Some(std::net::SocketAddr::from(([127, 0, 0, 1], free.port())))
 }

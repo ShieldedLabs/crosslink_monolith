@@ -1,0 +1,26 @@
+# metal-dst counterexample: replay with `dst --replay FILE`
+path=ntt
+host=assume-status-checked
+steps=64
+invariant=I4
+choices=0,4,0,0,0,0,0,0,0,0,0,1
+# alloc witness stack at 0x20000
+# alloc codeword at 0x30000
+# register codeword
+# alloc level digests at 0x40000
+# alloc parent scratch at 0x50000
+# alloc eval table at 0x60000
+# alloc pass params at 0x70000
+# alloc pass params at 0x80000
+# commit 0: blit block 0, ntt_pass, ntt_pass (will fail)
+# command 0 fails
+# VIOLATION I4: the in-place CPU transform falls back on codeword[0], which a GPU attempt may have overwritten (Garbage)
+# commit 1: chain leaves
+# commit 2: chain leaves
+# command 1 completes
+# command 2 completes
+# release codeword
+# free codeword
+# release witness stack
+# free witness stack
+# outcome reported to the caller: Fallback

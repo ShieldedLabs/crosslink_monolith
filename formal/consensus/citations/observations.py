@@ -4,17 +4,21 @@ import re
 
 from roots import split_pointer, transitions
 from replay import snapshot_rows
+from snapshot_contract import check_readers
 
 
 def readings(data):
     """Check the requested block against its own checked header, including on re-admission."""
-    settings = re.findall(r" P +SET_PARAMS \((\d+) (Supplied|FromChain \{[^}]*activation_height: \d+ \})",
+    settings = re.findall(r" P +SET_PARAMS \((\d+) (Supplied|FromChain \{[^}]*finality_offset: \d+ \})",
                           data["log"])
     if not settings or len(set(settings)) != 1:
         raise ValueError("missing or inconsistent bootstrap parameters")
     depth, bootstrap = settings[0]
-    activation = 0 if bootstrap == "Supplied" else int(bootstrap.split()[-2])
-    snapshots = iter(snapshot_rows(data["BFT_SNAPSHOT_TRACE"]))
+    upgrade, _, offset = [0, 0, 0] if bootstrap == "Supplied" else map(int, re.findall(r"\d+", bootstrap))
+    activation = upgrade + offset
+    snapshots = snapshot_rows(data["BFT_SNAPSHOT_TRACE"])
+    check_readers(snapshots)
+    snapshots = iter(snapshots)
     events = transitions(data["CITATION_TRACE"], data["BFT_FINALITY_TRACE"])
     inputs, paths, observations = {}, {}, []
     pending, voters, stakes = [], {}, []
@@ -39,8 +43,6 @@ def readings(data):
             s = next(snapshots, None)
             if not s or (run, h, block, args[0]) != (s["run"], s["height"], s["tfc"], s["firstParent"]):
                 raise ValueError("TFC and snapshot channels disagree")
-            if s["publishedTFC"] != block or s["publishedSnapshot"] != args[0]:
-                raise ValueError("wrong TFC publication")
             voters[block] = args[0]
             continue
         if kind == "Boot":

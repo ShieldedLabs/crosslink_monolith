@@ -1,0 +1,13 @@
+Stock Lean 4.35.0 rebuilt the pinned extraction and audited ring-switch
+correspondence. Local module checks and leanchecker --fresh passed.
+The extracted verifier square passed a separate fresh stock replay.
+
+Both upstream ring-switch tests passed. The updated native verifier
+reproduced and verified all eight pinned flat packets and accepted the
+pinned two-child partial merge. Clean and repeat setup matched all active
+upstream source pins.
+
+SHA-256
+cb18d8976e22da8a557638a7b52f725182ea38eef18ec00698bdfb5355b47867  stock.log
+1f65113a1715dab09bb72819238bc55f18bd433b32d55d1b274318edb257f238  rust-tests.log
+74df0f516ae6ce792153b91a6405781c6a27b7d29011d0b4567df8140426acd2  native.log

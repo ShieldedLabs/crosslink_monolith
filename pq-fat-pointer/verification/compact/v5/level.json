@@ -1,0 +1,36 @@
+{
+  "aeneas": [
+    "-backend",
+    "lean",
+    "-namespace",
+    "RustLevel",
+    "-loops-to-rec",
+    "-warnings-as-errors",
+    "-abort-on-error",
+    "-no-progress-bar"
+  ],
+  "charon": [
+    "--sysroot",
+    "default",
+    "--preset=aeneas"
+  ],
+  "level_rs": "c699edf6e9e331da11c9dea639753fbc53bfbbd664172a41e3315055731f47a8",
+  "model": "92e1af80683b4a7c19613149faa47b4f769bd6f022a00e5d6a732aa9c9cff0bb",
+  "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
+  "rust": [
+    "--crate-type",
+    "lib",
+    "--crate-name",
+    "rust_level",
+    "--edition",
+    "2024",
+    "--target",
+    "x86_64-unknown-linux-gnu",
+    "-C",
+    "opt-level=3",
+    "-C",
+    "overflow-checks=yes",
+    "rust_level.rs"
+  ],
+  "scope": "Complete v5/level.rs module with cfg(test) disabled, excluding the caller"
+}

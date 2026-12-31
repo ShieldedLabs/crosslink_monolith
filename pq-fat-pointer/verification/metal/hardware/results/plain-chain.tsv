@@ -1,0 +1,7 @@
+# device Apple M4 Max seed 20261222 cases 10500 kernel chain
+kernel	executed	refused	fallback	failed	skipped
+chain	10032	267	0	0	201
+note	chain: copied leaf batches	12596
+note	chain: leaves also checked against the blake3 crate	21606
+note	chain: parent levels	2641
+note	chain: registered leaf batches	12635

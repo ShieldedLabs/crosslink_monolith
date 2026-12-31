@@ -46,7 +46,7 @@
 //!   default (src/wire.rs:565-568), or the constructor panics (src/stp.rs:7845-7856).
 //!   Messages over 2 MiB are FEC-segmented (src/stp.rs:1992). Tenderlink uses 4 MiB
 //!   (tenderlink/src/transport.rs:162).
-//! - Identity: `new_keypair_from_connect_magic1_with_seed(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+//! - Identity: `new_keypair_from_connect_magic1_with_seed(CONNECT_MAGIC1_PQ3,
 //!   seed: [u8; 32])` (src/stp.rs:295, magic at :20) derives an x25519 keypair from a seed via
 //!   ChaCha20. The node's 32-byte seed comes from hashing the seed text in its config.
 //! - Address: `STPAddress { ip: Ipv6Addr, port, magic1, key }` (src/stp.rs:333), built with
@@ -60,8 +60,8 @@
 //!   control calls can be authorized by an allowlist of client keys.
 //! - Application protocol: a pump lists the `magic2` IDs it speaks
 //!   (`NetworkThreadOptions::application_protocols`, src/stp.rs:7748); the default is
-//!   `MAGIC2_APP_CROSSLINK` (src/stp.rs:35), which tenderlink's BFT traffic uses. This
-//!   endpoint uses its own, [STP_APP_PROTOCOL].
+//!   `MAGIC2_APP_CROSSLINK` (src/stp.rs:35). Nodes talk to each other under one ID per network
+//!   (tenderlink's `transport::application_id`). This endpoint uses its own, [STP_APP_PROTOCOL].
 
 use serde::{Deserialize, Serialize};
 use zcash_primitives::bft::{FinalizerAddress, PubKeyID};
@@ -79,14 +79,16 @@ pub use viz::*;
 ///
 /// 2: the visualizer feed is pushed as changes ([delta]): `VizSubscribe`, `VizAck` and
 /// `VizUnsubscribe` replace the polled `Viz` request, and `VizUpdate` its snapshot reply.
-pub const PROTOCOL_VERSION: u32 = 2;
+///
+/// 3: [ControlResult::FinalizerRewardConversionSignature] carries the finalizer's last conversion.
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// The `max_message_size` both ends give their STP pump. Fits a whole .zeccltf chain
 /// prefix or test file and a block inspection of the largest block.
 pub const MAX_MESSAGE_SIZE: usize = 64 << 20;
 
 /// The STP application protocol (`magic2`) of the node's wallet endpoint, distinct from
-/// tenderlink's `MAGIC2_APP_CROSSLINK`.
+/// every ID that nodes use between themselves (tenderlink's `transport::application_id`).
 pub const STP_APP_PROTOCOL: u64 = 0x6c6e_6b31_c2a7_5d93;
 
 /// The TLS server name of the node's self-signed gRPC certificate.
@@ -184,14 +186,27 @@ pub enum ControlCmd {
     /// The node's finalizer key; answered by [ControlResult::FinalizerPubKey]. The wallet
     /// needs it to derive the bond key it then asks to have signed.
     FinalizerPubKey,
-    /// Sign a finalizer-reward conversion with the node's finalizer (tenderlink signing)
-    /// key, as `bft::sign_finalizer_reward_conversion(finalizer_key, &BondKey(bond_key),
-    /// amount_zats)`; answered by [ControlResult::FinalizerRewardConversionSignature].
+    /// Sign a finalizer-reward conversion with the hot key the node's finalizer last published
+    /// on its best chain, as `bft::sign_finalizer_reward_conversion`; answered by
+    /// [ControlResult::FinalizerRewardConversionSignature].
     SignFinalizerRewardConversion {
         #[serde(with = "raw::bytes32")]
         bond_key: [u8; 32],
         amount_zats: u64,
     },
+    /// Prepare the request for the certificate of the node's hot key of `key_version`, for the
+    /// cold key's custody to sign; answered by [ControlResult::ColdSignRequest]. The node keeps
+    /// the request for [ControlCmd::SubmitColdSigned].
+    PrepareHotKeyCertificate { key_version: u64 },
+    /// Sign a cold sign request's bytes with the node's own cold key (PoC shortcut S5: the cold
+    /// key lives on the node), after the checks any custody makes; answered by
+    /// [ControlResult::ColdSignResponse].
+    SignColdRequestWithNodeKey(Vec<u8>),
+    /// Complete a request the node prepared with a cold sign response's bytes, from whichever
+    /// custody signed it; answered by [ControlResult::HotKeyCertificate]. The node co-signs with
+    /// the certified key once the certificate is in its best chain, while the roster names an
+    /// older one.
+    SubmitColdSigned(Vec<u8>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,9 +218,19 @@ pub enum ControlResult {
     FinalizerPubKey(PubKeyID),
     FinalizerRewardConversionSignature {
         finalizer: PubKeyID,
-        #[serde(with = "raw::bytes64")]
-        signature: [u8; 64],
+        /// The txid the signature names as the finalizer's last conversion, which the staking
+        /// action must carry; zero for its first.
+        #[serde(with = "raw::bytes32")]
+        last_conversion: [u8; 32],
+        /// The tagged signature (`zcash_primitives::bft::scheme::TaggedSignature`).
+        signature: Vec<u8>,
     },
+    /// A hot-key certificate's bytes (`zcash_primitives::bft::hot_key::HotKeyCertificate`).
+    HotKeyCertificate(Vec<u8>),
+    /// A cold sign request's bytes (`zcash_primitives::bft::cold_sign::ColdSignRequest`).
+    ColdSignRequest(Vec<u8>),
+    /// A cold sign response's bytes (`zcash_primitives::bft::cold_sign::ColdSignResponse`).
+    ColdSignResponse(Vec<u8>),
     /// The client may not make control calls.
     Unauthorized,
     Failed(String),

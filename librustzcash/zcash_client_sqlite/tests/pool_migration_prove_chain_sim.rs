@@ -32,6 +32,7 @@
 use std::collections::BTreeSet;
 use std::convert::Infallible;
 
+use rand::{rand_core::UnwrapErr, rngs::SysRng};
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
 
@@ -57,7 +58,7 @@ use zcash_keys::keys::UnifiedSpendingKey;
 
 use zcash_primitives::block::BlockHash;
 use zcash_primitives::transaction::Transaction;
-use zcash_protocol::consensus::BlockHeight;
+use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
 use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::value::testing::zats;
 use zcash_protocol::value::{COIN, ZatBalance, Zatoshis};
@@ -67,6 +68,7 @@ use zcash_pool_migration::engine::{
     self, MigrationState, MigrationStatus, MigrationTransferId, MigrationTxKind, MigrationTxState,
     PoolMigrationRead, PoolMigrationWrite,
 };
+use zcash_pool_migration::pools::crossing::OrchardToIronwood;
 use zcash_pool_migration::satisfiability::{
     self, AdvanceConfig, DuenessTargets, ReorgSettleDepth, ReplanThreshold,
 };
@@ -75,7 +77,11 @@ use zcash_pool_migration::wallet::{WalletMigration, WalletMigrationProver, Walle
 
 /// The drive policy every scenario here uses: a ten-block reorg settle depth, the caller policy
 /// the satisfiability oracle judges anchor displacements under.
-const ADVANCE: AdvanceConfig = AdvanceConfig::new(ReorgSettleDepth::new(10));
+/// The test network does not activate NU7, so its block spacing is uniform.
+const ADVANCE: AdvanceConfig = AdvanceConfig::new(
+    ReorgSettleDepth::new(10),
+    zcash_pool_migration::scheduling::BlockSpacing::UNIFORM,
+);
 
 /// A cap on the empty blocks a drive loop will mine waiting for the migration's schedule, so a
 /// migration that can never make progress fails the test rather than spinning. The privacy
@@ -92,13 +98,9 @@ const SHARD_COMPLETION_BLOCKS: usize = 5;
 /// A network with every upgrade through NU6.3 active at [`ACTIVATION`].
 fn nu63_network() -> LocalNetwork {
     let h = BlockHeight::from_u32(ACTIVATION);
-    LocalNetwork {
-        nu6: Some(h),
-        nu6_1: Some(h),
-        nu6_2: Some(h),
-        nu6_3: Some(h),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    }
+    TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, h)
+        .expect("the activation heights are in activation order")
 }
 
 /// The store the [`WalletMigration`] adapter is handed for PLANNING and COMMITTING, holding one
@@ -126,6 +128,8 @@ impl MigrationTestStore {
 
 impl PoolMigrationRead for MigrationTestStore {
     type Error = Infallible;
+
+    type Crossing = OrchardToIronwood;
 
     fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
         Ok(self.state.clone())
@@ -411,8 +415,12 @@ impl Run {
             let params = *self.st.network();
             let scanned_tip = self.target_height() - 1;
             let mut redraw_rng = ChaCha8Rng::seed_from_u64(97);
-            let mut prover =
-                WalletMigrationProver::new(self.st.wallet_mut(), self.account_id, self.fvk.clone());
+            let mut prover = WalletMigrationProver::new(
+                self.st.wallet_mut(),
+                UnwrapErr(SysRng),
+                self.account_id,
+                self.fvk.clone(),
+            );
             match anchor {
                 Some(anchor) => engine::prove_preparation(&mut prover, state, id, anchor)
                     .expect("the prover answers for the preparation transaction"),
@@ -461,10 +469,11 @@ impl Run {
             .iter()
             .find(|t| t.id() == id)
             .expect("the broadcast candidate is present")
-            .txid();
+            .txid()
+            .expect("the broadcast candidate is built");
         let tx = self
             .store()
-            .take_transaction_for_broadcast(state, id)
+            .take_transaction_for_broadcast(UnwrapErr(SysRng), state, id)
             .expect("finalizes and records the broadcastable transaction");
         // The id the engine derived from the PCZT when it BUILT this transaction, against the id
         // the real extracted transaction actually has. This is the claim the stored txid rests
@@ -771,7 +780,7 @@ impl Run {
             let mut adapter = adapter;
             // The adapter holds viewing authority only; the spending key is the commit's own
             // argument, live for that call (and checked against the account's viewing key there).
-            let sk = self.usk.orchard();
+            let sk = self.usk.orchard().unwrap();
             let (state, _) = engine::commit_preparation_with_funding(
                 &self.network,
                 tip,
@@ -1162,8 +1171,12 @@ fn broadcast_persists_the_finalized_transaction_to_the_wallet() {
         let params = *run.st.network();
         let scanned_tip = run.fully_scanned_height();
         let mut redraw_rng = ChaCha8Rng::seed_from_u64(29);
-        let mut prover =
-            WalletMigrationProver::new(run.st.wallet_mut(), run.account_id, run.fvk.clone());
+        let mut prover = WalletMigrationProver::new(
+            run.st.wallet_mut(),
+            UnwrapErr(SysRng),
+            run.account_id,
+            run.fvk.clone(),
+        );
         engine::prove_transfer(
             &params,
             &mut prover,
@@ -1183,7 +1196,8 @@ fn broadcast_persists_the_finalized_transaction_to_the_wallet() {
         .iter()
         .find(|t| t.id() == transfer_id)
         .expect("the transfer is present")
-        .txid();
+        .txid()
+        .expect("the transfer is built");
 
     // PROVE persists the migration store's half ONLY: the transfer is durably `Proved`, and the
     // wallet's transaction tables know nothing — the user's balance is untouched by a
@@ -1226,7 +1240,7 @@ fn broadcast_persists_the_finalized_transaction_to_the_wallet() {
         .expect("hides the sent-notes table");
     assert!(
         run.store()
-            .take_transaction_for_broadcast(&committed.state, transfer_id)
+            .take_transaction_for_broadcast(UnwrapErr(SysRng), &committed.state, transfer_id)
             .is_err(),
         "the wallet-side write cannot succeed without its table",
     );
@@ -1247,7 +1261,7 @@ fn broadcast_persists_the_finalized_transaction_to_the_wallet() {
     // SUCCESS SIDE: one atomic step records the wallet-side half and returns the transaction.
     let extracted = run
         .store()
-        .take_transaction_for_broadcast(&committed.state, transfer_id)
+        .take_transaction_for_broadcast(UnwrapErr(SysRng), &committed.state, transfer_id)
         .expect("finalizes, records, and returns the broadcastable transaction");
     assert_eq!(extracted.txid(), txid);
 
@@ -1328,7 +1342,7 @@ fn broadcast_persists_the_finalized_transaction_to_the_wallet() {
     let recorded_outputs = sent_note_count(&mut run);
     let re_extracted = run
         .store()
-        .take_transaction_for_broadcast(&committed.state, transfer_id)
+        .take_transaction_for_broadcast(UnwrapErr(SysRng), &committed.state, transfer_id)
         .expect("re-entering after a crashed submission returns the transaction again");
     assert_eq!(re_extracted.txid(), txid);
     assert_eq!(
@@ -1445,7 +1459,8 @@ fn broadcast_persists_a_preparations_zip318_classification() {
         .iter()
         .find(|t| t.id() == prep_id)
         .expect("the preparation is present")
-        .txid();
+        .txid()
+        .expect("the preparation is built");
     let stored_classification = |run: &mut Run| -> (i64, Option<i64>) {
         run.st
             .wallet_mut()
@@ -1478,7 +1493,7 @@ fn broadcast_persists_a_preparations_zip318_classification() {
     // opens: recorded, but not yet submitted and so still UNMINED.
     let tx = run
         .store()
-        .take_transaction_for_broadcast(&committed.state, prep_id)
+        .take_transaction_for_broadcast(UnwrapErr(SysRng), &committed.state, prep_id)
         .expect("finalizes and records the broadcastable preparation");
 
     let (zip318_kind, mined_height) = stored_classification(&mut run);
@@ -1578,7 +1593,7 @@ fn migration_anchors_to_the_wallets_configured_retention_grid() {
     );
 
     let plan = engine::plan_migration(&network, &adapter, &mut rng).expect("plans the migration");
-    let sk = usk.orchard();
+    let sk = usk.orchard().unwrap();
     let (state, _) = engine::commit_preparation_with_funding(
         &network,
         tip,
@@ -1600,7 +1615,11 @@ fn migration_anchors_to_the_wallets_configured_retention_grid() {
                 .anchor_boundary()
                 .expect("every committed transfer carries its boundary");
             assert!(
-                interval.is_boundary(boundary),
+                zcash_pool_migration::scheduling::AnchorGrid::new(
+                    interval,
+                    zcash_pool_migration::scheduling::BlockSpacing::UNIFORM,
+                )
+                .is_boundary(boundary),
                 "anchor {boundary:?} is not on the wallet's {}-block retention grid",
                 interval.block_count(),
             );
@@ -1632,7 +1651,12 @@ fn migration_anchors_to_the_wallets_configured_retention_grid() {
         let anchor = highest_rooted_orchard_checkpoint(st.wallet_mut(), tip)
             .expect("a rooted Orchard checkpoint exists");
         {
-            let mut prover = WalletMigrationProver::new(st.wallet_mut(), account_id, fvk.clone());
+            let mut prover = WalletMigrationProver::new(
+                st.wallet_mut(),
+                UnwrapErr(SysRng),
+                account_id,
+                fvk.clone(),
+            );
             match engine::prove_preparation(&mut prover, &mut state, prep_id, anchor)
                 .expect("proves the preparation transaction")
             {
@@ -1648,9 +1672,10 @@ fn migration_anchors_to_the_wallets_configured_retention_grid() {
             .find(|t| t.id() == prep_id)
             .expect("the preparation is present");
         let tx = TransactionExtractor::new(
-            pczt::Pczt::parse(proven.pczt()).expect("parses the proven preparation PCZT"),
+            pczt::Pczt::parse(proven.pczt().expect("the transaction is built"))
+                .expect("parses the proven preparation PCZT"),
         )
-        .extract()
+        .extract(UnwrapErr(SysRng))
         .expect("extracts the preparation transaction");
         let (prep_height, _) = st.generate_next_block_from_tx(1, &tx);
         st.scan_cached_blocks(prep_height, 1);
@@ -1690,7 +1715,8 @@ fn migration_anchors_to_the_wallets_configured_retention_grid() {
             .expect("reads the chain height")
             .expect("the wallet has a chain tip");
         let mut redraw_rng = ChaCha8Rng::seed_from_u64(11);
-        let mut prover = WalletMigrationProver::new(st.wallet_mut(), account_id, fvk.clone());
+        let mut prover =
+            WalletMigrationProver::new(st.wallet_mut(), UnwrapErr(SysRng), account_id, fvk.clone());
         let outcome = engine::prove_transfer(
             &params,
             &mut prover,
@@ -1799,8 +1825,12 @@ fn proving_locks_the_spent_notes_without_taking_them_from_the_user() {
             .expect("a rooted Orchard checkpoint exists")
     };
     let outcome = {
-        let mut prover =
-            WalletMigrationProver::new(run.st.wallet_mut(), account_id, run.fvk.clone());
+        let mut prover = WalletMigrationProver::new(
+            run.st.wallet_mut(),
+            UnwrapErr(SysRng),
+            account_id,
+            run.fvk.clone(),
+        );
         engine::prove_preparation(&mut prover, &mut committed.state, prep_id, anchor)
             .expect("proves the preparation transaction")
     };
@@ -1949,8 +1979,12 @@ fn proving_refuses_to_take_a_note_another_flow_has_reserved() {
         .expect("the rival flow reserves the notes first");
 
     let result = {
-        let mut prover =
-            WalletMigrationProver::new(run.st.wallet_mut(), account_id, run.fvk.clone());
+        let mut prover = WalletMigrationProver::new(
+            run.st.wallet_mut(),
+            UnwrapErr(SysRng),
+            account_id,
+            run.fvk.clone(),
+        );
         engine::prove_preparation(&mut prover, &mut committed.state, prep_id, anchor)
     };
     assert!(
@@ -2013,8 +2047,12 @@ fn cancel_returns_the_balance_and_retains_the_record() {
             .expect("a rooted Orchard checkpoint exists")
     };
     let outcome = {
-        let mut prover =
-            WalletMigrationProver::new(run.st.wallet_mut(), account_id, run.fvk.clone());
+        let mut prover = WalletMigrationProver::new(
+            run.st.wallet_mut(),
+            UnwrapErr(SysRng),
+            account_id,
+            run.fvk.clone(),
+        );
         engine::prove_preparation(&mut prover, &mut committed.state, prep_id, anchor)
             .expect("proves the preparation transaction")
     };
@@ -2175,8 +2213,12 @@ fn a_send_max_sweep_marks_the_migration_and_forces_a_replan() {
     let outcome = {
         let params = *run.st.network();
         let mut redraw_rng = ChaCha8Rng::seed_from_u64(13);
-        let mut prover =
-            WalletMigrationProver::new(run.st.wallet_mut(), run.account_id, run.fvk.clone());
+        let mut prover = WalletMigrationProver::new(
+            run.st.wallet_mut(),
+            UnwrapErr(SysRng),
+            run.account_id,
+            run.fvk.clone(),
+        );
         engine::prove_transfer(
             &params,
             &mut prover,
@@ -2286,7 +2328,7 @@ fn a_send_max_sweep_marks_the_migration_and_forces_a_replan() {
         );
         let plan = engine::plan_migration(&run.network, &adapter, &mut rng)
             .expect("plans the fresh balance");
-        let sk = run.usk.orchard();
+        let sk = run.usk.orchard().unwrap();
         assert!(
             matches!(
                 engine::commit_preparation_with_funding(
@@ -2328,7 +2370,7 @@ fn a_send_max_sweep_marks_the_migration_and_forces_a_replan() {
     );
     let plan =
         engine::plan_migration(&run.network, &adapter, &mut rng).expect("plans the fresh balance");
-    let sk = run.usk.orchard();
+    let sk = run.usk.orchard().unwrap();
     let (replanned, _) = engine::commit_preparation_with_funding(
         &run.network,
         tip,
@@ -2466,7 +2508,11 @@ fn a_rejected_broadcast_is_withheld_until_the_wallet_can_adjudicate_it() {
     // this wallet's proved-but-unbroadcast crossing, so its selection is free to take the funding
     // note this wallet's own selection would refuse; lifting the pending spend marks is what
     // lets this wallet's machinery enact the sibling's sweep.
-    run.forget_pending_spend_marks(transfer(&committed.state).txid());
+    run.forget_pending_spend_marks(
+        transfer(&committed.state)
+            .txid()
+            .expect("the transaction is built"),
+    );
     let sweep_tip = run.sweep_to_external_unscanned();
     assert!(run.fully_scanned_height() < sweep_tip);
     committed
@@ -2527,9 +2573,12 @@ fn extract_proven(state: &MigrationState, id: MigrationTransferId) -> Transactio
         .iter()
         .find(|t| t.id() == id)
         .expect("the transaction is present");
-    TransactionExtractor::new(pczt::Pczt::parse(proven.pczt()).expect("parses the proven PCZT"))
-        .extract()
-        .expect("extracts and verifies the transaction's proofs")
+    TransactionExtractor::new(
+        pczt::Pczt::parse(proven.pczt().expect("the transaction is built"))
+            .expect("parses the proven PCZT"),
+    )
+    .extract(UnwrapErr(SysRng))
+    .expect("extracts and verifies the transaction's proofs")
 }
 
 /// A settled reorg that reaches BELOW a broadcast crossing's anchor boundary: the chain state its
@@ -2639,7 +2688,8 @@ fn a_settled_reorg_below_a_broadcast_crossings_anchor_marks_it() {
             .iter()
             .find(|t| t.id() == transfer_id)
             .expect("the transfer is stored")
-            .txid(),
+            .txid()
+            .expect("the transaction is built"),
         "the stored id must be the extracted transaction's own",
     );
     committed.state.mark_broadcast(transfer_id);

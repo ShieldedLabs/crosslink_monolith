@@ -58,14 +58,18 @@ impl CommandBuffer {
     }
 }
 
-struct Device;
+struct Device(u64);
+thread_local! {
+    static COMPLETIONS: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
+}
+fn completed(_: &CommandBuffer) -> Option<()> {
+    COMPLETIONS.with(|q| q.borrow_mut().pop().expect("unexpected wait").then_some(()))
+}
 struct Queue;
 struct Pipeline(u64);
 
-impl Device {
-    fn new_buffer_with_data(&self, _: *const c_void, length: u64, _: MTLResourceOptions) -> Buffer {
-        Buffer::Upload(length)
-    }
+unsafe fn copy(device: &Device, _: *const c_void, length: u64, _: MTLResourceOptions) -> Option<Buffer> {
+    (device.0 != length).then_some(Buffer::Upload(length))
 }
 impl Queue {
     fn new_command_buffer(&self) -> CommandBuffer {
@@ -88,16 +92,19 @@ struct Tree<'a> {
     ctx: Context,
     leaf: &'a Leaf,
     buffers: [Buffer; 2],
-    last: Option<CommandBuffer>,
+    pending: Vec<CommandBuffer>,
+    failed: bool,
 }
 
 impl Context {
     // INSERT_DISPATCH
 }
 impl Tree<'_> {
+    // INSERT_DRAIN
     // INSERT_LEAF
-    fn parent(&self, node_cv: [u32; 8], nodes: usize) -> CommandBuffer {
+    fn parent(&self, node_cv: [u32; 8], nodes: usize) -> Option<CommandBuffer> {
         // INSERT_PARENT
+        Some(command)
     }
 }
 
@@ -115,19 +122,48 @@ pub fn compare(
     for width in [0, 1, 32, 256, 512] {
         let mut tree = Tree {
             ctx: Context {
-                device: Device,
+                device: Device(0),
                 queue: Queue,
                 chain: Pipeline(width),
             },
             leaf,
             buffers: [Buffer::Handle(11), Buffer::Handle(12)],
-            last: None,
+            pending: Vec::new(),
+            failed: false,
         };
+        // Fail either allocation, before and after successful submissions.
+        for fail_len in [12, 32] {
+            for bad in 0..3 {
+                tree.failed = false;
+                for i in 0..3 {
+                    tree.ctx.device.0 = if i == bad { fail_len } else { 0 };
+                    tree.dispatch_leaves(&Buffer::Handle(10), offset, first, 3);
+                }
+                assert_eq!(tree.pending.len(), 2);
+                COMPLETIONS.with(|q| *q.borrow_mut() = vec![true; 2]);
+                tree.drain();
+                assert!(tree.failed);
+                COMPLETIONS.with(|q| assert!(q.borrow().is_empty()));
+            }
+        }
+        tree.ctx.device.0 = 0;
+        for mask in 0..8 {
+            tree.failed = false;
+            for _ in 0..3 {
+                tree.dispatch_leaves(&Buffer::Handle(10), offset, first, 3);
+            }
+            COMPLETIONS.with(|q| *q.borrow_mut() = (0..3).map(|i| mask & (1 << i) == 0).collect());
+            tree.drain();
+            assert_eq!(tree.failed, mask != 0);
+            COMPLETIONS.with(|q| assert!(q.borrow().is_empty()));
+        }
+        tree.failed = false;
         let cmd = if parent {
-            tree.parent(leaf.cv, 6)
+            tree.parent(leaf.cv, 6).unwrap()
         } else {
             tree.dispatch_leaves(&Buffer::Handle(10), offset, first, 3);
-            tree.last.unwrap()
+            assert!(!tree.failed);
+            tree.pending.pop().unwrap()
         };
         assert_eq!(
             cmd.0.into_inner(),

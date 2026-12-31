@@ -10,14 +10,14 @@ use bond_accel::{BankEarns, Commission, Policy};
 #[test]
 fn fast_reference_matches_brute_force() {
     let policies = [
-        Policy::FU1,
-        Policy { bank_earns: BankEarns::Always, ..Policy::FU1 },
-        Policy { bank_earns: BankEarns::Never, ..Policy::FU1 },
-        Policy { commission: Commission::RosterEqual, ..Policy::FU1 },
-        Policy { rate_cap: Some((1, 100_000)), ..Policy::FU1 },
-        Policy { min_stake: Some(100_000_000), ..Policy::FU1 },
-        Policy { idle_bank_counts: false, ..Policy::FU1 },
-        Policy { participation: bond_accel::Participation::CommissionToSigners, ..Policy::FU1 },
+        Policy::NODE,
+        Policy { bank_earns: BankEarns::Always, ..Policy::NODE },
+        Policy { bank_earns: BankEarns::Never, ..Policy::NODE },
+        Policy { commission: Commission::RosterEqual, ..Policy::NODE },
+        Policy { rate_cap: Some((1, 100_000)), ..Policy::NODE },
+        Policy { min_stake: Some(100_000_000), ..Policy::NODE },
+        Policy { idle_bank_counts: false, ..Policy::NODE },
+        Policy { participation: bond_accel::Participation::CommissionToSigners, ..Policy::NODE },
     ];
     for spec in Spec::presets(0.1) {
         let blocks = spec.generate();

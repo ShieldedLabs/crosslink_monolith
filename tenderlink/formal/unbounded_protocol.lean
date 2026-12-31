@@ -4,7 +4,7 @@ import unbounded
 Protocol layer: quorum intersection is an explicit structural interface, proved
 from weighted sums in unbounded.lean. Agreement is not a transition guard.
 -/
-namespace D28
+namespace Tenderlink
 noncomputable section
 universe u v
 variable {Node : Type u} {Value : Type v}
@@ -421,25 +421,25 @@ theorem execution_agreement {Q : Quorums Node} (trace : Nat → State Node Value
       Q.mono (fun _ hp => behavior_pc_mono trace steps (by omega) hp) hu
     exact agreement (behavior_reachable trace start steps i) hv hu'
 
-#print axioms D28.Network.quorum_intersection
-#print axioms D28.Network.quorum_correct_weight
-#print axioms D28.Network.witness_correct
-#print axioms D28.Network.correct_quorum
-#print axioms D28.Network.quorum_witness_intersection
-#print axioms D28.LocalInvariant.initial
-#print axioms D28.LocalInvariant.prevote
-#print axioms D28.LocalInvariant.precommit
-#print axioms D28.LocalInvariant.enter
-#print axioms D28.reachable_local
-#print axioms D28.uniquePolka
-#print axioms D28.lockBarrier
-#print axioms D28.agreement
-#print axioms D28.weighted_agreement
-#print axioms D28.ThresholdNetwork.quorum_intersection
-#print axioms D28.ThresholdNetwork.strict_iff_minimum
-#print axioms D28.ThresholdNetwork.nonstrict_third_implies_overlap
-#print axioms D28.threshold_agreement
-#print axioms D28.execution_agreement
+#print axioms Tenderlink.Network.quorum_intersection
+#print axioms Tenderlink.Network.quorum_correct_weight
+#print axioms Tenderlink.Network.witness_correct
+#print axioms Tenderlink.Network.correct_quorum
+#print axioms Tenderlink.Network.quorum_witness_intersection
+#print axioms Tenderlink.LocalInvariant.initial
+#print axioms Tenderlink.LocalInvariant.prevote
+#print axioms Tenderlink.LocalInvariant.precommit
+#print axioms Tenderlink.LocalInvariant.enter
+#print axioms Tenderlink.reachable_local
+#print axioms Tenderlink.uniquePolka
+#print axioms Tenderlink.lockBarrier
+#print axioms Tenderlink.agreement
+#print axioms Tenderlink.weighted_agreement
+#print axioms Tenderlink.ThresholdNetwork.quorum_intersection
+#print axioms Tenderlink.ThresholdNetwork.strict_iff_minimum
+#print axioms Tenderlink.ThresholdNetwork.nonstrict_third_implies_overlap
+#print axioms Tenderlink.threshold_agreement
+#print axioms Tenderlink.execution_agreement
 
 end
-end D28
+end Tenderlink

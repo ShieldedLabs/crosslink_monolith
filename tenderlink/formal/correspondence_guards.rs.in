@@ -5,14 +5,19 @@
 
 type Id = u8;
 type Round = u64;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BftHeight64(pub u64);
 type Result<T> = std::result::Result<T, ()>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum VoteKind { Enter, Prevote, Precommit }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct VoteContent { height: u64, round: Round, kind: VoteKind, id: Option<Id>, signer: u32 }
+struct VoteContent { height: BftHeight64, round: Round, kind: VoteKind, id: Option<Id>, signer: u32 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Vote { content: VoteContent, authenticated: bool }
 impl Vote {
+    fn verify_noting(&self, c: &Config, _: &KeyWatch) -> bool {
+        self.verify(c)
+    }
     // Authentication is an explicit interface premise, NOT proved by this shim.
     fn verify(&self, c: &Config) -> bool {
         self.authenticated && (self.content.signer as usize) < c.members.len()
@@ -53,22 +58,29 @@ struct SlotRef { index: usize }
 struct Certified { proposal: SlotRef, certificate: CertKind }
 #[derive(Clone)]
 struct Descriptor {
-    height: u64, round: Round, step: Step, slot: Option<SlotRef>,
+    height: BftHeight64, round: Round, step: Step, slot: Option<SlotRef>,
     statuses: [Status; 1], justified: bool, locked_round: Option<Round>,
     locked_id: Option<Id>, valid_round: Option<Round>, vc: Option<Certified>,
     intents: [Option<VoteContent>; 3],
 }
 trait Sink {}
+// Key-watch policy and authentication are caller premises for these guard slices.
+struct KeyWatch;
+struct HotKeys;
+impl HotKeys {
+    fn watch(&self) -> &KeyWatch { &KeyWatch }
+}
 struct NoopSink;
 impl Sink for NoopSink {}
 #[derive(Clone, Copy)]
 enum Target { All }
 struct Engine {
+    key: HotKeys,
     config: Config, descriptor: Descriptor, header: Header, me: usize,
     pv: Vec<Option<Vote>>, own: [Option<Vote>; 3], selected: Vec<Option<usize>>,
     rx_positions: Vec<usize>, emitted: Vec<VoteContent>, staged: Vec<Vote>,
     // Volatile install-time host check in flight (#521); see `Engine::asking`.
-    asking: [u8; 1],
+    asking: [bool; 1],
 }
 impl Engine {
     fn c(&self) -> &Config { &self.config }
@@ -122,18 +134,19 @@ impl Engine {
 fn header_round_valid(p: ProposalContent) -> bool { @HEADER_ROUND@ }
 fn engine(weights: &[u64], me: usize, round: Round) -> Engine {
     Engine {
+        key: HotKeys,
         config: Config { total: weights.iter().sum(), members: weights.iter().map(|w| Member { weight: *w }).collect() },
-        descriptor: Descriptor { height: 7, round, step: Step::Propose, slot: Some(SlotRef { index: 0 }),
+        descriptor: Descriptor { height: BftHeight64(7), round, step: Step::Propose, slot: Some(SlotRef { index: 0 }),
             statuses: [Status::Valid], justified: false, locked_round: None, locked_id: None,
             valid_round: None, vc: None, intents: [None; 3] },
         header: Header { content: ProposalContent { round, valid_round: None, id: 1 } },
-        asking: [0],
+        asking: [false],
         me, pv: vec![None; weights.len()], own: [None; 3], selected: vec![None; weights.len()],
         rx_positions: Vec::new(), emitted: Vec::new(), staged: Vec::new(),
     }
 }
 fn vote(signer: usize, round: Round, kind: VoteKind, id: Option<Id>) -> Vote {
-    Vote { content: VoteContent { height: 7, round, kind, id, signer: signer as u32 }, authenticated: true }
+    Vote { content: VoteContent { height: BftHeight64(7), round, kind, id, signer: signer as u32 }, authenticated: true }
 }
 fn all_weights(code: usize) -> [u64; 4] {
     let mut x = code;
@@ -164,7 +177,7 @@ fn check_prevotes() -> (usize, usize, usize) {
     let mut provenance_required = 0;
     for round in 0..=3u64 { for lock in -1..=round as i64 { for lock_id in 1..=2 {
         for id in 1..=2 { for vr in -1..=4 { for justified in [false, true] {
-            for (status, asking) in [(Status::Invalid, 2u8), (Status::Invalid, 0), (Status::Valid, 0)] {
+            for (status, asking) in [(Status::Invalid, true), (Status::Invalid, false), (Status::Valid, false)] {
                 for present in [false, true] { for evidence_mask in 0..16u64 {
                     let mut e = engine(&[1; 4], 0, round);
                     e.descriptor.locked_round = (lock >= 0).then_some(lock as u64);
@@ -188,7 +201,7 @@ fn check_prevotes() -> (usize, usize, usize) {
                     }
                     // Independent truth table for ready/choice. Older vr is
                     // intentionally NOT rechecked in choice; Header::verify owns it.
-                    let expected = if !present || asking != 0 ||
+                    let expected = if !present || asking ||
                         (status == Status::Valid && vr >= 0 && !justified) { None }
                     else if status == Status::Invalid { Some(None) }
                     else { Some((lock < 0 || lock_id == id || (vr >= 0 && lock <= vr)).then_some(id)) };
@@ -206,7 +219,7 @@ fn check_precommits() -> (usize, usize, usize) {
     let mut nonnil = 0;
     let mut late = 0;
     for code in 0..81 { for mask in 0..16 { for step in [Step::PreRound, Step::Propose, Step::Prevote, Step::Precommit, Step::Decided] {
-        for (status, asking) in [(Status::Invalid, 2u8), (Status::Invalid, 0), (Status::Valid, 0)] {
+        for (status, asking) in [(Status::Invalid, true), (Status::Invalid, false), (Status::Valid, false)] {
             for present in [false, true] { for already_current in [false, true] {
                 let weights = all_weights(code);
                 let mut e = engine(&weights, 0, 2);
@@ -256,7 +269,7 @@ fn expected_group(e: &Engine, kind: CertKind, vs: &[Vote]) -> bool {
     let mut weight = 0u128;
     for v in vs {
         let c = v.content;
-        if !v.verify(e.c()) || c.height != 7 || seen[c.signer as usize] { return false; }
+        if !v.verify(e.c()) || c.height != BftHeight64(7) || seen[c.signer as usize] { return false; }
         seen[c.signer as usize] = true;
         let shape = match kind {
             CertKind::Polka { round, id } => (c.round, c.kind, c.id) == (round, VoteKind::Prevote, Some(id)),
@@ -287,7 +300,7 @@ fn check_groups() -> usize {
                 let mut vs = base.clone();
                 if !vs.is_empty() { match mutation {
                     1 => vs[0].authenticated = false,
-                    2 => vs[0].content.height = 8,
+                    2 => vs[0].content.height = BftHeight64(8),
                     3 => vs.push(vs[0]),
                     4 => vs[0].content.signer = 9,
                     _ => {},

@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// `pointer` with one byte of its first signature changed.
+fn damaged(pointer: &FatPointerToTFC) -> FatPointerToTFC {
+    let mut signatures = pointer.certificate.signatures().to_vec();
+    signatures[0].body_mut()[0] ^= 1;
+    let certificate = Certificate::from_parts(*pointer.certificate.signer_bitmap(), signatures).unwrap();
+    FatPointerToTFC { certificate, ..pointer.clone() }
+}
+
 fn reload(f: &mut HostFixture) {
     *BFT_CHAIN.write().unwrap() = BftChain::new();
     DECIDED_TIP.send_replace(None);
@@ -23,9 +31,8 @@ fn every_prefix_rebuilds_the_same_voting_context() {
         || {
             let _init = zebra_test::init();
             let mut f = HostFixture::new(5);
-            let keys = [19u8, 18].map(|b| ed25519_zebra::SigningKey::from([b; 32]));
-            let identity =
-                |i: usize| PubKeyID(ed25519_zebra::VerificationKeyBytes::from(&keys[i]).into());
+            let keys = [19u8, 18].map(test_hot_key);
+            let identity = |i: usize| identity_of_key(&keys[i]);
             let mut signer = 0;
             // Repeated aggregate, changed weight, empty aggregate, removed key, restored key.
             for (h, (next, weight)) in [(0, 10), (0, 10), (0, 11), (0, 0), (1, 7), (0, 8)]
@@ -35,16 +42,17 @@ fn every_prefix_rebuilds_the_same_voting_context() {
                 f.aggregate(h as u32, Some(vec![(identity(next), weight)]));
                 let block = f.block(h as u32, h as u32);
                 let height = BftHeight64::from_index(h);
-                let mut pointer = FatPointerToTFC::from_parts(block.blake3_hash(), height, 0, &[]);
+                let mut pointer = FatPointerToTFC::from_parts(block.blake3_hash(), height, 0, Certificate::EMPTY);
                 if h > 0 {
                     let voting = f
                         .runner
                         .rules
                         .next_voting_roster(&BFT_CHAIN.read().unwrap());
+                    // The roster has one seat, so the signer signs at position 0.
                     pointer = certificate(
                         pointer.vote_for_block_without_finalizer_public_key,
-                        &keys,
-                        &[signer],
+                        std::slice::from_ref(&keys[signer]),
+                        &[0],
                         &voting.vote_namespace,
                     );
                     assert!(certificate_is_valid(&pointer, height, &voting));
@@ -97,7 +105,7 @@ fn a_bad_certificate_cannot_mark_an_absent_snapshot_as_decided() {
             let (block, mut pointer) = f.decision(1, 1);
             let snapshot = Hash(block.snapshot_block_hash().0);
             let valid = pointer.clone();
-            pointer.signatures[0].vote_signature[0] ^= 1;
+            pointer = damaged(&pointer);
             f.writer
                 .finalized_state
                 .db
@@ -122,6 +130,99 @@ fn a_bad_certificate_cannot_mark_an_absent_snapshot_as_decided() {
     );
 }
 
+
+/// Snapshot arrival cannot authorize replay while the saved decision's certificate
+/// remains invalid. Repairing that exact pair then completes the verified prefix.
+#[test]
+fn snapshot_arrival_does_not_release_a_bad_stored_certificate() {
+    isolated_host_test(
+        "replay::snapshot_arrival_does_not_release_a_bad_stored_certificate",
+        || {
+            let _init = zebra_test::init();
+            let mut f = HostFixture::new(0);
+            f.genesis();
+            let genesis = DECIDED_TIP.borrow().clone().unwrap();
+            let (block, valid) = f.decision(1, 1);
+            let snapshot = Hash(block.snapshot_block_hash().0);
+            let bad = damaged(&valid);
+            f.writer
+                .finalized_state
+                .db
+                .write_bft_decision(block.height, &block, &bad)
+                .unwrap();
+            reload(&mut f);
+            assert_eq!(decided_len(), 1);
+            assert!(bft_is_suspended() && !bft_is_dropped());
+            assert!(!is_decided_missing_pow_block(snapshot));
+            assert_eq!(
+                DECIDED_TIP.borrow().as_ref().unwrap().block_hash,
+                genesis.block_hash
+            );
+
+            // Use the fixture's ordinary checked-block and aggregate seams. The
+            // decision still has the bad certificate after its context arrives.
+            f.writer
+                .commit_checkpoint_verified(host_pow_block(1).into())
+                .unwrap();
+            f.aggregate(1, Some(host_stakes(11)));
+            let sequence = f.writer.finalized_state.db.test_sequence_number();
+            reload(&mut f);
+            assert_eq!(decided_len(), 1);
+            assert!(bft_is_suspended() && !bft_is_dropped());
+            assert!(!is_decided_missing_pow_block(snapshot));
+            assert!(f.runner.stored_from.is_none());
+            assert_eq!(f.writer.finalized_state.db.test_sequence_number(), sequence);
+            assert_eq!(
+                DECIDED_TIP.borrow().as_ref().unwrap().block_hash,
+                genesis.block_hash
+            );
+            assert!(!has_tenderlink_task());
+
+            assert!(matches!(
+                f.store(Source::Fetched, &(block.clone(), valid.clone())),
+                Ok(Stored::Decided)
+            ));
+            assert_eq!(decided_len(), 2);
+            assert!(!bft_is_suspended() && !bft_is_dropped());
+            let repaired = DECIDED_TIP.borrow().clone().unwrap();
+            assert_eq!(repaired.height, BftHeight64(1));
+            assert_eq!(repaired.block_hash, block.blake3_hash());
+            assert_eq!(repaired.certificate, valid);
+            assert_eq!(
+                repaired.final_snapshot,
+                BftFinalSnapshot {
+                    hash: snapshot,
+                    height: Some(Height(1))
+                }
+            );
+            assert_eq!(repaired.next_roster.len(), 1);
+            assert_eq!(repaired.next_roster[0].pub_key, host_stakes(11)[0].0);
+            assert_eq!(repaired.next_roster[0].stake, 11);
+            let stored = f
+                .writer
+                .finalized_state
+                .db
+                .bft_decision(BftHeight(1))
+                .unwrap();
+            assert_eq!(stored.block.blake3_hash(), block.blake3_hash());
+            assert_eq!(stored.fat_pointer, valid);
+            let voters = BFT_CHAIN.read().unwrap().voting_rosters.clone();
+            let sequence = f.writer.finalized_state.db.test_sequence_number();
+            reload(&mut f);
+            let restored = DECIDED_TIP.borrow().clone().unwrap();
+            assert_eq!(decided_len(), 2);
+            assert!(!bft_is_suspended() && !bft_is_dropped());
+            assert_eq!(restored.block_hash, repaired.block_hash);
+            assert_eq!(restored.certificate, repaired.certificate);
+            assert_eq!(restored.final_snapshot, repaired.final_snapshot);
+            assert_eq!(restored.next_voting, repaired.next_voting);
+            assert_eq!(BFT_CHAIN.read().unwrap().voting_rosters, voters);
+            assert_eq!(f.writer.finalized_state.db.test_sequence_number(), sequence);
+            assert!(!has_tenderlink_task());
+        },
+    );
+}
+
 #[test]
 fn external_rejection_keeps_the_verified_prefix() {
     isolated_host_test(
@@ -135,9 +236,9 @@ fn external_rejection_keeps_the_verified_prefix() {
             let mut mismatched = valid.clone();
             mismatched.1 = BFT_CHAIN.read().unwrap().fat_pointer_to_tip();
             let mut damaged = valid.clone();
-            damaged.1.signatures[0].vote_signature[0] ^= 1;
+            damaged.1 = self::damaged(&valid.1);
             let mut empty = valid.clone();
-            empty.1.signatures.clear();
+            empty.1.certificate = Certificate::EMPTY;
             let live = DECIDED_TIP.borrow().clone().unwrap();
             let sequence = f.writer.finalized_state.db.test_sequence_number();
             for source in [
@@ -205,9 +306,7 @@ fn a_mismatched_stored_certificate_cannot_restart_voting() {
                 match damage {
                     "mismatch" => db.write_bft_decision(height, &first.0, &second.1).unwrap(),
                     "signature" => {
-                        let mut pointer = first.1.clone();
-                        pointer.signatures[0].vote_signature[0] ^= 1;
-                        db.write_bft_decision(height, &first.0, &pointer).unwrap();
+                        db.write_bft_decision(height, &first.0, &damaged(&first.1)).unwrap();
                     }
                     "headerless" => {
                         let mut block = first.0.clone();

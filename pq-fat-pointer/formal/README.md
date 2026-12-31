@@ -7,7 +7,7 @@ a baseline, together with the [original results and open obligations](SECURITY.m
 The flat and recursive engines have partial Lean proofs with explicit
 assumptions. The original gate and stake models below use Clean.
 
-[MergeAuth.lean](MergeAuth.lean) covers the [v3 parent](../engine/MERGE.md).
+[MergeAuth.lean](MergeAuth.lean) covers the [v3 parent](https://github.com/ShieldedLabs/crosslink_monolith/blob/80c0f8cadb454818e7116d3bee6ab8ce32f998e0/pq-fat-pointer/engine/MERGE.md).
 It relates linked compression tapes to the full BLAKE3 chaining
 calculation, justifies skipping a public prefix, checks path orientation
 and gives a unique serialization for projection scalars. It proves that
@@ -35,21 +35,18 @@ trace to field rows one round earlier. In [Buckets.lean](Buckets.lean),
 the first two rounds. `direct_eq_compact` proves the two weighted
 lookups agree and
 `packed_capacity_arm64` proves the existing buffer fits every supported
-trace, including a partially filled final row. In [Encoding.lean](Encoding.lean),
-`shift_insert_rotate` checks the 64-bit identity used by the NEON
-Keccak opcode in the historical VM experiment. These proofs model the operations. The assembly
-and compiler remain outside the Lean model.
+trace, including a partially filled final row. The assembly and compiler
+remain outside the Lean model.
 
 Run the following from this directory with Elan, Cargo and Python 3.11+
 available.
-The engine setup pins a separate leanVM checkout. Lake reads
+The engine builds its WHIR backend from local sources. Lake reads
 `lean-toolchain` and `lake-manifest.json` for the exact Lean and
 [Clean](https://github.com/Verified-zkEVM/clean) versions. The first build
 downloads Mathlib and may require several GiB of disk on the development
 machine. Validators can verify proofs without installing Lean.
 
 ```sh
-../engine/setup.sh
 ./check-agreement.sh
 (cd ../engine && cargo test --locked --release -- --include-ignored --test-threads=1)
 ```
@@ -123,7 +120,6 @@ cases only. Run the Rust checks against the committed vectors without Lean using
 RUSTFLAGS='-C target-cpu=native' cargo test --release --locked --manifest-path ../native-blake3/Cargo.toml --lib clean_adder_agreement
 cargo test --manifest-path ../statement/Cargo.toml --test agreement
 cargo test --manifest-path ../blincs/Cargo.toml --lib wots_schedule_agrees_with_lean
-cargo test --release --locked --manifest-path ../lean/Cargo.toml --lib -- batch::tests::flat_calls_match_guest_lookups --exact --include-ignored
 (cd ../engine && cargo test --release --locked --lib agrees_with_lean)
 ```
 
@@ -212,19 +208,10 @@ three linear forms of every gate. This is true even if a claim is false.
 `xor_initial` shows why the four IV words cancel when both rows are
 active. The nonlinear products are evaluated after taking differences.
 
-The [Rust example](../engine/examples/compression_vectors.rs) takes both
-signatures from the test batch and records the actual three-strip witness
-and all three linear forms at each gate. [CheckCompression.lean](CheckCompression.lean)
-compares each output, carry and wire against the model for all 1,122
-calls. It also checks eight rows with a changed output word and eight with
-a changed carry. For a standalone comparison in your normal Lake build, use
-
-```sh
-set -o pipefail
-lake build Compression
-(cd ../engine && cargo run --release --locked --example compression_vectors) |
-  lake env lean --run CheckCompression.lean
-```
+The [archived compression comparison](https://github.com/ShieldedLabs/crosslink_monolith/tree/80c0f8cadb454818e7116d3bee6ab8ce32f998e0/pq-fat-pointer/formal)
+checks the Rust witness against [CheckCompression.lean](CheckCompression.lean).
+The current [compression example](../engine/examples/compression_vectors.rs)
+emits named-roster v5 traces.
 
 These theorems are relative to the stated word-level schedule. The live
 comparison checks selected executions of the optimized Rust code.
@@ -287,7 +274,7 @@ the layout independently of signature wiring.
 checks by counting accepting prefixes and suffixes.
 [HashStack.lean](HashStack.lean) applies this to the compression and
 packing checks. [RingMap.lean](RingMap.lean) models the two rows of
-eight field challenges in leanVM's ring switch. It proves the optimized
+eight field challenges in the modeled ring switch. It proves the optimized
 target and weight formulas, then bounds collisions for different
 slice vectors. [RingStack.lean](RingStack.lean) relates the target to
 the packed stack with the same address and bit conventions.

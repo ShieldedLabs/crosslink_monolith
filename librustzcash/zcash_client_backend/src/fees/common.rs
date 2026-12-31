@@ -1,10 +1,16 @@
-use core::cmp::{Ordering, max, min};
+use core::{
+    cmp::{Ordering, max, min},
+    iter,
+    ops::Add,
+};
 use std::num::{NonZeroU64, NonZeroUsize};
 
+use zcash_primitives::transaction::TxVersion;
 #[cfg(feature = "orchard")]
 use zcash_primitives::transaction::builder::BundlePadding;
 use zcash_primitives::transaction::fees::{
-    FeeRule, transparent, zip317::MINIMUM_FEE, zip317::P2PKH_STANDARD_OUTPUT_SIZE,
+    FeeRule, transparent,
+    zip317::{P2PKH_STANDARD_OUTPUT_SIZE, minimum_fee},
 };
 #[cfg(feature = "orchard")]
 use zcash_protocol::zip318::PoolMigrationConstants;
@@ -17,17 +23,22 @@ use zcash_protocol::{
     value::{BalanceError, Zatoshis},
 };
 
-use crate::data_api::{AccountMeta, wallet::TargetHeight};
+use crate::data_api::{AccountMeta, ChangeReceivers, wallet::TargetHeight};
 
 use super::{
     ChangeError, ChangeValue, DummyOutputCounts, DustAction, DustOutputPolicy, EphemeralBalance,
     SplitPolicy, TransactionBalance, sapling as sapling_fees,
 };
 
-#[cfg(feature = "transparent-inputs")]
-use super::TransparentChangePolicy;
 #[cfg(feature = "orchard")]
 use super::orchard::{self as orchard_fees, OutputView as _};
+#[cfg(feature = "transparent-inputs")]
+use {super::TransparentChangePolicy, crate::data_api::TransparentChangeKind};
+
+/// The most dust [`DustAction::AddDustToFee`] folds into the fee, as a multiple of the ZIP 317
+/// minimum fee in effect at the target height; change above this cap is kept as a change output
+/// so that a mis-set dust threshold cannot burn more than this as fee.
+pub(crate) const DUST_TO_FEE_CAP_MINIMUM_FEES: u64 = 10;
 
 pub(crate) struct NetFlows {
     t_in: Zatoshis,
@@ -56,12 +67,16 @@ impl NetFlows {
     }
     /// Returns true iff the flows excluding change are fully transparent.
     fn is_transparent(&self) -> bool {
-        !(self.sapling_in.is_positive()
+        !(self.has_shielded_inputs()
             || self.sapling_out.is_positive()
-            || self.orchard_in.is_positive()
             || self.orchard_out.is_positive()
-            || self.ironwood_in.is_positive()
             || self.ironwood_out.is_positive())
+    }
+    /// Returns true iff any value flows in from a shielded pool.
+    fn has_shielded_inputs(&self) -> bool {
+        self.sapling_in.is_positive()
+            || self.orchard_in.is_positive()
+            || self.ironwood_in.is_positive()
     }
 }
 
@@ -81,7 +96,7 @@ where
 
     let t_in = transparent_inputs
         .iter()
-        .map(|t_in| t_in.coin().value())
+        .map(|t_in| t_in.value())
         .chain(ephemeral_balance.and_then(|b| b.ephemeral_input_amount()))
         .sum::<Option<_>>()
         .ok_or_else(overflow)?;
@@ -158,6 +173,13 @@ where
 
 /// Decide which shielded pool change should go to if there is any.
 ///
+/// Change goes to a pool in which the account can receive it, as given by
+/// `change_receivers`. Among those pools, the pools that the transaction already uses
+/// come first, so that change does not cross into another pool when this can be
+/// avoided. The fallback pool comes next, and then any other pool. If the account cannot
+/// receive change in any shielded pool, the result is the pool that the transaction's
+/// flows indicate, and the caller rejects any change that it would place there.
+///
 /// `max_change_value` is an upper bound on the value of the change the transaction will
 /// produce: the value that would remain if it paid only the minimum (changeless) fee.
 /// After Ironwood activation it determines whether change may be returned to the Orchard
@@ -166,37 +188,52 @@ where
 pub(crate) fn select_change_pool(
     _net_flows: &NetFlows,
     _fallback_change_pool: ShieldedPool,
+    _change_receivers: &ChangeReceivers,
     _ironwood_active: bool,
     _max_change_value: Zatoshis,
 ) -> ShieldedPool {
     // TODO: implement a less naive strategy for selecting the pool to which change will be sent.
     #[cfg(feature = "orchard")]
     {
-        let preferred = if _net_flows.orchard_in.is_positive()
-            || _net_flows.orchard_out.is_positive()
-        {
-            // Send change to Orchard if we're spending any Orchard inputs or creating any Orchard outputs.
-            ShieldedPool::Orchard
-        } else if _net_flows.ironwood_in.is_positive() || _net_flows.ironwood_out.is_positive() {
-            // Send change to Ironwood if we're spending Ironwood inputs or creating Ironwood outputs
-            // (and no Orchard flows), so that change from an Ironwood spend stays in the Ironwood pool
-            // rather than crossing the turnstile back into Orchard.
-            ShieldedPool::Ironwood
-        } else if _net_flows.sapling_in.is_positive() || _net_flows.sapling_out.is_positive() {
-            // Otherwise, send change to Sapling if we're spending any Sapling inputs or creating any
-            // Sapling outputs, so that we avoid pool-crossing.
-            ShieldedPool::Sapling
-        } else {
-            // The flows are transparent, so there may not be change. If there is, the caller
-            // gets to decide where to shield it.
-            _fallback_change_pool
-        };
+        // The pools with flows in this transaction, in order of preference. Orchard comes
+        // first. Ironwood comes before Sapling, so that change from an Ironwood spend stays
+        // in the Ironwood pool rather than crossing the turnstile back into Orchard.
+        let flow_pools = [
+            (
+                ShieldedPool::Orchard,
+                _net_flows.orchard_in.is_positive() || _net_flows.orchard_out.is_positive(),
+            ),
+            (
+                ShieldedPool::Ironwood,
+                _net_flows.ironwood_in.is_positive() || _net_flows.ironwood_out.is_positive(),
+            ),
+            (
+                ShieldedPool::Sapling,
+                _net_flows.sapling_in.is_positive() || _net_flows.sapling_out.is_positive(),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(pool, has_flows)| has_flows.then_some(pool));
+
+        // If the flows are transparent, there may not be change. If there is, the caller
+        // gets to decide where to shield it.
+        let flow_preferred = flow_pools.clone().next().unwrap_or(_fallback_change_pool);
+
+        let preferred = flow_pools
+            .chain([
+                _fallback_change_pool,
+                ShieldedPool::Orchard,
+                ShieldedPool::Sapling,
+            ])
+            .find(|pool| _change_receivers.can_receive(PoolType::Shielded(*pool)))
+            .unwrap_or(flow_preferred);
 
         // After Ironwood activation, the turnstile forbids value from entering the
         // Orchard pool: change may return to Orchard only when the transaction spends
         // Orchard notes, and only if strictly less value returns to the pool than the
         // notes remove from it. Change that cannot go to Orchard flows onward to the
-        // Ironwood pool.
+        // Ironwood pool. An account that can receive change in one of these pools can
+        // receive change in the other, as both use the account's Orchard key.
         if _ironwood_active
             && preferred == ShieldedPool::Orchard
             && (!_net_flows.orchard_in.is_positive() || _max_change_value >= _net_flows.orchard_in)
@@ -315,7 +352,9 @@ impl<'a, P, F> SinglePoolBalanceConfig<'a, P, F> {
 pub(crate) fn single_pool_output_balance<P: consensus::Parameters, NoteRefT: Clone, F: FeeRule, E>(
     cfg: SinglePoolBalanceConfig<P, F>,
     wallet_meta: Option<&AccountMeta>,
+    change_receivers: &ChangeReceivers,
     target_height: TargetHeight,
+    tx_version: TxVersion,
     transparent_inputs: &[impl transparent::InputView],
     transparent_outputs: &[impl transparent::OutputView],
     sapling: &impl sapling_fees::BundleView<NoteRefT>,
@@ -369,14 +408,35 @@ where
     let fully_transparent = net_flows.is_transparent() && change_memo.is_none();
 
     // Whether change should be returned to the transparent pool instead of being shielded.
-    // Transparent change is only ever produced when the flows of the transaction are fully
-    // transparent, so that shielded flows never leak change information to the transparent
-    // pool.
+    // Transparent change is never produced for a transaction with shielded inputs, so that
+    // shielded value never flows to the transparent pool as change, nor when a change memo is
+    // given, which only a shielded output can carry.
+    //
+    // `TransparentChangeFromTransparentInputs` exists for ZIP 48 multisig accounts. Such an
+    // account has no shielded keys, so it cannot receive shielded change, and without this
+    // policy it cannot pay a shielded recipient.
     #[cfg(feature = "transparent-inputs")]
-    let wants_transparent_change = fully_transparent
-        && cfg.transparent_change_policy == TransparentChangePolicy::TransparentChangeAllowed;
+    let wants_transparent_change = match (cfg.transparent_change_policy, change_memo) {
+        (TransparentChangePolicy::ShieldChange, _) | (_, Some(_)) => false,
+        (TransparentChangePolicy::TransparentChangeAllowed, None) => fully_transparent,
+        (TransparentChangePolicy::TransparentChangeFromTransparentInputs, None) => {
+            !net_flows.has_shielded_inputs()
+        }
+    };
     #[cfg(not(feature = "transparent-inputs"))]
     let wants_transparent_change = false;
+
+    // The size of the transparent change output, which depends on the kind of address the
+    // account receives it at. An account with no transparent receiver has no size here. Any
+    // transparent change proposed for such an account is rejected below, when the change is
+    // known. An earlier rejection would hide insufficient funds and changeless transactions.
+    #[cfg(feature = "transparent-inputs")]
+    let transparent_change_size = change_receivers
+        .transparent()
+        .filter(|_| wants_transparent_change)
+        .map(|kind| kind.output_size());
+    #[cfg(not(feature = "transparent-inputs"))]
+    let transparent_change_size = None;
 
     let total_in = net_flows
         .total_in()
@@ -456,8 +516,7 @@ where
                 _ => false,
             }
             && constants
-                .anchor_bucket_interval()
-                .is_boundary(_anchor_height)
+                .anchor_grid().is_boundary(_anchor_height)
     };
     #[cfg(feature = "orchard")]
     let ironwood_action_count = |change: OutputManifest| {
@@ -490,11 +549,15 @@ where
 
     let transparent_input_sizes = transparent_inputs
         .iter()
-        .map(|i| i.serialized_size())
+        .map(|i| i.serialized_size(tx_version))
         .chain(
             ephemeral_balance
                 .and_then(|b| b.ephemeral_input_amount())
-                .map(|_| transparent::InputSize::STANDARD_P2PKH),
+                .map(|_| {
+                    transparent::InputSize::Legacy(transparent::standard_p2pkh_input_size(
+                        tx_version,
+                    ))
+                }),
         );
     let transparent_output_sizes = transparent_outputs
         .iter()
@@ -536,7 +599,6 @@ where
             sapling_output_count(0)?,
             orchard_action_count(0)?,
             ironwood_action_count(OutputManifest::ZERO)?,
-            0, // change computation never carries a staking action
         )
         .map_err(|fee_error| ChangeError::StrategyError(E::from(fee_error)))?;
 
@@ -547,6 +609,7 @@ where
     let change_pool = select_change_pool(
         &net_flows,
         cfg.fallback_change_pool,
+        change_receivers,
         cfg.params
             .is_nu_active(NetworkUpgrade::Nu6_3, target_height.into()),
         (total_in - total_out_with_min_fee).unwrap_or(Zatoshis::ZERO),
@@ -604,6 +667,7 @@ where
         let possible_change = {
             // These are the situations where we might not have a change output.
             if fully_transparent
+                || wants_transparent_change
                 || (cfg.dust_output_policy.action() == DustAction::AddDustToFee
                     && change_memo.is_none())
             {
@@ -614,6 +678,10 @@ where
         };
 
         check_for_uneconomic_inputs(
+            cfg.params,
+            cfg.fee_rule,
+            target_height.into(),
+            tx_version,
             transparent_inputs,
             transparent_outputs,
             sapling,
@@ -644,9 +712,11 @@ where
                 required: total_out_with_min_fee,
             });
         }
-        Ordering::Equal if fully_transparent => {
-            // Case 2 for a tx with all transparent flows and no change memo
-            // (e.g. the second transaction of a ZIP 320 pair).
+        Ordering::Equal if fully_transparent || wants_transparent_change => {
+            // Case 2 for a tx with all transparent flows and no change memo, such as the
+            // second transaction of a ZIP 320 pair, or whose change would be transparent
+            // (a ZIP 48 account paying a shielded recipient): omitting a zero-valued
+            // transparent output reveals nothing.
             (vec![], min_fee)
         }
         _ => {
@@ -659,14 +729,13 @@ where
                         transparent_input_sizes.clone(),
                         transparent_output_sizes
                             .clone()
-                            // Count the standard size of the P2PKH change output when change is
-                            // to be returned to the transparent pool.
-                            .chain(wants_transparent_change.then_some(P2PKH_STANDARD_OUTPUT_SIZE)),
+                            // Count the change output when change is to be returned to the
+                            // transparent pool.
+                            .chain(transparent_change_size),
                         sapling_input_count,
                         sapling_output_count(target_change_counts.sapling())?,
                         orchard_action_count(target_change_counts.orchard())?,
                         ironwood_action_count(target_change_counts)?,
-                        0,
                     )
                     .map_err(|fee_error| ChangeError::StrategyError(E::from(fee_error)))?,
             );
@@ -712,7 +781,6 @@ where
                             0
                         })?,
                         ironwood_action_count(OutputManifest::for_pool(change_pool, split_count))?,
-                        0,
                     )
                     .map_err(|fee_error| ChangeError::StrategyError(E::from(fee_error)))?
             } else {
@@ -800,8 +868,10 @@ where
                         // no change memo is given, we might omit the change output instead.
                         let fee_with_dust = (total_change + total_fee).ok_or_else(overflow)?;
 
-                        let reasonable_fee =
-                            (total_fee + (MINIMUM_FEE * 10u64).unwrap()).ok_or_else(overflow)?;
+                        let dust_cap = (minimum_fee(cfg.params, target_height.into())
+                            * DUST_TO_FEE_CAP_MINIMUM_FEES)
+                            .ok_or_else(overflow)?;
+                        let reasonable_fee = (total_fee + dust_cap).ok_or_else(overflow)?;
 
                         if fee_with_dust > reasonable_fee {
                             // Defend against losing money by using AddDustToFee with a too-high
@@ -833,6 +903,14 @@ where
             .and_then(|b| b.ephemeral_output_amount())
             .map(ChangeValue::ephemeral_transparent),
     );
+
+    for change_value in &change {
+        if !can_receive_change(change_receivers, change_value) {
+            return Err(ChangeError::UnsupportedChangePool(
+                change_value.output_pool(),
+            ));
+        }
+    }
 
     // Record the exact number of dummy outputs in each shielded bundle. This is transaction
     // shape, rather than a builder policy; it can therefore be serialized in a proposal and
@@ -881,21 +959,61 @@ where
         .map_err(|_| overflow())
 }
 
+/// Returns whether an account that can receive change in `change_receivers` can receive
+/// `change`. Ephemeral outputs are sent to P2PKH addresses.
+fn can_receive_change(change_receivers: &ChangeReceivers, change: &ChangeValue) -> bool {
+    #[cfg(feature = "transparent-inputs")]
+    if change.is_ephemeral() {
+        return matches!(
+            change_receivers.transparent(),
+            Some(TransparentChangeKind::P2pkh)
+        );
+    }
+    change_receivers.can_receive(change.output_pool())
+}
+
+/// The total serialized sizes of a set of transparent inputs, by the kind of input.
+#[derive(Clone, Copy, Debug, Default)]
+struct TransparentInputBytes {
+    legacy: usize,
+    pq: usize,
+}
+
+impl Add for TransparentInputBytes {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            legacy: self.legacy + other.legacy,
+            pq: self.pq + other.pq,
+        }
+    }
+}
+
 /// Returns a `[ChangeStrategy::DustInputs]` error if some of the inputs provided
-/// to the transaction have value less than or equal to the marginal fee, and could not be
+/// to the transaction are worth no more than their standalone marginal fee, and could not be
 /// determined to have any economic value in the context of this input selection.
 ///
 /// This determination is potentially conservative in the sense that outputs
-/// with value less than or equal to the marginal fee might be excluded, even though in
+/// worth no more than their standalone marginal fee might be excluded, even though in
 /// practice they would not cause the fee to increase. Outputs with value
-/// greater than the marginal fee will never be excluded.
+/// greater than their standalone marginal fee will never be excluded.
 ///
 /// `possible_change` is a slice of [`OutputManifest`] values indicating possible
 /// combinations of how many change outputs (0 or 1) might be included in the
 /// transaction for each pool. The shape of the manifest does not depend on which
 /// protocol features are enabled.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
+pub(crate) fn check_for_uneconomic_inputs<
+    P: consensus::Parameters,
+    NoteRefT: Clone,
+    F: FeeRule,
+    E,
+>(
+    params: &P,
+    fee_rule: &F,
+    target_height: BlockHeight,
+    tx_version: TxVersion,
     transparent_inputs: &[impl transparent::InputView],
     transparent_outputs: &[impl transparent::OutputView],
     sapling: &impl sapling_fees::BundleView<NoteRefT>,
@@ -910,19 +1028,61 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
     grace_actions: usize,
     possible_change: &[OutputManifest],
     ephemeral_balance: Option<EphemeralBalance>,
-) -> Result<(), ChangeError<E, NoteRefT>> {
-    let mut t_dust: Vec<_> = transparent_inputs
-        .iter()
-        .filter_map(|i| {
-            // For now, we're just assuming P2PKH inputs, so we don't check the
-            // size of the input script.
-            if i.coin().value() <= marginal_fee {
-                Some(i.outpoint().clone())
-            } else {
-                None
-            }
-        })
-        .collect();
+) -> Result<(), ChangeError<E, NoteRefT>>
+where
+    E: From<F::Error> + From<BalanceError>,
+{
+    // Returns the number of logical actions that the fee rule charges for transparent inputs
+    // and outputs of the given total sizes. The fee rule determines how input bytes convert to
+    // actions, which depends on the kind of input and on the target height. The grace actions
+    // are charged as shielded actions, so that the rule's minimum does not hide the transparent
+    // count.
+    let transparent_actions = |input_bytes: TransparentInputBytes, output_bytes: usize| {
+        let fee = fee_rule
+            .fee_required(
+                params,
+                target_height,
+                [
+                    transparent::InputSize::Legacy(input_bytes.legacy),
+                    transparent::InputSize::Pq(input_bytes.pq),
+                ],
+                [output_bytes],
+                0,
+                0,
+                grace_actions,
+                0,
+            )
+            .map_err(|e| ChangeError::StrategyError(E::from(e)))?;
+        u64::from(fee)
+            .checked_div(u64::from(marginal_fee))
+            .and_then(|actions| usize::try_from(actions).ok())
+            .and_then(|actions| actions.checked_sub(grace_actions))
+            .ok_or(ChangeError::StrategyError(E::from(BalanceError::Underflow)))
+    };
+
+    // Partition the transparent inputs into those worth more than the fee they would add on
+    // their own, and the rest.
+    let mut t_non_dust_bytes = TransparentInputBytes::default();
+    if ephemeral_balance.is_some_and(|b| b.is_input()) {
+        t_non_dust_bytes.legacy += transparent::standard_p2pkh_input_size(tx_version);
+    }
+    let mut t_dust = vec![];
+    for input in transparent_inputs {
+        let mut size = TransparentInputBytes::default();
+        match input.serialized_size(tx_version) {
+            transparent::InputSize::Legacy(bytes) => size.legacy = bytes,
+            transparent::InputSize::Pq(bytes) => size.pq = bytes,
+            // Fee computation rejects an input with an unknown size.
+            transparent::InputSize::Unknown(_) => continue,
+        }
+        let cost = (marginal_fee * transparent_actions(size, 0)?)
+            .ok_or(ChangeError::StrategyError(E::from(BalanceError::Overflow)))?;
+        if input.value() <= cost {
+            t_dust.push((input.outpoint().clone(), size));
+        } else {
+            t_non_dust_bytes = t_non_dust_bytes + size;
+        }
+    }
 
     let mut s_dust: Vec<_> = sapling
         .inputs()
@@ -971,10 +1131,6 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
         return Ok(());
     }
 
-    let (t_inputs_len, t_outputs_len) = (
-        transparent_inputs.len() + usize::from(ephemeral_balance.is_some_and(|b| b.is_input())),
-        transparent_outputs.len() + usize::from(ephemeral_balance.is_some_and(|b| b.is_output())),
-    );
     let (s_inputs_len, s_outputs_len) = (sapling.inputs().len(), sapling.outputs().len());
     #[cfg(feature = "orchard")]
     let (o_inputs_len, o_outputs_len) = (orchard.inputs().len(), orchard.outputs().len());
@@ -985,7 +1141,25 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
     #[cfg(not(feature = "orchard"))]
     let (i_inputs_len, i_outputs_len) = (0usize, 0usize);
 
-    let t_non_dust = t_inputs_len.checked_sub(t_dust.len()).unwrap();
+    // The total input sizes with the first `n` dust inputs included, for each `n`.
+    let t_input_bytes = iter::once(t_non_dust_bytes)
+        .chain(t_dust.iter().scan(t_non_dust_bytes, |total, (_, size)| {
+            *total = *total + *size;
+            Some(*total)
+        }))
+        .collect::<Vec<_>>();
+    let t_output_bytes = transparent_outputs
+        .iter()
+        .map(|output| output.serialized_size())
+        .sum::<usize>()
+        + usize::from(ephemeral_balance.is_some_and(|b| b.is_output()))
+            * P2PKH_STANDARD_OUTPUT_SIZE;
+    let t_actions = |dust_count: usize, change: &OutputManifest| {
+        transparent_actions(
+            t_input_bytes[dust_count],
+            t_output_bytes + change.transparent * P2PKH_STANDARD_OUTPUT_SIZE,
+        )
+    };
     let s_non_dust = s_inputs_len.checked_sub(s_dust.len()).unwrap();
     let o_non_dust = o_inputs_len.checked_sub(o_dust.len()).unwrap();
     let i_non_dust = i_inputs_len.checked_sub(i_dust.len()).unwrap();
@@ -1004,10 +1178,11 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
         // the number of dust inputs in each pool that will be allowed regardless of
         // padding or grace.
 
-        let t_allowed = min(
-            t_dust.len(),
-            (t_outputs_len + change.transparent).saturating_sub(t_non_dust),
-        );
+        let t_required_actions = t_actions(0, change)?;
+        let mut t_allowed = 0;
+        while t_allowed < t_dust.len() && t_actions(t_allowed + 1, change)? <= t_required_actions {
+            t_allowed += 1;
+        }
         let s_allowed = min(
             s_dust.len(),
             (s_outputs_len + change.sapling).saturating_sub(s_non_dust),
@@ -1022,7 +1197,6 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
         );
 
         // We'll be spending the non-dust and allowed dust in each pool.
-        let t_req_inputs = t_non_dust + t_allowed;
         let s_req_inputs = s_non_dust + s_allowed;
         #[cfg(feature = "orchard")]
         let o_req_inputs = o_non_dust + o_allowed;
@@ -1071,9 +1245,7 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
                         [output] => constants.is_canonical_denomination(output.value()),
                         _ => false,
                     }
-                    && constants
-                        .anchor_bucket_interval()
-                        .is_boundary(anchor_height);
+                    && constants.anchor_grid().is_boundary(anchor_height);
                 if canonical {
                     BundlePadding::UNPADDED
                 } else {
@@ -1091,14 +1263,10 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
             #[cfg(not(feature = "orchard"))]
             let i_action_count = 0;
 
-            // To calculate the number of unused actions, we assume that transparent inputs
-            // and outputs are P2PKH.
-            Ok(
-                max(t_req_inputs + t_extra, t_outputs_len + change.transparent)
-                    + max(s_spend_count, s_output_count)
-                    + o_action_count
-                    + i_action_count,
-            )
+            Ok(t_actions(t_allowed + t_extra, change)?
+                + max(s_spend_count, s_output_count)
+                + o_action_count
+                + i_action_count)
         };
 
         // First calculate the baseline number of logical actions with only the definitely
@@ -1150,7 +1318,11 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
 
     // The inputs in the tail of each list after the first `*_allowed` are returned as uneconomic.
     // The caller should order the inputs from most to least preferred to spend.
-    let t_dust = t_dust.split_off(allowed.transparent);
+    let t_dust: Vec<_> = t_dust
+        .split_off(allowed.transparent)
+        .into_iter()
+        .map(|(outpoint, _)| outpoint)
+        .collect();
     let s_dust = s_dust.split_off(allowed.sapling);
     let o_dust = o_dust.split_off(allowed.orchard);
     let i_dust = i_dust.split_off(allowed.ironwood);
@@ -1169,10 +1341,228 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
     }
 }
 
+#[cfg(test)]
+mod transparent_dust_tests {
+    use ::transparent::{
+        address::TransparentAddress,
+        bundle::{OutPoint, TxOut, pq},
+    };
+    use zcash_address::unified::{PqP2shReceiver, PqScheme};
+    use zcash_primitives::transaction::{
+        TxVersion,
+        fees::{
+            transparent::{
+                OutputView,
+                testing::{
+                    NU8_SINGLE_KEY_INPUT_ACTIONS, PRE_NU8_SINGLE_KEY_INPUT_ACTIONS,
+                    SINGLE_KEY_INPUT_BYTES,
+                },
+            },
+            zip317::{FeeError, FeeRule, GRACE_ACTIONS, marginal_fee},
+        },
+    };
+    use zcash_protocol::{
+        consensus::{BlockHeight, NetworkUpgrade, Parameters as _, TEST_NETWORK},
+        value::Zatoshis,
+    };
+
+    use super::{ChangeError, OutputManifest, check_for_uneconomic_inputs};
+    use crate::{
+        fees::sapling::EmptyBundleView as EmptySaplingBundle, wallet::WalletTransparentOutput,
+    };
+    #[cfg(feature = "orchard")]
+    use {
+        crate::{
+            data_api::anchor_retention::{AnchorRetentionInterval, PoolMigrationParams},
+            fees::orchard::EmptyBundleView as EmptyOrchardBundle,
+        },
+        zcash_primitives::transaction::builder::BundlePadding,
+        zcash_protocol::zip318::BlockSpacing,
+    };
+
+    /// The smallest amount by which a value can exceed a dust threshold.
+    const ONE_ZATOSHI: Zatoshis = Zatoshis::const_from_u64(1);
+
+    fn nu8() -> BlockHeight {
+        TEST_NETWORK.activation_height(NetworkUpgrade::Nu8).unwrap()
+    }
+
+    fn check(
+        target_height: BlockHeight,
+        tx_version: TxVersion,
+        inputs: &[WalletTransparentOutput<()>],
+        outputs: &[impl OutputView],
+    ) -> Result<(), ChangeError<FeeError, u32>> {
+        check_for_uneconomic_inputs(
+            &TEST_NETWORK,
+            &FeeRule::standard(),
+            target_height,
+            tx_version,
+            inputs,
+            outputs,
+            &EmptySaplingBundle,
+            #[cfg(feature = "orchard")]
+            &EmptyOrchardBundle,
+            #[cfg(feature = "orchard")]
+            &EmptyOrchardBundle,
+            #[cfg(feature = "orchard")]
+            BundlePadding::DEFAULT,
+            #[cfg(feature = "orchard")]
+            BlockHeight::from_u32(1),
+            #[cfg(feature = "orchard")]
+            &PoolMigrationParams::new(BlockSpacing::UNIFORM, AnchorRetentionInterval::ZIP_318),
+            marginal_fee(&TEST_NETWORK, target_height),
+            GRACE_ACTIONS,
+            &[OutputManifest::ZERO],
+            None,
+        )
+    }
+
+    fn legacy_input(n: u32, value: Zatoshis) -> WalletTransparentOutput<()> {
+        WalletTransparentOutput::from_parts(
+            OutPoint::new([2; 32], n),
+            legacy_output(value),
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+    }
+
+    fn legacy_output(value: Zatoshis) -> TxOut<Zatoshis> {
+        TxOut::new(
+            value,
+            TransparentAddress::PublicKeyHash([1; 20]).script().into(),
+        )
+    }
+
+    fn pq_input(value: Zatoshis) -> WalletTransparentOutput<()> {
+        let coin = pq_output(value);
+        let receiver = PqP2shReceiver::from_parts(
+            PqScheme::from_u8(coin.scheme().to_byte()),
+            *coin.commitment().as_bytes(),
+        );
+        WalletTransparentOutput::from_pq_parts(
+            OutPoint::new([4; 32], 0),
+            coin,
+            receiver,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .with_known_input_size(SINGLE_KEY_INPUT_BYTES)
+    }
+
+    fn pq_output(value: Zatoshis) -> pq::Output<Zatoshis> {
+        pq::Output::new(
+            value,
+            pq::Scheme::BONSAI,
+            pq::Commitment::from_bytes([3; pq::COMMITMENT_BYTES]),
+        )
+    }
+
+    #[test]
+    fn pq_input_is_dust_up_to_the_fee_it_adds() {
+        for (height, actions) in [
+            (nu8() - 1, PRE_NU8_SINGLE_KEY_INPUT_ACTIONS),
+            (nu8(), NU8_SINGLE_KEY_INPUT_ACTIONS),
+        ] {
+            let cost = (marginal_fee(&TEST_NETWORK, height) * actions).unwrap();
+            let dust = pq_input(cost);
+            assert!(matches!(
+                check(height, TxVersion::V7, std::slice::from_ref(&dust), &[pq_output(cost)]),
+                Err(ChangeError::DustInputs { transparent, .. })
+                    if transparent == vec![dust.outpoint().clone()]
+            ));
+
+            let economic = pq_input((cost + ONE_ZATOSHI).unwrap());
+            assert!(check(height, TxVersion::V7, &[economic], &[pq_output(cost)]).is_ok());
+        }
+    }
+
+    #[test]
+    fn mixed_input_sizes_reuse_output_actions_in_preference_order() {
+        let height = nu8();
+        let marginal = marginal_fee(&TEST_NETWORK, height);
+        let pq_cost = (marginal * NU8_SINGLE_KEY_INPUT_ACTIONS).unwrap();
+        let economic = pq_input((pq_cost + ONE_ZATOSHI).unwrap());
+        let preferred = legacy_input(0, marginal);
+        let last = legacy_input(1, marginal);
+        let rejected = last.outpoint().clone();
+        // Eleven standard outputs cover the PQ input and one legacy input, but not two.
+        let inputs = [economic, preferred, last];
+        let outputs = vec![legacy_output(marginal); NU8_SINGLE_KEY_INPUT_ACTIONS as usize + 1];
+        let result = check(height, TxVersion::V7, &inputs, &outputs);
+        assert!(matches!(
+            result,
+            Err(ChangeError::DustInputs { transparent, .. }) if transparent == vec![rejected]
+        ));
+    }
+
+    #[test]
+    fn pq_output_size_makes_room_for_a_second_legacy_dust_input() {
+        let height = nu8();
+        let value = marginal_fee(&TEST_NETWORK, height);
+        let inputs = [legacy_input(0, value), legacy_input(1, value)];
+        let rejected = inputs[1].outpoint().clone();
+        let with_legacy_output = check(height, TxVersion::V7, &inputs, &[legacy_output(value)]);
+        assert!(matches!(
+            with_legacy_output,
+            Err(ChangeError::DustInputs { transparent, .. }) if transparent == vec![rejected]
+        ));
+        let with_pq_output = check(height, TxVersion::V7, &inputs, &[pq_output(value)]);
+        assert!(with_pq_output.is_ok());
+    }
+
+    #[test]
+    fn legacy_input_still_uses_output_action_without_extra_fee() {
+        for (height, version) in [(nu8() - 1, TxVersion::V6), (nu8(), TxVersion::V7)] {
+            let value = marginal_fee(&TEST_NETWORK, height);
+            let result = check(
+                height,
+                version,
+                &[legacy_input(0, value)],
+                &[legacy_output(value)],
+            );
+            assert!(result.is_ok());
+        }
+    }
+
+    #[test]
+    fn p2pkh_input_above_the_marginal_fee_is_never_dust() {
+        for (height, version) in [(nu8() - 1, TxVersion::V6), (nu8(), TxVersion::V7)] {
+            let value = (marginal_fee(&TEST_NETWORK, height) + ONE_ZATOSHI).unwrap();
+            // More inputs than the grace actions, so that none is free.
+            let inputs = [0, 1, 2, 3].map(|n| legacy_input(n, value));
+            assert!(check(height, version, &inputs, &[] as &[TxOut<Zatoshis>]).is_ok());
+        }
+    }
+}
+
 #[cfg(all(test, feature = "orchard"))]
 mod tests {
     use super::{NetFlows, select_change_pool};
+    use crate::data_api::ChangeReceivers;
     use zcash_protocol::{ShieldedPool, value::Zatoshis};
+
+    /// Returns the change receivers of an account with the given shielded keys and no
+    /// transparent key.
+    fn receivers(sapling: bool, orchard: bool) -> ChangeReceivers {
+        ChangeReceivers::new(
+            sapling,
+            orchard,
+            #[cfg(feature = "transparent-inputs")]
+            None,
+        )
+    }
+
+    /// Returns the change receivers of an account with a key in each shielded pool.
+    fn all_receivers() -> ChangeReceivers {
+        receivers(true, true)
+    }
 
     fn flows(orchard_in: u64, ironwood_in: u64, sapling_in: u64) -> NetFlows {
         NetFlows {
@@ -1195,6 +1585,7 @@ mod tests {
             select_change_pool(
                 &flows(0, 10_000, 0),
                 ShieldedPool::Sapling,
+                &all_receivers(),
                 true,
                 Zatoshis::const_from_u64(5_000)
             ),
@@ -1207,6 +1598,7 @@ mod tests {
             select_change_pool(
                 &flows(10_000, 10_000, 0),
                 ShieldedPool::Sapling,
+                &all_receivers(),
                 true,
                 Zatoshis::const_from_u64(5_000)
             ),
@@ -1219,6 +1611,7 @@ mod tests {
             select_change_pool(
                 &flows(0, 10_000, 10_000),
                 ShieldedPool::Sapling,
+                &all_receivers(),
                 true,
                 Zatoshis::const_from_u64(5_000)
             ),
@@ -1230,6 +1623,7 @@ mod tests {
             select_change_pool(
                 &flows(0, 0, 10_000),
                 ShieldedPool::Orchard,
+                &all_receivers(),
                 true,
                 Zatoshis::const_from_u64(5_000)
             ),
@@ -1245,6 +1639,7 @@ mod tests {
             select_change_pool(
                 &flows(10_000, 0, 10_000),
                 ShieldedPool::Sapling,
+                &all_receivers(),
                 false,
                 Zatoshis::const_from_u64(15_000)
             ),
@@ -1257,6 +1652,7 @@ mod tests {
             select_change_pool(
                 &flows(10_000, 0, 10_000),
                 ShieldedPool::Sapling,
+                &all_receivers(),
                 true,
                 Zatoshis::const_from_u64(9_999)
             ),
@@ -1269,6 +1665,7 @@ mod tests {
             select_change_pool(
                 &flows(10_000, 0, 10_000),
                 ShieldedPool::Sapling,
+                &all_receivers(),
                 true,
                 Zatoshis::const_from_u64(10_000)
             ),
@@ -1290,10 +1687,89 @@ mod tests {
                     ironwood_out: Zatoshis::ZERO,
                 },
                 ShieldedPool::Orchard,
+                &all_receivers(),
                 true,
                 Zatoshis::const_from_u64(10_000)
             ),
             ShieldedPool::Ironwood
+        );
+    }
+
+    #[test]
+    fn select_change_pool_uses_a_pool_the_account_can_receive() {
+        let orchard_out = |sapling_in: u64, orchard_out: u64| NetFlows {
+            sapling_in: Zatoshis::const_from_u64(sapling_in),
+            orchard_out: Zatoshis::const_from_u64(orchard_out),
+            ..flows(0, 0, 0)
+        };
+
+        // A Sapling-only account that pays an Orchard recipient from Sapling notes gets
+        // Sapling change, not Orchard change.
+        assert_eq!(
+            select_change_pool(
+                &orchard_out(10_000, 5_000),
+                ShieldedPool::Orchard,
+                &receivers(true, false),
+                false,
+                Zatoshis::const_from_u64(4_000)
+            ),
+            ShieldedPool::Sapling
+        );
+
+        // An Orchard-only account that spends Sapling notes gets Orchard change before
+        // Ironwood activation.
+        assert_eq!(
+            select_change_pool(
+                &flows(0, 0, 10_000),
+                ShieldedPool::Sapling,
+                &receivers(false, true),
+                false,
+                Zatoshis::const_from_u64(5_000)
+            ),
+            ShieldedPool::Orchard
+        );
+
+        // After activation, that change cannot enter the Orchard pool, so it goes to the
+        // Ironwood pool, which uses the same key.
+        assert_eq!(
+            select_change_pool(
+                &flows(0, 0, 10_000),
+                ShieldedPool::Sapling,
+                &receivers(false, true),
+                true,
+                Zatoshis::const_from_u64(5_000)
+            ),
+            ShieldedPool::Ironwood
+        );
+
+        // For transparent flows, a fallback pool that the account cannot receive in is
+        // replaced by one that it can receive in.
+        let transparent_flows = NetFlows {
+            t_in: Zatoshis::const_from_u64(10_000),
+            ..flows(0, 0, 0)
+        };
+        assert_eq!(
+            select_change_pool(
+                &transparent_flows,
+                ShieldedPool::Orchard,
+                &receivers(true, false),
+                true,
+                Zatoshis::const_from_u64(5_000)
+            ),
+            ShieldedPool::Sapling
+        );
+
+        // An account that can receive in no shielded pool gets the pool that the flows
+        // indicate. The caller rejects change that would go there.
+        assert_eq!(
+            select_change_pool(
+                &orchard_out(10_000, 5_000),
+                ShieldedPool::Sapling,
+                &receivers(false, false),
+                false,
+                Zatoshis::const_from_u64(4_000)
+            ),
+            ShieldedPool::Orchard
         );
     }
 }

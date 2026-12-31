@@ -13,7 +13,7 @@ the candidate is not asserted to be an inductive theorem.
 
 ## Exact scope
 
-`detail_refinement.qnt` imports **the original, unchanged** `d28.qnt` with four
+`detail_refinement.qnt` imports **the original, unchanged** `engine.qnt` with four
 members, weights `[3,3,1,1]`, faulty members `{2,3}`, rounds `{0,1}`, and two
 competing nonnil IDs `{1,2}` (both valid), plus nil `0` and absent `-1` where
 appropriate. Height and configuration are fixed. No counters are added to the

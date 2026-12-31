@@ -1,11 +1,11 @@
-# D28 cross-height and configuration composition audit
+# Tenderlink cross-height and configuration composition audit
 
 ## Result and scope
 
 **Conditional arbitrary-height composition is now a Lean theorem; end-to-end
 host refinement is not proved.** `composition_unbounded.lean` derives authorized
 context uniqueness by induction on `Nat` height and instantiates its local
-agreement premise with `D28.weighted_agreement` from `unbounded_protocol.lean`.
+agreement premise with `Tenderlink.weighted_agreement` from `unbounded_protocol.lean`.
 It does not assume unique context per height or global agreement. The separate
 `composition.qnt` checks two heights, three possible contexts, and
 completely disjoint adjacent rosters. Prefix-authenticated adoption preserves
@@ -33,7 +33,7 @@ requires an actual predecessor certificate, not a test that the predecessor
 already has agreement. Height-1 values 3/4 extend parents 1/2 respectively.
 
 This deliberately small model isolates the composition interface. Its single
-certificate round is NOT an overapproximation/refinement proof of D28's
+certificate round is NOT an overapproximation/refinement proof of tenderlink's
 multi-round locking. Use the separate `kernel.qnt` proof for the fixed-height
 cross-round theorem. Ghost signatures are adversary-retained history, not
 additional bounded-core storage. No receipt, timing, fair-loss, STP, or
@@ -52,7 +52,7 @@ unbounded-height/roster theorem. The implication check is deliberately redundant
 because `agreement` is a conjunct of `safety`; initialization and preservation
 are the substantive obligations. The skeleton derives one-round local agreement
 from signing-once and signer-set weight, but assumes the relevant local signing
-semantics rather than implementing D28's PV/PC and lock state machine. It omits
+semantics rather than implementing tenderlink's PV/PC and lock state machine. It omits
 nil, callback/recovery states, and explicit retired-key corruption. Its three
 candidate rosters contain 12 physical keys; any authorized two-height chain
 uses 8. The small graph is intentional: a split genesis
@@ -97,7 +97,7 @@ reported success. No background checker was left running.
    contract, not claimed logically necessary for quorum agreement itself.
 2. **Authentic evidence and non-equivocating lock authority.** An accepted
    correct signature was actually produced by that key for the relevant
-   semantic height/kind/round/value. Correct histories obey D28's signing and
+   semantic height/kind/round/value. Correct histories obey tenderlink's signing and
    lock rules across crashes and all uses of the key, not just one in-memory
    Engine. A config-bound signature is not a substitute for a trusted adoption
    rule; a stateless signing helper is not a durable authority manager.
@@ -192,19 +192,19 @@ These are Lean's standard foundational axioms, not protocol safety assumptions.
 * `weightedSystem` specializes certificates to
   `∃ r, (history h c).decision (network h c).toQuorums r v`. Every authorized
   `(h,c)` must have **one common cumulative authenticated ghost history**
-  reachable under the abstract D28 protocol. All compared correct authorities'
+  reachable under the abstract tenderlink protocol. All compared correct authorities'
   votes/evidence belong to that history. Independent alternative reachable
   executions MUST NOT be conflated: each might decide a different value.
   Reachability is a local-protocol premise, not a Rust refinement result.
 * `weighted_local_agreement` discharges the local premise by directly applying
-  `D28.weighted_agreement`. `Composition.weighted_agreement` proves arbitrary
+  `Tenderlink.weighted_agreement`. `Composition.weighted_agreement` proves arbitrary
   height agreement for these certificates. Each finite weighted `Network` carries
   `3 * faulty_mass ≤ total_mass`; strict quorum is `2*W < 3*signer_mass`.
   Honest intersection is proved in the imported layer, not assumed as agreement.
   Rosters and weights may change freely between heights, without overlap.
 * `weightedBehaviorSystem` alternatively permits `∃ i r, decision` from different
   positions of **one common local trace**. `weighted_behavior_agreement` uses
-  imported `D28.execution_agreement` on weighted quorums, with explicit initial
+  imported `Tenderlink.execution_agreement` on weighted quorums, with explicit initial
   state and `Step` at every position for each authorized context. This covers
   cross-time retained certificates, without comparing independent executions or
   imposing fairness. Every finite trace position is reachable.
@@ -243,21 +243,21 @@ Paths below are repository-relative. `BFT` abbreviates
 
 | Boundary | Enforcement observed / remaining contract |
 |---|---|
-| Positive weights, duplicate keys, valid verification keys, checked total | `tenderlink/src/d28.rs:124-144` rejects zero/duplicate/invalid keys, checks sum and `3*total`. `Config` fields are private (`:71-79`), accessors borrow members (`:214-215`). The constructor does NOT authorize a roster. |
-| Canonical roster order and active subset | `BFT:933-958` sorts descending `(stake,pubkey)`; shared aggregation sums bonds/reward banks by key (`.../finalized_state/zebra_db/delegation.rs:203-223`). `runtime.rs:408-434` takes only the active prefix and builds `Config::crosslink`; exceeding fixed limits fails. |
+| Positive weights, duplicate keys, valid verification keys, checked total | `tenderlink/src/engine.rs:124-144` rejects zero/duplicate/invalid keys, checks sum and `3*total`. `Config` fields are private (`:71-79`), accessors borrow members (`:214-215`). The constructor does NOT authorize a roster. |
+| Canonical roster order and active subset | `BFT:933-958` sorts descending `(stake,pubkey)`; shared aggregation sums bonds/reward banks by key (`.../finalized_state/zebra_db/bond.rs:203-223`). `runtime.rs:408-434` takes only the active prefix and builds `Config::crosslink`; exceeding fixed limits fails. |
 | Height-specific namespace | `BFT:827-888` derives namespace from canonical slashfork schedule plus strict-upgrade branch ID, and snapshots the active roster/strict flag. Identical configured network/schedule and deterministic snapshot stake state are HOST obligations. |
-| Signing binding | Native `d28.rs:258-274` binds config hash/domain/height/round/kind/signer/value. Chain PV/PC `d28.rs:281-325`, `d28/chain.rs:17-35` preserves namespace/key/value/height/kind/round but not full config hash/index. Enter/proposal headers remain config-bound. Chain-mode configuration uniqueness is therefore not furnished by the vote signature. |
+| Signing binding | Native `engine.rs:258-274` binds config hash/domain/height/round/kind/signer/value. Chain PV/PC `engine.rs:281-325`, `engine/chain.rs:17-35` preserves namespace/key/value/height/kind/round but not full config hash/index. Enter/proposal headers remain config-bound. Chain-mode configuration uniqueness is therefore not furnished by the vote signature. |
 | Trusted next configuration | `BFT:1632-1712` applies one admitted decision under the chain lock, derives `next_roster/next_voting` from its snapshot, stores them in `DecidedTip`; `:1718-1723` reuses that tip, not peer-supplied roster bytes. `:1619-1625` explicitly names sole-writer/next-roster assumptions. |
-| Runtime config immutability | `runtime.rs:1749-1755` rejects changed config at the same successor height; `:1765-1772` rejects restored same-height config mismatch. `Engine::init` at `d28.rs:1034-1035` merely ignores non-increasing heights; it does not validate canonical prefix authority. |
+| Runtime config immutability | `runtime.rs:1749-1755` rejects changed config at the same successor height; `:1765-1772` rejects restored same-height config mismatch. `Engine::init` at `engine.rs:1034-1035` merely ignores non-increasing heights; it does not validate canonical prefix authority. |
 | Parent binding and competing parent states | Host `BFT:2434-2449` requires parent tip hash and next canonical height. `:2454-2465` verifies parent certificate under the saved parent roster at strict-era heights. Runtime config/completion fences (`runtime.rs:758-779,1749-1755`) do NOT compare `HostTip.block_id`; immutable parent state is therefore a host premise, not a runtime-established property. |
 | Application validity | Host `BFT:2405-2422` recognizes previously decided values and chain-derived genesis; `:2555-2653` checks objective tail/snapshot/linearity and returns Pass only after them. Runtime checks canonical serialization/exact body height (`:60-73`), including acquired own proposals (`:619-632`); that is NOT the ledger-validity proof. |
 | Valid-only decision | `core.rs:585-592` enters Decided only for pending body marked Valid. Runtime invokes push_decided only from Decided (`:678-690`); host re-runs block rules for live decisions (`BFT:2831-2881`). |
 | Pending export does not apply an invalid decision | `runtime.rs:1635-1646` exports pending body/status/cert to access. `BFT:3423-3457` only marks an already-missing PoW block as decided-needed and reports an independently checked conflicting quorum; it does NOT call apply/store or advance the tip. Those evidence-driven priority/reporting side effects occur even for pending bodies that are not Valid (since #521: Invalid, re-asked). |
 | Current/next and skipped heights | Runtime reads only trusted host tip (`:1716-1723`), uses successor height and next roster (`:1724-1747`), and can skip ahead. The host's fetched admission validates a certificate and rules before applying (`BFT:2687-2692,2800-2889`). A successful higher INIT alone is not a chain-verification proof. |
-| Observer / retired membership | `d28.rs:1068-1074` resolves own index or `usize::MAX`; `:1173-1176,1208-1216` observers publish/checkpoint state without signing. Runtime admits authenticated remote identities only from the current active config (`:1278-1294`). A retired key can be a new-roster observer but its earlier compromised keys still require historical trust. |
-| Retirement and stale callbacks | Higher INIT clears old height roles/intents and checks durability (`d28.rs:1044-1099`). Runtime drops owned callbacks (`:578-586`) and resets scope before INIT (`:1849-1854`). Before applying completed callbacks it re-reads trusted tip (`:705-745`); proposal tags check height+round (`d28.rs:1505-1507`), body tags check height+exact header+generation, and a Valid status cannot change (`core.rs:517-542`; since #521 Invalid may become Valid). None substitutes for stable same-height parent state. |
+| Observer / retired membership | `engine.rs:1068-1074` resolves own index or `usize::MAX`; `:1173-1176,1208-1216` observers publish/checkpoint state without signing. Runtime admits authenticated remote identities only from the current active config (`:1278-1294`). A retired key can be a new-roster observer but its earlier compromised keys still require historical trust. |
+| Retirement and stale callbacks | Higher INIT clears old height roles/intents and checks durability (`engine.rs:1044-1099`). Runtime drops owned callbacks (`:578-586`) and resets scope before INIT (`:1849-1854`). Before applying completed callbacks it re-reads trusted tip (`:705-745`); proposal tags check height+round (`engine.rs:1505-1507`), body tags check height+exact header+generation, and a Valid status cannot change (`core.rs:517-542`; since #521 Invalid may become Valid). None substitutes for stable same-height parent state. |
 | Crash/restore host trust | Runtime waits if saved signing height exceeds reconstructed chain (`:1762-1764`) and refuses config mismatch. Host replay `Source::Stored` intentionally skips cryptographic and block-rule checks (`BFT:2715-2724`) under the explicit trusted-local-row premise (`:1762-1764`). Database tampering/rollback is NOT covered by ordinary replay. |
-| Strict versus legacy admission | D28 always uses strict quorum (`d28.rs:223-224`), but host selects strict/legacy by snapshot upgrade (`BFT:860-865`). Host `spawn_tenderlink` ignores its `_strict_quorum` parameter (`:3264`); runtime does not consume `HostTip.next_strict_quorum`. Legacy import can omit quorum checks when explicitly configured (`:2696-2701`). The strict D28 theorem cannot certify arbitrary legacy/import histories. |
+| Strict versus legacy admission | Tenderlink always uses strict quorum (`engine.rs:223-224`), but host selects strict/legacy by snapshot upgrade (`BFT:860-865`). Host `spawn_tenderlink` ignores its `_strict_quorum` parameter (`:3264`); runtime does not consume `HostTip.next_strict_quorum`. Legacy import can omit quorum checks when explicitly configured (`:2696-2701`). The strict tenderlink theorem cannot certify arbitrary legacy/import histories. |
 
 ## Focused host obligation: missing stake cache versus a true empty set
 
@@ -283,9 +283,9 @@ Evidence AGAINST treating this as a demonstrated ordinary-operation fork:
   (`:681-685`). The outer lookup searches held chains (`non_finalized_state.rs:819-824`).
 * Finalized commit stages the aggregate in the SAME batch as the block and bond
   writes (`.../finalized_state/zebra_db/block.rs:688-701`), specifically to avoid
-  torn block/stake state. Finalized lookup returns an Option (`zebra_db/delegation.rs:193-197`).
+  torn block/stake state. Finalized lookup returns an Option (`zebra_db/bond.rs:193-197`).
 * Both paths call the same aggregation definition, then canonical sorting removes
-  HashMap iteration order (`delegation.rs:210-223`; `BFT:947-951`).
+  HashMap iteration order (`bond.rs:210-223`; `BFT:947-951`).
 
 No reachable missing-cache state under correct ordinary writes was demonstrated.
 No production fork or exploit is claimed. Deployment obligation: establish that
@@ -307,7 +307,7 @@ The following light elaborations create only temporary outputs in this worktree:
 
 ```sh
 F="$PWD/tenderlink/formal"
-A="${D28_LEAN_IMPORTS:-/var/tmp/d28-unbounded-20261129/tenderlink/formal}"
+A="${TENDERLINK_LEAN_IMPORTS:-/var/tmp/d28-unbounded-20261129/tenderlink/formal}"
 L="$A/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean"
 B=$(mktemp -d "$F/results/composition-unbounded-build.XXXXXX")
 export LEAN_PATH="$B"

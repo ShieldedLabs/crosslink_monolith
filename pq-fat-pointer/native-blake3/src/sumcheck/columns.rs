@@ -12,7 +12,7 @@ use crate::circuit::for_each_wire;
 use primitives::bit_fold::BitFold;
 use rayon::prelude::*;
 
-const GATES: usize = 512;
+pub(super) const GATES: usize = 512;
 const _: () = assert!(CARRY_BITS.is_multiple_of(GATES));
 type Sums = [[F; 64]; 4];
 type Tail = [Bucket; 16];

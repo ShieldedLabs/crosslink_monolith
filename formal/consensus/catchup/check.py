@@ -10,6 +10,7 @@ from checks import engine_capture, expect, tlc
 from voting.check import replay, rows
 
 CASES = (
+    "guided_fixed_round_repair_resumes_after_session_replacement",
     "guided_round_catchup_across_request_and_reply_loss",
     "guided_round_catchup_via_predecessor_requires_precommit_timeout",
 )
@@ -34,10 +35,12 @@ def controls():
 
 def endpoints():
     data = rows(engine_capture(CASES, "TALLY_TRACE")["TALLY_TRACE"])
-    # Signer 1 is behind. The first four schedules deliver a complete jump,
-    # the fifth loses every reply, and the last bridges via the previous round.
+    # Signer 1 is behind. The first two schedules replace a session: withheld
+    # HELLO leaves it behind, and current HELLO/status permits a new repair.
+    # Four loss schedules then deliver a complete jump, the next loses every
+    # reply, and the last bridges via the previous round.
     jumps = [(r["me"], r["new"]) for r in data if r["old"] != r["new"]]
-    if jumps != [(2, 7), (1, 7)] * 4 + [(2, 7), (2, 6), (1, 6)]:
+    if jumps != [(2, 7), (2, 7), (1, 7)] + [(2, 7), (1, 7)] * 4 + [(2, 7), (2, 6), (1, 6)]:
         raise ValueError(f"missing or unexpected guided jumps: {jumps}")
     if not any(r["me"] == 1 and r["old"] == 0 and r["new"] == 6
                and r["counts"]["C"]["quorum"] for r in data):

@@ -2,7 +2,10 @@
 
 set "root=%~dp0"
 
-set "RUSTFLAGS=-Awarnings"
+rem RUSTFLAGS would replace the flags in a project's .cargo\config.toml. These join them.
+set "RUSTFLAGS="
+set "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-Awarnings"
+set "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-Awarnings"
 set "SOURCE_DATE_EPOCH=0"
 
 set "project=%1"
@@ -48,6 +51,7 @@ rem target\cosmo\<debug|release>, next to its per-architecture builds. On Window
 rem check the same build-script environment as a build, so cosmo-build cannot tell it to skip
 rem the APE; anything but a build is told outright.
 if /i "%platform%"=="APE" (
+    set "RUSTFLAGS=-Awarnings"
     set "flags=%flags% --features ape"
     if /i not "%PH_SUBCOMMAND%"=="build" set "COSMO_APE=0"
 )
@@ -74,7 +78,7 @@ rem host-specific, so every switch between the two would rebuild the world. Linu
 rem goes on the WSL disk instead, which is also far faster to write than a /mnt/c path.
 set "PROTOC=/usr/bin/protoc"
 set "CARGO_TARGET_DIR=%lhome%/rust-targets/crosslink_monolith/%project%"
-set "WSLENV=RUSTFLAGS:SOURCE_DATE_EPOCH:PROTOC:CARGO_TARGET_DIR"
+set "WSLENV=CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:SOURCE_DATE_EPOCH:PROTOC:CARGO_TARGET_DIR"
 
 :run
 

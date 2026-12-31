@@ -5,7 +5,7 @@ A refinement for open-world symbolic adversaries. Only the fixed correct keys
 obey the kernel rules. Every other key can change its entire state arbitrarily,
 including deleting history. No agreement/reachability predicate is an action guard.
 -/
-namespace D28.Adversary
+namespace Tenderlink.Adversary
 noncomputable section
 universe u v
 variable {Node : Type u} {Value : Type v}
@@ -210,7 +210,7 @@ theorem reachable_projects (h : OpenReachable Q S) : Reachable Q (complete Q S) 
 
 theorem certificate_agreement (h : OpenReachable Q S) {r s : Nat} {v w : Value}
     (hv : S.decision Q r v) (hw : S.decision Q s w) : v = w :=
-  D28.agreement (reachable_projects h) (decision_lift hv) (decision_lift hw)
+  Tenderlink.agreement (reachable_projects h) (decision_lift hv) (decision_lift hw)
 
 /-- Finite open-world continuations, with no fixed length bound. -/
 inductive Path (Q : Quorums Node) : State Node Value → State Node Value → Prop
@@ -234,7 +234,7 @@ theorem finite_time_agreement (hs : OpenReachable Q S) (path : Path Q S T)
     {r s : Nat} {v w : Value} (hv : S.decision Q r v) (hw : T.decision Q s w) : v = w := by
   have hv' : (complete Q T).decision Q r v :=
     Q.mono (fun _ hp => path.completed_pc_mono hp) (decision_lift hv)
-  exact D28.agreement (reachable_projects (path.reachable hs)) hv' (decision_lift hw)
+  exact Tenderlink.agreement (reachable_projects (path.reachable hs)) hv' (decision_lift hw)
 
 /-- Every finite prefix of an arbitrary infinite open-world behavior projects. -/
 theorem behavior_reachable (trace : Nat → State Node Value)
@@ -249,7 +249,7 @@ theorem execution_agreement (trace : Nat → State Node Value)
     (start : Initial Q (trace 0)) (steps : ∀ i, OpenStep Q (trace i) (trace (i + 1)))
     {i j r s : Nat} {v w : Value}
     (hv : (trace i).decision Q r v) (hw : (trace j).decision Q s w) : v = w :=
-  D28.execution_agreement (fun k => complete Q (trace k)) (initial_projects start)
+  Tenderlink.execution_agreement (fun k => complete Q (trace k)) (initial_projects start)
     (fun k => step_projects (steps k)) (decision_lift hv) (decision_lift hw)
 
 /-- The weighted bound applies to the fixed cumulative excluded set in C,
@@ -455,4 +455,4 @@ end Tests
 #print axioms weighted_execution_agreement
 
 end
-end D28.Adversary
+end Tenderlink.Adversary

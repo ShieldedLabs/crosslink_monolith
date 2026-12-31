@@ -1,20 +1,18 @@
 //! Each row holds 18 little-endian 64-bit words. Once the message digest
-//! and three WOTS messages are fixed, all cross-call wiring is linear.
+//! and both WOTS messages are fixed, all cross-call wiring is linear.
 //! Signature nodes are existential inputs. Every other input word is a
-//! constant or a copy of an earlier output. The final root is public.
+//! constant or a copy of an earlier output. The hash key P, the salt R and
+//! the top root are public: each enters some block four bytes off a word
+//! boundary or enters two blocks, which a copy of an output cannot express.
 use super::*;
+use crate::signature_trace::{self as trace, HEIGHTS, SHAPE, TREE_HEIGHT, TREES};
 use primitives::field::{F64, F192Unreduced, mul4};
 
-pub const CALLS: usize = 561;
+pub const CALLS: usize = trace::CALLS;
 pub const IO: usize = 18;
 pub type Row = [F; IO];
 
-#[derive(Clone, Copy)]
-pub struct Path {
-    pub pk: [u64; 6],
-    pub digest: [u64; 4],
-    pub messages: [[u64; 2]; 3],
-}
+pub use super::v5::paths::Path;
 
 // The prover, the verifier and the dense test oracle traverse the
 // same schedule. Only the prover groups columns before folding.
@@ -155,18 +153,23 @@ impl Wiring for Evaluation<'_> {
     #[inline]
     fn zero_suffix(&mut self, i: usize, first: usize) {
         self.destinations.mark_span(i, first, 12 - first);
-        for j in first..12 {
+        let mut j = first;
+        while j < 12 {
             self.own[j] += self.diagonal[i];
+            j += 1;
         }
     }
 
     #[inline]
     fn fix_key(&mut self, i: usize, key: [u64; 4]) {
-        // The vote key on the first call may differ. A copied key
-        // (call 2) never enters this method. See GroupedWiring.shared_key.
+        // The vote identity on the first call and the plain BLAKE3 key on the
+        // last may differ. A copied key never enters this method. See
+        // GroupedWiring.shared_key.
         if key != self.repeated_key {
-            for (j, v) in key.into_iter().enumerate() {
-                self.fix(i, j, v);
+            let mut j = 0;
+            while j < 4 {
+                self.fix(i, j, key[j]);
+                j += 1;
             }
             return;
         }
@@ -188,9 +191,11 @@ impl Wiring for Evaluation<'_> {
     fn copy(&mut self, i: usize, j: usize, source: usize, n: usize) {
         let cross = self.random[i].mul_unreduced(self.eq[source]);
         self.destinations.mark_span(i, j, n);
-        for k in 0..n {
+        let mut k = 0;
+        while k < n {
             self.own[j + k] += self.diagonal[i];
             self.copies[k][j + k] ^= cross;
+            k += 1;
         }
     }
 }
@@ -201,114 +206,176 @@ struct Builder<W> {
     next: usize,
 }
 
+/// The label, P, the top root and the shape, as the words of one block.
+/// The label is 12 bytes long, so P and the root straddle the words.
+fn key_block(p: [u64; 4], root: [u64; 2]) -> [u64; 8] {
+    let [a, b, c, d] = p;
+    let [e, f] = root;
+    let label = trace::KEY_LABEL;
+    let head = [
+        label[0], label[1], label[2], label[3], label[4], label[5], label[6], label[7],
+    ];
+    let tail = [label[8], label[9], label[10], label[11]];
+    [
+        u64::from_le_bytes(head),
+        u32::from_le_bytes(tail) as u64 | (a << 32),
+        (a >> 32) | (b << 32),
+        (b >> 32) | (c << 32),
+        (c >> 32) | (d << 32),
+        (d >> 32) | (e << 32),
+        (e >> 32) | (f << 32),
+        (f >> 32) | ((SHAPE as u64) << 32),
+    ]
+}
+
+fn iv() -> [u64; 4] {
+    let iv = trace::IV;
+    [
+        iv[0] as u64 | ((iv[1] as u64) << 32),
+        iv[2] as u64 | ((iv[3] as u64) << 32),
+        iv[4] as u64 | ((iv[5] as u64) << 32),
+        iv[6] as u64 | ((iv[7] as u64) << 32),
+    ]
+}
+
 impl<W: Wiring> Builder<W> {
-    fn call(&mut self, counter: u64, len: usize) -> usize {
+    /// The caller still binds the key.
+    fn unkeyed(&mut self, counter: u64, len: usize, flags: u8) -> usize {
         let i = self.next;
         self.next += 1;
-        if i != 2 {
-            self.sink.fix_key(i, self.key);
-        }
-        self.sink.zero_suffix(i, 4 + len / 8);
+        self.sink.zero_suffix(i, 4 + len.div_ceil(8));
         self.sink.fix(i, 12, counter);
-        self.sink.fix(i, 13, len as u64 | (27 << 32));
+        self.sink.fix(i, 13, len as u64 | ((flags as u64) << 32));
         i
     }
-    fn path(
-        &mut self,
-        mut prev: usize,
-        mut index: u64,
-        base: u64,
-        shift: u32,
-        height: u32,
-    ) -> usize {
-        for h in 1..=height {
-            let side = (index & 1) as usize;
-            index >>= 1;
-            let i = self.call(base | (u64::from(h) << shift) | index, 32);
+    fn call(&mut self, counter: u64, len: usize) -> usize {
+        let i = self.unkeyed(counter, len, trace::KEYED);
+        self.sink.fix_key(i, self.key);
+        i
+    }
+    fn fix_words(&mut self, i: usize, first: usize, words: &[u64]) {
+        let mut j = 0;
+        while j < words.len() {
+            self.sink.fix(i, first + j, words[j]);
+            j += 1;
+        }
+    }
+    fn path(&mut self, mut prev: usize, index: u64, base: u64, height: u32) -> usize {
+        // The root of a tree is 1 and the children of h are 2h and 2h + 1.
+        let mut heap = (1 << height) | index;
+        while heap > 1 {
+            let side = (heap & 1) as usize;
+            heap >>= 1;
+            let i = self.call(base | heap, 32);
             self.sink.copy(i, 4 + 2 * side, prev, 2);
             prev = i;
         }
         prev
     }
-    fn quad(&mut self, nodes: &mut [Option<usize>], base: u64, shift: u32) -> usize {
+    /// Fold groups of four, the last of which may be short, up to one node.
+    /// The counter runs on from level to level.
+    fn fold(&mut self, nodes: &mut [Option<usize>], mut counter: u64) -> usize {
         let mut n = nodes.len();
-        let mut level = 0u64;
         while n > 1 {
-            for j in 0..n / 4 {
-                let i = self.call(base | (level << shift) | j as u64, 64);
-                for k in 0..4 {
-                    if let Some(prev) = nodes[4 * j + k] {
+            let groups = n.div_ceil(4);
+            let mut j = 0;
+            while j < groups {
+                let left = n - 4 * j;
+                let width = if left < 4 { left } else { 4 };
+                let i = self.call(counter, 16 * width);
+                let mut k = 0;
+                while k < width {
+                    let child = nodes[4 * j + k];
+                    if let Some(prev) = child {
                         self.sink.copy(i, 4 + 2 * k, prev, 2);
                     }
+                    k += 1;
                 }
                 nodes[j] = Some(i);
+                counter += 1;
+                j += 1;
             }
-            n /= 4;
-            level += 1;
+            n = groups;
         }
         nodes[0].unwrap()
     }
+    fn chains(&mut self, digits: [u8; 64], base: u64) -> [Option<usize>; 64] {
+        let mut heads = [None; 64];
+        let mut c = 0;
+        while c < digits.len() {
+            let mut step = 4 - u64::from(digits[c]);
+            while step < 4 {
+                let i = self.call(base | ((c as u64) << 2) | step, 16);
+                let child = heads[c];
+                if let Some(prev) = child {
+                    self.sink.copy(i, 4, prev, 2);
+                }
+                heads[c] = Some(i);
+                step += 1;
+            }
+            c += 1;
+        }
+        heads
+    }
     fn signature(&mut self, p: &Path) {
-        let msg = self.call(0, 48);
-        for (j, &v) in p.pk.iter().enumerate() {
-            self.sink.fix(msg, 4 + j, v);
-        }
-        self.key = p.pk[..4].try_into().unwrap();
-        let salt = self.call(1 << 54, 32);
-        let inner = self.call(0, 32);
-        self.sink.copy(inner, 0, salt, 4);
-        self.sink.copy(inner, 4, msg, 4);
-        let digest = self.call(2 << 54, 32);
+        // The vote's own message names the finalizer under the vote identity.
+        let msg = self.call(0, 32);
+        self.fix_words(msg, 4, &p.finalizer);
+        self.key = p.p;
+
+        let message_key = self.call(trace::MESSAGE_KEY, 60);
+        self.fix_words(message_key, 4, &p.salt);
+        self.fix_words(message_key, 8, &p.pk);
+        self.sink.fix(message_key, 11, SHAPE as u64);
+        let inner = self.unkeyed(0, 48, trace::KEYED);
+        self.sink.copy(inner, 0, message_key, 4);
+        self.fix_words(inner, 4, &words::<2>(&trace::FRAME));
+        self.sink.copy(inner, 6, msg, 4);
+        let digest = self.call(trace::SELECTOR, 64);
         self.sink.copy(digest, 4, inner, 4);
-        for (j, &v) in p.digest.iter().enumerate() {
-            self.sink.fix(digest, 14 + j, v);
+        self.fix_words(digest, 8, &p.salt);
+        self.fix_words(digest, 14, &p.digest);
+
+        let mut position = p.digest[3] & ((1 << 34) - 1);
+        let mut roots = [None; TREES];
+        let mut t = 0;
+        while t < roots.len() {
+            let index = (p.digest[t / 4] >> (16 * (t % 4))) & 0xfff;
+            let at = (position << 16) | ((t as u64) << 12);
+            let leaf = self.call(trace::FORS_LEAF | at | index, 16);
+            roots[t] = Some(self.path(leaf, index, trace::FORS_NODE | at, TREE_HEIGHT));
+            t += 1;
         }
-        let ht = ((p.digest[2] >> 48) | (p.digest[3] << 16)) & ((1 << 30) - 1);
-        let mut roots = [None; 16];
-        for (t, r) in roots.iter_mut().enumerate() {
-            let pos = t * 11;
-            let window = p.digest[pos / 64] as u128 | ((p.digest[pos / 64 + 1] as u128) << 64);
-            let index = ((window >> (pos % 64)) & 2047) as u64;
-            let at = self.call((5 << 54) | (ht << 15) | ((t as u64) << 11) | index, 16);
-            *r = Some(self.path(
-                at,
-                index,
-                (6 << 54) | (ht << 19) | ((t as u64) << 15),
-                11,
-                11,
-            ));
-        }
-        let mut node = self.quad(&mut roots, (7 << 54) | (ht << 4), 2);
-        let mut rem = ht;
-        for (level, height) in [8, 8, 14].into_iter().enumerate() {
+        let mut node = self.fold(&mut roots, trace::FORS_FOLD | (position << 4));
+        let mut level = 0;
+        while level < HEIGHTS.len() {
+            let height = HEIGHTS[level];
             let [a, b] = p.messages[level];
             self.sink.fix(node, 14, a);
             self.sink.fix(node, 15, b);
-            let digits = crosslink_lean::wots_digits(u128::from(a) | (u128::from(b) << 64));
-            let leaf = rem & ((1 << height) - 1);
-            rem >>= height;
+            let digits = crate::signature_trace::wots_digits(u128::from(a) | (u128::from(b) << 64));
             let l = level as u64;
-            let base = (9 << 54) | (l << 44) | (rem << 22) | (leaf << 8);
-            let mut heads = [None; 64];
-            for (c, d) in digits.into_iter().enumerate() {
-                for step in 4 - u64::from(d)..4 {
-                    let i = self.call(base | ((c as u64) << 2) | step, 16);
-                    if let Some(prev) = heads[c] {
-                        self.sink.copy(i, 4, prev, 2);
-                    }
-                    heads[c] = Some(i);
-                }
-            }
-            node = self.quad(
-                &mut heads,
-                (10 << 54) | (l << 42) | (rem << 20) | (leaf << 6),
-                4,
+            let mut heads = self.chains(digits, trace::CHAIN | (l << 49) | (position << 8));
+            node = self.fold(&mut heads, trace::CHAIN_FOLD | (l << 49) | (position << 9));
+            let tree = position >> height;
+            let leaf = position & ((1 << height) - 1);
+            node = self.path(
+                node,
+                leaf,
+                trace::TREE_NODE | (l << 40) | (tree << height),
+                height,
             );
-            node = self.path(node, leaf, (11 << 54) | (l << 40) | (rem << 18), 14, height);
+            position = tree;
+            level += 1;
         }
-        self.sink.fix(node, 14, p.pk[4]);
-        self.sink.fix(node, 15, p.pk[5]);
-        assert_eq!(self.next, CALLS);
+        self.fix_words(node, 14, &p.root);
+
+        // The public key commits to P, the top root and the shape.
+        let key = self.unkeyed(0, 64, trace::PLAIN);
+        self.sink.fix_key(key, iv());
+        self.fix_words(key, 4, &key_block(p.p, p.root));
+        self.fix_words(key, 14, &p.pk);
+        assert!(self.next == CALLS);
     }
 }
 
@@ -331,7 +398,7 @@ pub fn build(dst: &mut [Row], random: &[F], columns: &Row, key: [u64; 4], p: &Pa
 /// Overwrite all weights and values of one signature. Only the four
 /// output weights need accumulation before the row can be written.
 /// The mask checks are the hypotheses of GroupedWiring.folded_product.
-// The per-signature scratch is ~54 KiB. With LTO, inlining this into
+// The per-signature scratch is ~40 KiB. With LTO, inlining this into
 // Rayon's recursive splitter can allocate it at each level.
 #[inline(never)]
 pub fn group(
@@ -379,7 +446,7 @@ pub fn group(
     }
 }
 
-// A signature spans 561 consecutive rows, rarely aligned with a power
+// A signature spans 406 consecutive rows, rarely aligned with a power
 // of two. Factor the global equality table into its low/high coordinates,
 // expanding only the one or two low-coordinate ranges this signature uses.
 struct Weights {
@@ -388,11 +455,11 @@ struct Weights {
 }
 
 impl Weights {
-    fn new(point: &[F]) -> Self {
+    fn new(point: &[F], table: impl Fn(&[F]) -> Vec<F>) -> Self {
         let (low, high) = point.split_at(CALLS.next_power_of_two().ilog2() as usize);
         Self {
-            low: eq_table_serial(low),
-            high: eq_table_serial(high),
+            low: table(low),
+            high: table(high),
         }
     }
 
@@ -446,7 +513,7 @@ fn evaluate_signature(
         sink: Evaluation {
             key_weight: F::ZERO,
             key_diagonal: F::ZERO,
-            repeated_key: p.pk[..4].try_into().unwrap(),
+            repeated_key: p.p,
             random: &r,
             eq: &e,
             diagonal: &diagonal,
@@ -478,6 +545,7 @@ fn evaluate_signature(
     Ok((dot(&b.sink.fixed.map(|v| v.reduce())), w))
 }
 
+#[cfg(test)]
 pub fn evaluate(
     paths: &[Path],
     random: &[F],
@@ -485,8 +553,19 @@ pub fn evaluate(
     columns: &Row,
     key: [u64; 4],
 ) -> Result<(F, Row)> {
-    let random = Weights::new(random);
-    let eq = Weights::new(point);
+    evaluate_with(paths, random, point, columns, key, eq_table_serial)
+}
+
+pub(super) fn evaluate_with(
+    paths: &[Path],
+    random: &[F],
+    point: &[F],
+    columns: &Row,
+    key: [u64; 4],
+    table: impl Fn(&[F]) -> Vec<F>,
+) -> Result<(F, Row)> {
+    let random = Weights::new(random, &table);
+    let eq = Weights::new(point, table);
     paths
         .par_iter()
         .enumerate()
@@ -559,6 +638,103 @@ mod tests {
         assert_eq!(dst.overlap, 1 << (IO - 1));
     }
 
+    // The traces come from random signatures, so they name every position a
+    // selector can hold. Compared with the reference verifier elsewhere.
+    #[test]
+    fn a_trace_fits_the_wiring_and_only_its_nodes_are_free() {
+        use crate::signature_trace::{parts, tests::Random};
+        let mut random = Random::new("wiring");
+        for _ in 0..48 {
+            let key: [u8; 24] = random.bytes();
+            let (identity, finalizer) = (random.bytes(), random.bytes::<32>());
+            let signature = random.signature();
+            let pk = std::array::from_fn(|i| {
+                u32::from_le_bytes(key[4 * i..][..4].try_into().unwrap())
+            });
+            let (mut calls, _) =
+                trace::calls(&pk, identity, &finalizer, &signature).unwrap();
+            // A random signature leads to another key. Claim it does not.
+            calls[CALLS - 1][28..34].copy_from_slice(&pk);
+            let mut hint = Vec::new();
+            v5::push_hint(&mut hint, &signature, &calls).unwrap();
+            let row = [&key[..], &[1; 8], &finalizer].concat();
+            let mut bitmap = [0; 32];
+            bitmap[0] = 1;
+            let path = v5::paths::read_vec(1, &bitmap, &row, &hint).ok().unwrap()[0];
+
+            let data: Vec<[u64; IO]> = calls
+                .iter()
+                .map(|c| {
+                    std::array::from_fn(|j| u64::from(c[2 * j]) | (u64::from(c[2 * j + 1]) << 32))
+                })
+                .collect();
+            let mut field = || F::new(random.word(), random.word(), random.word());
+            let weights: Vec<F> = (0..CALLS).map(|_| field()).collect();
+            let columns: Row = std::array::from_fn(|_| field());
+            let check = |identity: [u64; 4], path: &Path| {
+                let mut dst = vec![[F::ZERO; IO]; CALLS];
+                let mut sum = build(&mut dst, &weights, &columns, identity, path);
+                for (row, values) in dst.iter().zip(&data) {
+                    for (&w, &v) in row.iter().zip(values) {
+                        sum += w.mul_base(F64(v));
+                    }
+                }
+                (sum, dst)
+            };
+            let identity: [u64; 4] = words(&identity);
+            let (sum, dst) = check(identity, &path);
+            assert_eq!(sum, F::ZERO);
+
+            // Each node of the signature enters one block, unbound, and the
+            // wiring binds every other input word.
+            let mut free = Vec::new();
+            for (i, (row, values)) in dst.iter().zip(&data).enumerate() {
+                let bound = |j: usize| row[j] != F::ZERO;
+                for j in [0, 1, 2, 3, 12, 13] {
+                    assert!(bound(j), "row {i} word {j}");
+                }
+                for j in [4, 6, 8, 10] {
+                    assert_eq!(bound(j), bound(j + 1), "row {i} word {j}");
+                    if !bound(j) {
+                        free.push([values[j], values[j + 1]]);
+                    }
+                }
+                // Four words leave the first four hashes, three make the key
+                // and every other hash gives a node of two.
+                let used = match i {
+                    0..=3 => 4,
+                    _ if i == CALLS - 1 => 3,
+                    _ => 2,
+                };
+                for j in 0..4 {
+                    assert_eq!(bound(14 + j), j < used, "row {i} output {j}");
+                }
+            }
+            let nodes = parts(&signature).unwrap().2;
+            let mut nodes: Vec<[u64; 2]> = nodes.chunks(16).map(words).collect();
+            free.sort();
+            nodes.sort();
+            assert_eq!(free, nodes);
+
+            // The equations fail for a change to any public word.
+            for k in 0..29 {
+                let (mut key, mut p) = (identity, path);
+                let word = match k {
+                    0..=2 => &mut p.pk[k],
+                    3..=6 => &mut p.finalizer[k - 3],
+                    7..=10 => &mut p.p[k - 7],
+                    11..=14 => &mut p.salt[k - 11],
+                    15..=18 => &mut p.digest[k - 15],
+                    19..=22 => &mut p.messages.as_flattened_mut()[k - 19],
+                    23..=24 => &mut p.root[k - 23],
+                    _ => &mut key[k - 25],
+                };
+                *word ^= 1 << random.below(64);
+                assert_ne!(check(key, &p).0, F::ZERO, "public word {k}");
+            }
+        }
+    }
+
     #[test]
     fn wiring_matches_dense_columns() {
         let mut seed = 0x750b6ada71d0c080_u64;
@@ -572,14 +748,19 @@ mod tests {
         let mut paths: Vec<_> = (0..16)
             .map(|_| Path {
                 pk: std::array::from_fn(|_| word()),
+                finalizer: std::array::from_fn(|_| word()),
+                p: std::array::from_fn(|_| word()),
+                salt: std::array::from_fn(|_| word()),
                 digest: std::array::from_fn(|_| word()),
                 messages: std::array::from_fn(|_| [word(), word()]),
+                root: [word(), word()],
             })
             .collect();
-        // The vote key may equal a signature key. Cover this as well
-        // as distinct keys, zero words, extreme path indices and WOTS ranks.
-        paths[1].pk[..4].copy_from_slice(&key);
-        paths[2].pk[..4].fill(0);
+        // P may equal the vote identity or the plain BLAKE3 key. Cover this as
+        // well as distinct keys, zero words, extreme path indices and WOTS ranks.
+        paths[1].p = key;
+        paths[2].p.fill(0);
+        paths[3].p = iv();
         paths[0].digest.fill(0);
         paths[0].messages.fill([0; 2]);
         paths[1].digest.fill(u64::MAX);
@@ -613,8 +794,8 @@ mod tests {
                     3,
                     CALLS - 1,
                     CALLS,
-                    1023,
-                    1024,
+                    511,
+                    512,
                     n * CALLS - 1,
                     n * CALLS,
                 ] {

@@ -3,6 +3,7 @@
 use std::{
     env,
     io::{ErrorKind, Write as _},
+    ops::Range,
 };
 
 use proptest::{prelude::*, test_runner::Config};
@@ -13,10 +14,18 @@ use zebra_test::prelude::*;
 
 use crate::{
     parameters::{
-        testnet::{ConfiguredActivationHeights, RegtestParameters},
-        GENESIS_PREVIOUS_BLOCK_HASH,
+        subsidy::{block_subsidy_with_parent_pools, FundingStreamReceiver},
+        testnet::{
+            ConfiguredActivationHeights, ConfiguredFundingStreamRecipient,
+            ConfiguredFundingStreams, RegtestParameters,
+        },
+        NetworkKind, GENESIS_PREVIOUS_BLOCK_HASH,
     },
-    serialization::{sha256d, SerializationError, ZcashDeserializeInto, ZcashSerialize},
+    serialization::{
+        sha256d, SerializationError, ZcashDeserialize, ZcashDeserializeInto, ZcashSerialize,
+    },
+    tests::partition_total,
+    transaction::LockTime,
     work::equihash::Solution,
 };
 
@@ -37,31 +46,10 @@ fn blake2b(personal: &[u8; 16], input: &[u8]) -> [u8; 32] {
         .expect("32 byte array")
 }
 
-/// `(K, S, H(bft_info ‖ K ‖ S))` for `pointer`, composed from its serialized bytes apart from the
-/// code under test.
-fn composed_fat_pointer_commitment(pointer: &FatPointerToTFC) -> ([u8; 32], [u8; 32], [u8; 32]) {
-    let serialized = pointer.to_bytes();
-    let (bft_info, rest) = serialized.split_at(BFT_INFO_SIZE);
-    let (count, pairs) = rest.split_at(2);
-    let keys: Vec<u8> = pairs.chunks(96).flat_map(|pair| pair[..32].to_vec()).collect();
-    let signatures: Vec<u8> = pairs.chunks(96).flat_map(|pair| pair[32..].to_vec()).collect();
-    let signers_digest = blake2b(b"ZcashCLFatPtrKey", &[count, &keys[..]].concat());
-    let signatures_digest = blake2b(b"ZcashCLFatPtrSig", &signatures);
-    let commitment = blake2b(
-        b"ZcashCLFatPtrCmt",
-        &[bft_info, &signers_digest[..], &signatures_digest[..]].concat(),
-    );
-    (signers_digest, signatures_digest, commitment)
-}
-
-/// `(K, S, commitment)` of `pointer` as the code computes them.
-fn fat_pointer_parts(pointer: &FatPointerToTFC) -> ([u8; 32], [u8; 32], [u8; 32]) {
-    let signers: Vec<PubKeyID> = pointer.signatures.iter().map(|s| s.pub_key).collect();
-    (
-        fat_pointer_signers_digest(&signers),
-        fat_pointer_signatures_digest(pointer),
-        fat_pointer_commitment(pointer),
-    )
+/// A fat pointer's digest, over its serialized bytes up to its signatures, apart from the code under
+/// test.
+fn composed_fat_pointer_digest(pointer: &FatPointerToTFC) -> [u8; 32] {
+    blake2b(b"ZcashCLFatPtrCmt", &pointer.to_bytes()[..BFT_INFO_SIZE + zcash_primitives::bft::SIGNER_BITMAP_LEN])
 }
 
 proptest! {
@@ -148,7 +136,7 @@ proptest! {
 
         let mut prefix = bytes.clone();
         if header.logical_version() >= 5 {
-            pointer.zcash_serialize(&mut prefix)?;
+            prefix.extend(pointer.vote_and_signers());
             prop_assert!(Block::zcash_deserialize_prefix(&bytes[..]).is_err());
         }
         let mut reader = &prefix[..];
@@ -161,79 +149,56 @@ proptest! {
         prop_assert_eq!(reader, &prefix[bytes.len()..]);
         let (stored, stored_pointer) = Block::zcash_deserialize_prefix(&prefix[..])?;
         prop_assert_eq!(stored.as_ref(), &header);
-        let expected = if header.logical_version() >= 5 { pointer } else { FatPointerToTFC::null() };
+        let expected = if header.logical_version() >= 5 {
+            FatPointerToTFC::from_vote_and_signers(&pointer.vote_and_signers())
+        } else {
+            FatPointerToTFC::null()
+        };
         prop_assert_eq!(stored_pointer, expected);
     }
 
-    /// From FeaturenetUpgrade5 a non-null pointer's commitment is a two-level tree: ZIP 244's
-    /// commitment, zero terminator and all, on the left, and `H(bft_info ‖ K ‖ S)` on the right.
-    /// From FeaturenetUpgrade2 until then the whole pointer's digest is ZIP 244's terminator, and
-    /// a null pointer keeps ZIP 244's commitment at every height. Changing a root, `bft_info` or
-    /// a signature changes the commitment wherever the commitment covers it.
-    ///
-    /// A header carrying the commitment is written and read back, and its parsed commitment
-    /// matches the one recomputed from the pointer it was read with, as the state's check
-    /// recomputes it. From FeaturenetUpgrade5 that pointer stripped of its signatures, kept as
-    /// `bft_info`, its signers and `S`, rebuilds the same commitment.
+    /// A block's commitment is ZIP 244's with the certificate history root, hashed, for its
+    /// terminator. Changing any of the three roots changes it. A header carrying it is written
+    /// and read back beside a pointer, and its parsed commitment is the same.
     #[test]
-    fn block_commitments_pair_zip_244_with_the_fat_pointer(
-        history in any::<[u8; 32]>(),
-        auth in any::<[u8; 32]>(),
+    fn block_commitments_cover_all_three_roots(
+        roots in any::<[[u8; 32]; 3]>(),
         pointer in prop_oneof![1 => Just(FatPointerToTFC::null()), 9 => any_fat_pointer()],
-        other_pointer in any_fat_pointer(),
-        upgrade_2 in 2u32..20,
-        upgrade_5_gap in 1u32..20,
         height in 1u32..60,
-        changed_byte in any::<prop::sample::Index>(),
+        changed_root in 0usize..3,
+        changed_byte in 0usize..32,
         changed_bit in 0u8..8,
         header in any::<Header>(),
     ) {
         let _init_guard = zebra_test::init();
 
-        let upgrade_5 = upgrade_2 + upgrade_5_gap;
         let network = Network::new_regtest(RegtestParameters::from(ConfiguredActivationHeights {
-            nu5: Some(1),
-            featurenet_upgrade_2: Some(upgrade_2),
-            featurenet_upgrade_5: Some(upgrade_5),
+            nu6_3: Some(1),
             ..Default::default()
         }));
-        let commitment = |history: [u8; 32], auth: [u8; 32], pointer: &FatPointerToTFC| {
-            <[u8; 32]>::from(block_commitments_at(
-                &network,
-                Height(height),
+        let commitment = |[history, auth, pointers]: [[u8; 32]; 3]| {
+            <[u8; 32]>::from(ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
                 &ChainHistoryMmrRootHash::from(history),
                 &merkle::AuthDataRoot::from(auth),
-                pointer,
-                None,
-            ).unwrap())
+                &fat_pointer_history::crosslink(&pointers),
+            ))
         };
-
-        let serialized = pointer.to_bytes();
-        let zip_244 = |terminator: [u8; 32]| {
-            blake2b(b"ZcashBlockCommit", &[history, auth, terminator].concat())
-        };
-        let expected = if pointer == FatPointerToTFC::null() || height < upgrade_2 {
-            zip_244([0; 32])
-        } else if height < upgrade_5 {
-            zip_244(blake2b(b"ZcashCLFatPtrHsh", &serialized))
-        } else {
-            let (_, _, fat_pointer) = composed_fat_pointer_commitment(&pointer);
-            blake2b(b"ZcashCLBlkCommit", &[zip_244([0; 32]), fat_pointer].concat())
-        };
-        prop_assert_eq!(commitment(history, auth, &pointer), expected);
+        let [history, auth, pointers] = roots;
+        let extension = blake2b(b"ZcashCLHistoryV1", &[pointers, [0; 32]].concat());
+        let expected = blake2b(b"ZcashBlockCommit", &[history, auth, extension].concat());
+        prop_assert_eq!(commitment(roots), expected);
 
         let mut header = header;
         header.version = 5;
         header.commitment_bytes = expected.into();
         let mut prefix = header.zcash_serialize_to_vec()?;
-        pointer.zcash_serialize(&mut prefix)?;
+        prefix.extend(pointer.vote_and_signers());
         let (read_back, citation) = Block::zcash_deserialize_prefix(&prefix[..])?;
         prop_assert_eq!(read_back.as_ref(), &header);
-        prop_assert_eq!(&citation, &pointer);
+        prop_assert_eq!(citation, FatPointerToTFC::from_vote_and_signers(&pointer.vote_and_signers()));
         match read_back.commitment(&network, Height(height)) {
             Ok(Commitment::ChainHistoryBlockTxAuthCommitment(actual)) => {
                 prop_assert_eq!(<[u8; 32]>::from(actual), expected);
-                prop_assert_eq!(commitment(history, auth, &citation), expected);
             }
             other => prop_assert!(
                 NetworkUpgrade::Heartwood.activation_height(&network) == Some(Height(height)),
@@ -242,129 +207,71 @@ proptest! {
                 other,
             ),
         }
-        if uses_bft_info_commitment(&network, Height(height), &citation) {
-            let received = &citation;
-            let bft_info = received.vote_for_block_without_finalizer_public_key;
-            let signers: Vec<PubKeyID> = received.signatures.iter().map(|s| s.pub_key).collect();
-            let signatures_digest = fat_pointer_signatures_digest(received);
-            let stripped = fat_pointer_commitment_from_parts(&bft_info, &signers, &signatures_digest);
-            let zip_244 = ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
-                &ChainHistoryMmrRootHash::from(history),
-                &merkle::AuthDataRoot::from(auth),
-                &[0; 32],
-            );
-            prop_assert_eq!(
-                <[u8; 32]>::from(ChainHistoryBlockTxAuthCommitmentHash::from_zip_244_and_fat_pointer(
-                    &zip_244,
-                    &stripped,
-                )),
-                expected
-            );
-        }
 
-        let mut changed_history = history;
-        changed_history[changed_byte.index(32)] ^= 1 << changed_bit;
-        prop_assert_ne!(commitment(changed_history, auth, &pointer), expected);
-        let mut changed_auth = auth;
-        changed_auth[changed_byte.index(32)] ^= 1 << changed_bit;
-        prop_assert_ne!(commitment(history, changed_auth, &pointer), expected);
-
-        let mut changed_info = pointer.clone();
-        changed_info.vote_for_block_without_finalizer_public_key
-            [changed_byte.index(BFT_INFO_SIZE)] ^= 1 << changed_bit;
-        let mut changed_signatures = pointer.clone();
-        match changed_signatures.signatures.first_mut() {
-            Some(signature) => signature.vote_signature[changed_byte.index(64)] ^= 1 << changed_bit,
-            None => changed_signatures.signatures.push(FatPointerSignature {
-                pub_key: PubKeyID([0; 32]),
-                vote_signature: [0; 64],
-            }),
-        }
-        for changed in [changed_info, changed_signatures, other_pointer] {
-            prop_assert_eq!(
-                commitment(history, auth, &changed) == expected,
-                changed == pointer || height < upgrade_2,
-            );
-        }
+        let mut changed = roots;
+        changed[changed_root][changed_byte] ^= 1 << changed_bit;
+        prop_assert_ne!(commitment(changed), expected);
     }
 
-    /// `K` binds who signed and `S` what they signed. A changed signature byte changes `S` and
-    /// the commitment and leaves `K`; a signer changed, added, removed or moved changes `K` and
-    /// the commitment. The commitment from a pointer's stripped parts is its full commitment, and
-    /// both match a composition of the hashes written out apart from the code.
+    /// A fat pointer's digest and its history leaf change with who signed, and not with what their
+    /// signatures are.
     #[test]
-    fn fat_pointer_commitment_binds_signers_apart_from_signatures(
+    fn fat_pointer_digest_and_leaf_cover_the_signers_and_leave_out_the_signatures(
         pointer in any_fat_pointer(),
         signer in any::<prop::sample::Index>(),
-        other_signer in any::<prop::sample::Index>(),
+        seat in any::<prop::sample::Index>(),
         changed_byte in any::<prop::sample::Index>(),
         changed_bit in 0u8..8,
-        added_key in any::<[u8; 32]>(),
-        added_signature in any::<([u8; 32], [u8; 32])>(),
     ) {
+        use zcash_primitives::bft::{scheme::TaggedSignature, CERTIFICATE_SEATS};
+
         let _init_guard = zebra_test::init();
 
-        let (signers_digest, signatures_digest, commitment) = fat_pointer_parts(&pointer);
-        prop_assert_eq!(
-            (signers_digest, signatures_digest, commitment),
-            composed_fat_pointer_commitment(&pointer)
-        );
-        let signers: Vec<PubKeyID> = pointer.signatures.iter().map(|s| s.pub_key).collect();
-        prop_assert_eq!(
-            fat_pointer_commitment_from_parts(
-                &pointer.vote_for_block_without_finalizer_public_key,
-                &signers,
-                &signatures_digest,
-            ),
-            commitment
-        );
+        let names = |pointer: &FatPointerToTFC| (fat_pointer_digest(pointer), fat_pointer_history::Leaf::from_pointer(pointer));
+        let (digest, leaf) = names(&pointer);
+        prop_assert_eq!(digest, composed_fat_pointer_digest(&pointer));
 
-        let n = pointer.signatures.len();
-        if n > 0 {
-            let i = signer.index(n);
-
-            let mut changed = pointer.clone();
-            changed.signatures[i].vote_signature[changed_byte.index(64)] ^= 1 << changed_bit;
-            let (changed_signers, changed_signatures, changed_commitment) = fat_pointer_parts(&changed);
-            prop_assert_eq!(changed_signers, signers_digest);
-            prop_assert_ne!(changed_signatures, signatures_digest);
-            prop_assert_ne!(changed_commitment, commitment);
-
-            let mut changed = pointer.clone();
-            changed.signatures[i].pub_key.0[changed_byte.index(32)] ^= 1 << changed_bit;
-            let (changed_signers, changed_signatures, changed_commitment) = fat_pointer_parts(&changed);
-            prop_assert_ne!(changed_signers, signers_digest);
-            prop_assert_eq!(changed_signatures, signatures_digest);
-            prop_assert_ne!(changed_commitment, commitment);
-
-            let mut removed = pointer.clone();
-            removed.signatures.remove(i);
-            let (removed_signers, _, removed_commitment) = fat_pointer_parts(&removed);
-            prop_assert_ne!(removed_signers, signers_digest);
-            prop_assert_ne!(removed_commitment, commitment);
-
-            let j = other_signer.index(n);
-            if pointer.signatures[i].pub_key != pointer.signatures[j].pub_key {
-                let mut moved = pointer.clone();
-                moved.signatures.swap(i, j);
-                let (moved_signers, _, moved_commitment) = fat_pointer_parts(&moved);
-                prop_assert_ne!(moved_signers, signers_digest);
-                prop_assert_ne!(moved_commitment, commitment);
-            }
+        // The pointer with these signers, in seat order.
+        let signed_by = |mut signed: Vec<(usize, TaggedSignature)>| {
+            signed.sort_by_key(|(position, _)| *position);
+            let certificate = Certificate::from_signers(signed).expect("distinct seats inside the bitmap");
+            pointer.bft_info().with_certificate(certificate)
+        };
+        let signed: Vec<(usize, TaggedSignature)> =
+            pointer.certificate.iter().map(|(position, signature)| (position, signature.clone())).collect();
+        if signed.is_empty() {
+            return Ok(());
         }
+        let i = signer.index(signed.len());
 
-        let mut vote_signature = [0; 64];
-        vote_signature[..32].copy_from_slice(&added_signature.0);
-        vote_signature[32..].copy_from_slice(&added_signature.1);
-        let mut added = pointer.clone();
-        added.signatures.insert(
-            signer.index(n + 1),
-            FatPointerSignature { pub_key: PubKeyID(added_key), vote_signature },
-        );
-        let (added_signers, _, added_commitment) = fat_pointer_parts(&added);
-        prop_assert_ne!(added_signers, signers_digest);
-        prop_assert_ne!(added_commitment, commitment);
-        prop_assert_eq!(added_commitment, composed_fat_pointer_commitment(&added).2);
+        let mut changed = signed.clone();
+        let body = changed[i].1.body_mut();
+        body[changed_byte.index(body.len())] ^= 1 << changed_bit;
+        let changed = signed_by(changed);
+        prop_assert_ne!(&changed, &pointer);
+        prop_assert_eq!(names(&changed), (digest, leaf.clone()));
+
+        let free: Vec<usize> = (0..CERTIFICATE_SEATS)
+            .filter(|position| signed.iter().all(|(taken, _)| taken != position))
+            .collect();
+        let mut others = Vec::new();
+        if !free.is_empty() {
+            let free = free[seat.index(free.len())];
+            let mut moved = signed.clone();
+            moved[i].0 = free;
+            others.push(moved);
+            let mut added = signed.clone();
+            added.push((free, signed[i].1.clone()));
+            others.push(added);
+        }
+        let mut removed = signed;
+        removed.remove(i);
+        others.push(removed);
+        for other in others {
+            let (other_digest, other_leaf) = names(&signed_by(other));
+            prop_assert_ne!(other_digest, digest);
+            prop_assert!(leaf.is_none() || other_leaf != leaf);
+        }
     }
 }
 
@@ -381,7 +288,7 @@ proptest! {
         let _init_guard = zebra_test::init();
 
         let has_coinbase_sapling_spends = block.transactions.iter().any(|tx| {
-            tx.is_coinbase() && tx.sapling_spends_per_anchor().count() > 0
+            tx.is_coinbase() && tx.sapling_spends().count() > 0
         });
 
         let bytes = block.zcash_serialize_to_vec()?;
@@ -419,6 +326,82 @@ proptest! {
                     prop_assert!(false,
                                  "blocks larger than the maximum size should fail with an io::Error");
                 }
+            }
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(Config::with_cases(env::var("PROPTEST_CASES")
+                                          .ok()
+                                          .and_then(|v| v.parse().ok())
+                                          .unwrap_or(DEFAULT_BLOCK_ROUNDTRIP_PROPTEST_CASES)))]
+
+    /// A block's bytes read back without its certificate's signatures, as the block with the same
+    /// hash, citation and transactions. With the signatures after them, they read back as the block
+    /// it was. A change to the citation or to a signature is refused or read as what it says, and a
+    /// signature that is cut short or followed by anything is refused.
+    #[test]
+    fn block_signatures_follow_the_block(
+        mut block in any::<Block>(),
+        pointer in any_fat_pointer(),
+        (changed, cut, bit, trailing) in (any::<prop::sample::Index>(), any::<prop::sample::Index>(), 0..8, any::<u8>()),
+    ) {
+        use zcash_primitives::bft::{scheme::TaggedSignature, Certificate, FAT_POINTER_LEN};
+
+        let _init_guard = zebra_test::init();
+
+        let signed = pointer.certificate.iter().map(|(position, signature)| {
+            let mut blincs = TaggedSignature::longest();
+            for (byte, random) in blincs.body_mut().iter_mut().zip(signature.as_bytes()[1..].iter().cycle()) {
+                *byte = *random;
+            }
+            (position, blincs)
+        });
+        block.fat_pointer_to_tfc = FatPointerToTFC {
+            certificate: Certificate::from_signers(signed).expect("the positions of a certificate"),
+            ..pointer.clone()
+        };
+        block.header = std::sync::Arc::new(Header { version: CROSSLINK_BLOCK_VERSION,..block.header.as_ref().clone() });
+
+        let bytes = block.zcash_serialize_to_vec()?;
+        let with_signatures = block.zcash_serialize_with_signatures()?;
+        prop_assert_eq!(&with_signatures[..bytes.len()], &bytes[..]);
+
+        if let Ok(read) = bytes.zcash_deserialize_into::<Block>() {
+            prop_assert_eq!(read.hash(), block.hash());
+            prop_assert_eq!(read.fat_pointer_to_tfc.vote_and_signers(), block.fat_pointer_to_tfc.vote_and_signers());
+            prop_assert_eq!(&read.transactions, &block.transactions);
+            prop_assert_eq!(read.zcash_serialize_to_vec()?, bytes.clone());
+            prop_assert_eq!(read.holds_signatures(), pointer.certificate.is_empty());
+            prop_assert_eq!(read.zcash_serialize_with_signatures().is_ok(), read.holds_signatures());
+            prop_assert_eq!(&Block::zcash_deserialize_with_signatures(&bytes)?, &read);
+            prop_assert_eq!(&Block::zcash_deserialize_with_signatures(&with_signatures)?, &block);
+
+            let signature_bytes = with_signatures.len() - bytes.len();
+            let at = changed.index(FAT_POINTER_LEN + signature_bytes);
+            let at = match at.checked_sub(FAT_POINTER_LEN) {
+                None => block.header.zcash_serialized_size() + at,
+                Some(at) => bytes.len() + at,
+            };
+            let mut damaged = with_signatures.clone();
+            damaged[at] ^= 1u8 << bit;
+            if let Ok(read) = Block::zcash_deserialize_with_signatures(&damaged) {
+                let written = if read.holds_signatures() {
+                    read.zcash_serialize_with_signatures()?
+                } else {
+                    read.zcash_serialize_to_vec()?
+                };
+                prop_assert_eq!(written, damaged);
+            }
+
+            let mut longer = with_signatures.clone();
+            longer.push(trailing);
+            prop_assert!(Block::zcash_deserialize_with_signatures(&longer).is_err());
+            prop_assert!(Block::zcash_deserialize_with_signatures(&bytes[..bytes.len() - 1]).is_err());
+            if signature_bytes > 0 {
+                let kept = bytes.len() + 1 + cut.index(signature_bytes - 1);
+                prop_assert!(Block::zcash_deserialize_with_signatures(&with_signatures[..kept]).is_err());
             }
         }
     }
@@ -546,4 +529,323 @@ fn arbitrary_height_partial_chain_strategy() -> Result<()> {
     });
 
     Ok(())
+}
+
+/// The default number of proptest cases for the parallel block decoder tests.
+const DEFAULT_PARALLEL_DECODE_PROPTEST_CASES: u32 = 64;
+
+/// Returns blocks that the parallel decoder decodes in parallel: the test vectors with at least
+/// 64 transactions, and blocks of 64 copies of each ZIP 244 test vector transaction and of
+/// each V7 transaction.
+fn parallel_decode_blocks() -> Vec<Vec<u8>> {
+    let mut blocks: Vec<Vec<u8>> = zebra_test::vectors::BLOCKS
+        .iter()
+        .filter(|bytes| {
+            Block::zcash_deserialize(**bytes).is_ok_and(|block| block.transactions.len() >= 64)
+        })
+        .map(|bytes| bytes.to_vec())
+        .collect();
+
+    for vector in zebra_test::zip0244::TEST_VECTORS.iter() {
+        let transaction = Arc::new(
+            crate::transaction::Transaction::zcash_deserialize(vector.tx.as_slice())
+                .expect("the test vector is a valid transaction"),
+        );
+        let block = Block {
+            header: Arc::new(super::generate::block_header().0),
+            fat_pointer_to_tfc: FatPointerToTFC::null(),
+            transactions: vec![transaction; 64],
+        };
+        blocks.push(
+            block
+                .zcash_serialize_to_vec()
+                .expect("vec writes can't fail"),
+        );
+    }
+
+    for transaction in super::vectors::v7_transactions() {
+        let transaction = Arc::new(
+            crate::transaction::Transaction::zcash_deserialize(transaction.as_slice())
+                .expect("the V7 transaction is valid"),
+        );
+        let block = Block {
+            header: Arc::new(super::generate::block_header().0),
+            fat_pointer_to_tfc: FatPointerToTFC::null(),
+            transactions: vec![transaction; super::vectors::PAST_SERIAL_PREFIX],
+        };
+        blocks.push(
+            block
+                .zcash_serialize_to_vec()
+                .expect("vec writes can't fail"),
+        );
+    }
+
+    for bytes in &blocks {
+        assert!(
+            super::super::serialize::parallel_block(bytes).is_some(),
+            "the block is decoded in parallel"
+        );
+    }
+
+    blocks
+}
+
+/// The parallel decoder gives the serial decoder's block or error, and consumes the same bytes,
+/// for large blocks with changed bytes, and truncated or extended.
+#[test]
+fn parallel_decode_matches_serial_for_changed_blocks() -> Result<()> {
+    let _init_guard = zebra_test::init();
+
+    let blocks = parallel_decode_blocks();
+
+    proptest!(
+        Config::with_cases(
+            env::var("PROPTEST_CASES")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(DEFAULT_PARALLEL_DECODE_PROPTEST_CASES)
+        ),
+        |(block in any::<prop::sample::Index>(),
+          changes in prop::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 0..4),
+          end in any::<prop::sample::Index>(),
+          end_change in 0..3u8,
+          extra in prop::collection::vec(any::<u8>(), 0..8))| {
+            let mut bytes = block.get(&blocks).clone();
+            for (position, byte) in changes {
+                *position.get_mut(&mut bytes) = byte;
+            }
+            match end_change {
+                0 => {}
+                1 => bytes.truncate(end.index(bytes.len())),
+                _ => bytes.extend_from_slice(&extra),
+            }
+
+            super::vectors::assert_parallel_decode_matches_serial(&bytes);
+        }
+    );
+
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(Config::with_cases(
+        env::var("PROPTEST_CASES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(DEFAULT_BLOCK_ROUNDTRIP_PROPTEST_CASES)
+    ))]
+
+    /// The layout scan ends every transaction where the decoder does, and a large block of
+    /// copies of a transaction decodes the same in parallel as serially.
+    #[test]
+    fn layout_scan_finds_where_each_transaction_ends(
+        transaction in any::<crate::transaction::Transaction>()
+    ) {
+        let _init_guard = zebra_test::init();
+
+        let encoded = transaction.zcash_serialize_to_vec()?;
+        let mut decoded = encoded.as_slice();
+        if crate::transaction::Transaction::zcash_deserialize(&mut decoded).is_ok() {
+            prop_assert!(decoded.is_empty());
+
+            let mut scanned = encoded.as_slice();
+            prop_assert_eq!(super::super::serialize::scan_transaction(&mut scanned), Some(()));
+            prop_assert!(scanned.is_empty(), "the scan ends where the decoder ends");
+        }
+
+        // Copies of one transaction are enough for the decoder, which doesn't check duplicates.
+        let transaction = Arc::new(transaction);
+        let block = Block {
+            header: Arc::new(super::generate::block_header().0),
+            fat_pointer_to_tfc: FatPointerToTFC::null(),
+            transactions: vec![transaction; 64],
+        };
+        super::vectors::assert_parallel_decode_matches_serial(&block.zcash_serialize_to_vec()?);
+    }
+}
+
+proptest! {
+    /// Inside its range, FDLDF earns its share of the subsidy including any NSM reissuance.
+    #[test]
+    fn fdldf_active_block_delta(
+        (range, height) in fdldf_range().prop_flat_map(|range| {
+            let inside = prop_oneof![Just(range.start), Just(range.end - 1), range.clone()];
+            (Just(range), inside)
+        }),
+        funding in any::<FundingInputs>(),
+        nsm_amount in nsm_reserve(),
+        reissuance_height in prop::option::of(2_u32..=128),
+    ) {
+        let _test_guard = zebra_test::init();
+
+        let network = funding.network(range, reissuance_height.unwrap_or(height));
+        let mut parent = ValueBalance::zero();
+        parent.set_nsm_amount(nsm_amount);
+        let height = Height(height);
+
+        let subsidy = block_subsidy_with_parent_pools(height, &network, parent)?;
+
+        let delta = fdldf_block_delta(height, &network, parent)?;
+
+        let expected = subsidy.zatoshis() * funding.fdldf_share / 100;
+        prop_assert_eq!(delta.zatoshis(), expected);
+    }
+
+    /// Outside its range, FDLDF receives zero even if another recipient is active.
+    #[test]
+    fn fdldf_inactive_block_delta(
+        (range, height) in fdldf_range().prop_flat_map(|range| {
+            let outside = prop_oneof![
+                Just(range.start - 1),
+                Just(range.end),
+                2..range.start,
+                range.end..=128,
+            ];
+            (Just(range), outside)
+        }),
+        funding in any::<FundingInputs>(),
+        nsm_amount in nsm_reserve(),
+        reissuance_height in prop::option::of(2_u32..=128),
+    ) {
+        let _test_guard = zebra_test::init();
+
+        let network = funding.network(range, reissuance_height.unwrap_or(height));
+        let mut parent = ValueBalance::zero();
+        parent.set_nsm_amount(nsm_amount);
+
+        let delta = fdldf_block_delta(Height(height), &network, parent)?;
+
+        prop_assert_eq!(delta.zatoshis(), 0);
+    }
+}
+
+/// Generates short, nonempty funding intervals before the first Regtest halving.
+fn fdldf_range() -> impl Strategy<Value = Range<u32>> {
+    (10_u32..100, 1_u32..16).prop_map(|(start, length)| start..start + length)
+}
+
+/// The other receivers' independent ranges and the five receivers' subsidy shares.
+#[derive(Debug)]
+struct FundingInputs {
+    other_ranges: [Range<u32>; 4],
+    other_shares: [i64; 4],
+    fdldf_share: i64,
+}
+
+impl Arbitrary for FundingInputs {
+    type Parameters = ();
+    type Strategy = BoxedStrategy<Self>;
+
+    fn arbitrary_with((): Self::Parameters) -> Self::Strategy {
+        let shares = prop_oneof![Just(100_i64), 0_i64..=100]
+            .prop_flat_map(|total| partition_total(total, 5));
+
+        (prop::array::uniform4(fdldf_range()), shares)
+            .prop_map(|(other_ranges, shares)| {
+                let [ecc, foundation, grants, deferred, fdldf_share] = shares
+                    .try_into()
+                    .expect("five receiver shares were requested");
+                FundingInputs {
+                    other_ranges,
+                    other_shares: [ecc, foundation, grants, deferred],
+                    fdldf_share,
+                }
+            })
+            .boxed()
+    }
+}
+
+impl FundingInputs {
+    /// Splits overlapping receiver ranges at their endpoints into disjoint schedule entries.
+    fn network(&self, fdldf_range: Range<u32>, reissuance_height: u32) -> Network {
+        let receivers = [
+            FundingStreamReceiver::Ecc,
+            FundingStreamReceiver::ZcashFoundation,
+            FundingStreamReceiver::MajorGrants,
+            FundingStreamReceiver::Deferred,
+            FundingStreamReceiver::FutureDevAndLegalDefenseFund,
+        ];
+        let ranges = self.other_ranges.iter().chain([&fdldf_range]);
+        let shares = self.other_shares.into_iter().chain([self.fdldf_share]);
+        let streams: Vec<_> = ranges.zip(receivers).zip(shares).collect();
+        let mut endpoints: Vec<_> = streams
+            .iter()
+            .flat_map(|((range, _), _)| [range.start, range.end])
+            .collect();
+        endpoints.sort_unstable();
+        endpoints.dedup();
+
+        let address = transparent::Address::from_pub_key_hash(NetworkKind::Testnet, [0; 20]);
+        let entries = endpoints.windows(2).map(|bounds| {
+            let recipients = streams
+                .iter()
+                .filter(|((range, _), _)| range.contains(&bounds[0]))
+                .map(|((_, receiver), share)| ConfiguredFundingStreamRecipient {
+                    receiver: *receiver,
+                    numerator: u64::try_from(*share).expect("partition shares are nonnegative"),
+                    addresses: match receiver {
+                        FundingStreamReceiver::Deferred
+                        | FundingStreamReceiver::FutureDevAndLegalDefenseFund => None,
+                        _ => Some(vec![address.to_string()]),
+                    },
+                })
+                .collect();
+            ConfiguredFundingStreams {
+                height_range: Some(Height(bounds[0])..Height(bounds[1])),
+                recipients: Some(recipients),
+            }
+        });
+
+        Network::new_regtest(RegtestParameters {
+            activation_heights: ConfiguredActivationHeights {
+                nu7: Some(1),
+                ..Default::default()
+            },
+            nsm_reissuance_height: Some(Height(reissuance_height)),
+            extend_funding_stream_addresses_as_required: Some(true),
+            funding_streams: Some(entries.collect()),
+            ..Default::default()
+        })
+    }
+}
+
+/// Samples the full reserve range and explicitly exercises zero and one zatoshi.
+fn nsm_reserve() -> impl Strategy<Value = Amount<NonNegative>> {
+    prop_oneof![
+        Just(Amount::zero()),
+        Just(Amount::new(1)),
+        any::<Amount<NonNegative>>()
+    ]
+}
+
+/// Reads the pool delta from a coinbase-only block at the query height.
+fn fdldf_block_delta(
+    height: Height,
+    network: &Network,
+    parent: ValueBalance<NonNegative>,
+) -> Result<Amount<NegativeAllowed>, ValueBalanceError> {
+    let coinbase = Transaction::test_v1(
+        vec![transparent::Input::Coinbase {
+            height,
+            data: vec![0],
+            sequence: u32::MAX,
+        }],
+        vec![],
+        LockTime::unlocked(),
+    );
+
+    let block = Block {
+        header: Arc::new(super::generate::block_header().0),
+        fat_pointer_to_tfc: FatPointerToTFC::null(),
+        transactions: vec![Arc::new(coinbase)],
+    };
+
+    Ok(block
+        .chain_value_pool_change(
+            &HashMap::<_, transparent::Utxo>::new(),
+            DeferredPoolBalanceChange::zero(),
+            network,
+            parent,
+        )?
+        .fdldf_amount())
 }

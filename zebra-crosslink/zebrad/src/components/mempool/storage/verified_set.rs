@@ -44,10 +44,10 @@ pub struct VerifiedSet {
     /// spend or create outputs of other transactions in the mempool.
     transaction_dependencies: TransactionDependencies,
 
-    /// The [`transparent::Output`]s created by verified transactions in the mempool.
+    /// The [`transparent::CreatedOutput`]s created by verified transactions in the mempool.
     ///
     /// These outputs may be spent by other transactions in the mempool.
-    created_outputs: HashMap<transparent::OutPoint, transparent::Output>,
+    created_outputs: HashMap<transparent::OutPoint, transparent::CreatedOutput>,
 
     /// The total size of the transactions in the mempool if they were
     /// serialized.
@@ -80,6 +80,12 @@ pub struct VerifiedSet {
     /// fresh bond, so `bond_keys` doesn't stop two of them: each can fit the bank on its own while
     /// both together exceed it, and a template carrying both is then rejected.
     converting_finalizers: HashSet<zebra_chain::block::PubKeyID>,
+
+    /// The hot-key certificate held for each identity: its version and its transaction. A
+    /// certificate acts on no bond, so it is kept here rather than in `bond_keys`. One of a
+    /// higher version replaces it ([`zcash_primitives::bft::hot_key::supersedes`]), so a
+    /// certificate nobody will mine never keeps the identity's next one out.
+    hot_key_certificates: HashMap<zebra_chain::block::PubKeyID, (u64, transaction::Hash)>,
 }
 
 impl Drop for VerifiedSet {
@@ -100,9 +106,12 @@ impl VerifiedSet {
         &self.transaction_dependencies
     }
 
-    /// Returns a [`transparent::Output`] created by a mempool transaction for the provided
+    /// Returns a [`transparent::CreatedOutput`] created by a mempool transaction for the provided
     /// [`transparent::OutPoint`] if one exists, or None otherwise.
-    pub fn created_output(&self, outpoint: &transparent::OutPoint) -> Option<transparent::Output> {
+    pub fn created_output(
+        &self,
+        outpoint: &transparent::OutPoint,
+    ) -> Option<transparent::CreatedOutput> {
         self.created_outputs.get(outpoint).cloned()
     }
 
@@ -150,13 +159,16 @@ impl VerifiedSet {
         self.ironwood_nullifiers.clear();
         self.bond_keys.clear();
         self.converting_finalizers.clear();
+        self.hot_key_certificates.clear();
         self.created_outputs.clear();
         self.transactions_serialized_size = 0;
         self.total_cost = 0;
         self.update_metrics();
     }
 
-    /// Insert a `transaction` into the set.
+    /// Insert a `transaction` into the set, and return the transactions it replaced: a hot-key
+    /// certificate of a lower version for the same identity, with the transactions that spend its
+    /// outputs.
     ///
     /// Returns an error if the `transaction` has spend conflicts with any other transaction
     /// already in the set, or acts on a bond another transaction in the set already acts on.
@@ -169,14 +181,18 @@ impl VerifiedSet {
         spent_mempool_outpoints: Vec<transparent::OutPoint>,
         pending_outputs: &mut PendingOutputs,
         height: Option<Height>,
-    ) -> Result<(), SameEffectsTipRejectionError> {
+    ) -> Result<Vec<VerifiedUnminedTx>, SameEffectsTipRejectionError> {
         if let Some(conflict) = self.conflict(&transaction.transaction) {
             return Err(conflict);
         }
 
         let staking_action = transaction.transaction.transaction.staking_action();
-        let bond_key = staking_action.map(|staking_action| staking_action.bond_key());
-        let converting_finalizer = staking_action.and_then(|staking_action| staking_action.reward_bank_finalizer());
+        let certificate = staking_action.as_ref().and_then(|staking_action| staking_action.hot_key_certificate());
+        let bond_key = staking_action
+            .as_ref()
+            .filter(|_| certificate.is_none())
+            .map(|staking_action| staking_action.bond_key());
+        let converting_finalizer = staking_action.as_ref().and_then(|staking_action| staking_action.reward_bank_finalizer());
 
         // This likely only needs to check that the transaction hash of the outpoint is still in the mempool,
         // but it's likely rare that a transaction spends multiple transparent outputs of
@@ -187,17 +203,41 @@ impl VerifiedSet {
             }
         }
 
+        // `conflict` let a certificate through only if it supersedes the one held for its
+        // identity, which goes, with whatever spends its outputs, unless this one is among those.
+        let replaced = certificate.and_then(|certificate| self.hot_key_certificates.get(&zebra_chain::block::PubKeyID(certificate.identity())));
+        let replaced = match replaced {
+            Some(&(_, replaced)) => {
+                let mut doomed = HashSet::from([replaced]);
+                let mut next = vec![replaced];
+                while let Some(tx) = next.pop() {
+                    for dependent in self.transaction_dependencies.direct_dependents(&tx) {
+                        if doomed.insert(dependent) {
+                            next.push(dependent);
+                        }
+                    }
+                }
+                if spent_mempool_outpoints.iter().any(|outpoint| doomed.contains(&outpoint.hash)) {
+                    return Err(SameEffectsTipRejectionError::BondActionConflict);
+                }
+                self.remove(&replaced)
+            }
+            None => Vec::new(),
+        };
+
         let tx_id = transaction.transaction.id.mined_id();
         self.transaction_dependencies
             .add(tx_id, spent_mempool_outpoints);
 
-        // Inserts the transaction's outputs into the internal caches and responds to pending output requests.
+        // Inserts the transaction's legacy and PQ outputs into the internal caches and responds
+        // to pending output requests.
         let tx = &transaction.transaction.transaction;
-        for (index, output) in tx.outputs().iter().cloned().enumerate() {
+        for (index, output) in transparent::created_outputs(tx) {
             let outpoint = transparent::OutPoint::from_usize(tx_id, index);
             self.created_outputs.insert(outpoint, output.clone());
-            pending_outputs.respond(&outpoint, output)
+            pending_outputs.respond(&outpoint, output);
         }
+
         self.spent_outpoints.extend(tx.spent_outpoints());
         self.sprout_nullifiers.extend(tx.sprout_nullifiers());
         self.sapling_nullifiers.extend(tx.sapling_nullifiers());
@@ -205,16 +245,24 @@ impl VerifiedSet {
         self.ironwood_nullifiers.extend(tx.ironwood_nullifiers());
         self.bond_keys.extend(bond_key);
         self.converting_finalizers.extend(converting_finalizer);
+        if let Some(certificate) = certificate {
+            self.hot_key_certificates
+                .insert(zebra_chain::block::PubKeyID(certificate.identity()), (certificate.key_version, tx_id));
+        }
 
         self.transactions_serialized_size += transaction.transaction.size;
         self.total_cost += transaction.cost();
         transaction.time = Some(zebra_debug_time::now());
+        // The block verifier reuses this transaction's verification in blocks in the same
+        // verification rules epoch as `height + 1`, so `height` must be the tip height the
+        // transaction was verified on. `Mempool::poll_ready` only inserts a transaction while its
+        // verification tip height is still the best tip height. See `VerifiedUnminedTx::height`.
         transaction.height = height;
         self.transactions.insert(tx_id, transaction);
 
         self.update_metrics();
 
-        Ok(())
+        Ok(replaced)
     }
 
     /// Evict one transaction and any transactions that directly or indirectly depend on
@@ -241,8 +289,7 @@ impl VerifiedSet {
     /// [ZIP-401]: https://zips.z.cash/zip-0401
     #[allow(clippy::unwrap_in_result)]
     pub fn evict_one(&mut self) -> Option<VerifiedUnminedTx> {
-        use rand::distributions::{Distribution, WeightedIndex};
-        use rand::prelude::thread_rng;
+        use rand::distr::{weighted::WeightedIndex, Distribution};
 
         let (keys, weights): (Vec<transaction::Hash>, Vec<u64>) = self
             .transactions
@@ -255,7 +302,7 @@ impl VerifiedSet {
         );
 
         let key_to_remove = keys
-            .get(dist.sample(&mut thread_rng()))
+            .get(dist.sample(&mut rand::rng()))
             .expect("should have a key at every index in the distribution");
 
         // Removes the randomly selected transaction and all of its dependents from the set,
@@ -356,6 +403,13 @@ impl VerifiedSet {
         }
 
         let staking_action = unmined_tx.transaction.staking_action()?;
+        if let Some(certificate) = staking_action.hot_key_certificate() {
+            return self
+                .hot_key_certificates
+                .get(&zebra_chain::block::PubKeyID(certificate.identity()))
+                .filter(|&&(held, _)| !zcash_primitives::bft::hot_key::supersedes(certificate.key_version, Some(held)))
+                .map(|_| SameEffectsTipRejectionError::BondActionConflict);
+        }
         if self.bond_keys.contains(&staking_action.bond_key()) {
             return Some(SameEffectsTipRejectionError::BondActionConflict);
         }
@@ -378,10 +432,9 @@ impl VerifiedSet {
         let tx = &unmined_tx.transaction;
 
         Self::has_conflicts(&self.spent_outpoints, tx.spent_outpoints())
-            || Self::has_conflicts(&self.sprout_nullifiers, tx.sprout_nullifiers().copied())
-            || Self::has_conflicts(&self.sapling_nullifiers, tx.sapling_nullifiers().copied())
-            || Self::has_conflicts(&self.orchard_nullifiers, tx.orchard_nullifiers().copied())
-            // `ironwood_nullifiers()` already yields owned `ironwood::Nullifier`s.
+            || Self::has_conflicts(&self.sprout_nullifiers, tx.sprout_nullifiers())
+            || Self::has_conflicts(&self.sapling_nullifiers, tx.sapling_nullifiers())
+            || Self::has_conflicts(&self.orchard_nullifiers, tx.orchard_nullifiers())
             || Self::has_conflicts(&self.ironwood_nullifiers, tx.ironwood_nullifiers())
     }
 
@@ -389,7 +442,10 @@ impl VerifiedSet {
     fn remove_outputs(&mut self, unmined_tx: &UnminedTx) {
         let tx = &unmined_tx.transaction;
 
-        for index in 0..tx.outputs().len() {
+        let output_count = tx
+            .transparent_bundle()
+            .map_or(0, |bundle| bundle.vout().len() + bundle.pq_outputs().len());
+        for index in 0..output_count {
             self.created_outputs
                 .remove(&transparent::OutPoint::from_usize(
                     unmined_tx.id.mined_id(),
@@ -398,19 +454,39 @@ impl VerifiedSet {
         }
 
         let spent_outpoints = tx.spent_outpoints().map(Cow::Owned);
-        let sprout_nullifiers = tx.sprout_nullifiers().map(Cow::Borrowed);
-        let sapling_nullifiers = tx.sapling_nullifiers().map(Cow::Borrowed);
-        let orchard_nullifiers = tx.orchard_nullifiers().map(Cow::Borrowed);
-        // `ironwood_nullifiers()` yields owned `ironwood::Nullifier`s, so wrap them as `Cow::Owned`.
-        let ironwood_nullifiers = tx.ironwood_nullifiers().map(Cow::Owned);
+
+        // All the nullifier accessors yield owned nullifiers, so they are wrapped as `Cow::Owned`.
+        // They are collected first so `tx` is no longer borrowed while `self` is mutated.
+        let sprout_nfs: Vec<_> = tx.sprout_nullifiers().collect();
+        let sapling_nfs: Vec<_> = tx.sapling_nullifiers().collect();
+        let orchard_nfs: Vec<_> = tx.orchard_nullifiers().collect();
+        let ironwood_nfs: Vec<_> = tx.ironwood_nullifiers().collect();
 
         Self::remove_from_set(&mut self.spent_outpoints, spent_outpoints);
-        Self::remove_from_set(&mut self.sprout_nullifiers, sprout_nullifiers);
-        Self::remove_from_set(&mut self.sapling_nullifiers, sapling_nullifiers);
-        Self::remove_from_set(&mut self.orchard_nullifiers, orchard_nullifiers);
-        Self::remove_from_set(&mut self.ironwood_nullifiers, ironwood_nullifiers);
+        Self::remove_from_set(
+            &mut self.sprout_nullifiers,
+            sprout_nfs.into_iter().map(Cow::Owned),
+        );
+        Self::remove_from_set(
+            &mut self.sapling_nullifiers,
+            sapling_nfs.into_iter().map(Cow::Owned),
+        );
+        Self::remove_from_set(
+            &mut self.orchard_nullifiers,
+            orchard_nfs.into_iter().map(Cow::Owned),
+        );
+        Self::remove_from_set(
+            &mut self.ironwood_nullifiers,
+            ironwood_nfs.into_iter().map(Cow::Owned),
+        );
 
         if let Some(staking_action) = tx.staking_action() {
+            if let Some(certificate) = staking_action.hot_key_certificate() {
+                let identity = zebra_chain::block::PubKeyID(certificate.identity());
+                if self.hot_key_certificates.get(&identity).is_some_and(|&(_, held)| held == unmined_tx.id.mined_id()) {
+                    self.hot_key_certificates.remove(&identity);
+                }
+            }
             self.bond_keys.remove(&staking_action.bond_key());
             if let Some(finalizer) = staking_action.reward_bank_finalizer() {
                 self.converting_finalizers.remove(&finalizer);

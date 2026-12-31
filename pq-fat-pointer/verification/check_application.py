@@ -37,7 +37,7 @@ def fixture(directory, examples, seats, height=10, source=None):
         raise ValueError(f"Unexpected layout of {seats}-seat test vote")
     if seats == 1024:
         digests = dict(line.split()[::-1] for line in
-                       (ROOT / "engine/measurements/blake3/full.sha256").read_text().splitlines())
+                       (ROOT / "verification/fixtures/full.sha256").read_text().splitlines())
         for path, data in [(statement, pub), (batch, raw)]:
             if hashlib.sha256(data).hexdigest() != digests[path.name]:
                 raise ValueError("Full fixture digest differs from baseline for " + path.name)
@@ -194,7 +194,7 @@ def align_files(votes: dict, full: bool):
     yield "two thirds", "submitted", "all 3", "bitmap 101", two, False, False
     yield "partial batch", "fixed", "all 3", "layout partial count", all_three, True, False
     if full:
-        buf = (ROOT / "engine/tests/vectors/flat-1024.proof").read_bytes()
+        buf = (ROOT / "verification/fixtures/flat-1024.proof").read_bytes()
         member_bytes = full_rows(votes["h10 full"][1].read_bytes())
         if len(member_bytes) != 53248 or not buf.startswith(member_bytes):
             raise ValueError("The raw vote and the signed fixture have different rosters")

@@ -4,10 +4,10 @@ import composition_unbounded_tests
 import unbounded_local_refinement_tests
 
 /-!
-Independent, reviewer-owned checks of the D28 abstract proof boundary.
+Independent, reviewer-owned checks of the tenderlink abstract proof boundary.
 These are mathematical fixtures, not implementation or network experiments.
 -/
-namespace D28.ProofReview
+namespace Tenderlink.ProofReview
 noncomputable section
 universe u v
 variable {Node : Type u} {Value : Type v}
@@ -191,28 +191,28 @@ theorem local_signed_composition_agreement {Context : Type} {Value : Type} {Node
   obtain ⟨r, hr⟩ := hv
   obtain ⟨s, hs⟩ := hw
   have I := Authorization.Local.invariant (reachable h c hc)
-  exact D28.agreement I.projected
+  exact Tenderlink.agreement I.projected
     ((network h c).quorum_mono (fun n hn => I.signed_pc n r (some v) hn) hr)
     ((network h c).quorum_mono (fun n hn => I.signed_pc n s (some w) hn) hs)
 
-#print axioms D28.ProofReview.local_signed_composition_agreement
-#print D28.Authorization.Local.Transition
-#print D28.Authorization.Local.Path
-#print axioms D28.ProofReview.signed_composition_agreement
-#print axioms D28.ProofReview.weighted_byzantine_decision
-#print D28.Network
-#print D28.Quorums
-#print D28.Step
-#print D28.Reachable
-#print D28.weighted_agreement
-#print D28.Authorization.Machine.Transition
-#print D28.Authorization.Machine.Invariant
-#print D28.Composition.System.Authorized
-#print D28.Composition.weighted_behavior_agreement
-#print axioms D28.ProofReview.different_time_agreement
-#print axioms D28.ProofReview.independent_executions_can_choose_different_values
-#print axioms D28.ProofReview.pre_sign_cut_not_literal_reachable
-#print axioms D28.ProofReview.nil_pc_preserves_lock
+#print axioms Tenderlink.ProofReview.local_signed_composition_agreement
+#print Tenderlink.Authorization.Local.Transition
+#print Tenderlink.Authorization.Local.Path
+#print axioms Tenderlink.ProofReview.signed_composition_agreement
+#print axioms Tenderlink.ProofReview.weighted_byzantine_decision
+#print Tenderlink.Network
+#print Tenderlink.Quorums
+#print Tenderlink.Step
+#print Tenderlink.Reachable
+#print Tenderlink.weighted_agreement
+#print Tenderlink.Authorization.Machine.Transition
+#print Tenderlink.Authorization.Machine.Invariant
+#print Tenderlink.Composition.System.Authorized
+#print Tenderlink.Composition.weighted_behavior_agreement
+#print axioms Tenderlink.ProofReview.different_time_agreement
+#print axioms Tenderlink.ProofReview.independent_executions_can_choose_different_values
+#print axioms Tenderlink.ProofReview.pre_sign_cut_not_literal_reachable
+#print axioms Tenderlink.ProofReview.nil_pc_preserves_lock
 
 end
-end D28.ProofReview
+end Tenderlink.ProofReview

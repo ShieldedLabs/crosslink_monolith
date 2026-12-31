@@ -8,6 +8,7 @@ This is an unaudited experiment. It is outside every consensus rule.
 
 - `guest/` is the one program every proof is made by: `quorum.py` and `chain.py` are its two kinds of node.
 - `src/quorum.rs` and `src/chain.rs` build their witnesses and check their proofs.
+- `../certificate-list` computes the list, for whoever checks a proof.
 - `cargo test --release -- --test-threads=1 --nocapture` tries random rosters, joins, lists and chains.
 - `cargo run --release --example measure -- 12 40` times a chain of 40 certificates of 12 seats.
 

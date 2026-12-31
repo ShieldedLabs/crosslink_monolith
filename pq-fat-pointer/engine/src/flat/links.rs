@@ -1,5 +1,6 @@
 //! Sumcheck for the dot product of the public wiring matrix and the
 //! packed I/O words. Only the final random point touches WHIR.
+use super::packing::packed_dot;
 use super::*;
 use primitives::field::{F192Unreduced as Acc, mul4};
 use wiring::{CALLS, GroupedRow, IO, Row};
@@ -95,7 +96,10 @@ pub(super) fn prove(
     let columns: Row = ps.sample_vec(IO).try_into().unwrap();
     // Store only active rows. Each contains nine weights followed by
     // nine values. The high half can be shorter on the first pass.
-    let words = ctx.active() * (size_of::<GroupedRow>() / size_of::<u64>());
+    // One signature leaves part of the low half unused as well, and
+    // prove_dot reads that half whole.
+    let width = 1 << (log - 1);
+    let words = ctx.active().max(width) * (size_of::<GroupedRow>() / size_of::<u64>());
     let mut local;
     let table: &mut [GroupedRow] = if let Some(buf) = scratch.get_mut(..words) {
         primitives::cast_slice_mut(buf)
@@ -103,9 +107,9 @@ pub(super) fn prove(
         local = zeroed_words(words);
         primitives::cast_slice_mut(&mut local)
     };
+    table[ctx.active()..].fill([[F::ZERO; wiring::GROUPS]; 2]);
     // A low row without a high partner contributes the same dot product
     // to both coefficients. Accumulate these rows while they are hot.
-    let width = 1 << (log - 1);
     let high = table.len() - width;
     let unpaired = table
         .par_chunks_exact_mut(CALLS)
@@ -180,6 +184,7 @@ pub(super) fn prove_dot<const N: usize>(
     point
 }
 
+#[cfg(test)]
 fn dot(a: &[F], b: &[F]) -> F {
     a.iter().zip(b).map(|(&x, &y)| x * y).sum()
 }
@@ -189,8 +194,48 @@ pub fn verify(t: &mut Transcript<'_>, ctx: &Instance) -> Result<(Vec<F>, F)> {
     let rand = samples(t, log);
     let columns: Row = samples(t, IO).try_into().unwrap();
     verify_dot(t, log, |point| {
-        wiring::evaluate(&ctx.paths, &rand, point, &columns, ctx.key)
+        wiring::evaluate_with(
+            &ctx.paths,
+            &rand,
+            point,
+            &columns,
+            ctx.key,
+            crate::checked_eq::eq_table_checked,
+        )
     })
+}
+
+type LinkRound = (F, F, F);
+
+fn read_rounds(t: &mut Transcript<'_>, log: usize) -> Result<Vec<LinkRound>> {
+    let mut rounds = Vec::with_capacity(log);
+    while rounds.len() < log {
+        let a = from_scalar(t.next_scalar()?);
+        let c = from_scalar(t.next_scalar()?);
+        let r = from_scalar(t.sample());
+        rounds.push((a, c, r));
+    }
+    Ok(rounds)
+}
+
+fn reversed_point(rounds: &[LinkRound]) -> Vec<F> {
+    let mut point = Vec::with_capacity(rounds.len());
+    let mut remaining = rounds.len();
+    while remaining != 0 {
+        remaining -= 1;
+        point.push(rounds[remaining].2);
+    }
+    point
+}
+
+fn fold_rounds(rounds: &[LinkRound], mut claim: F) -> F {
+    let mut i = 0;
+    while i < rounds.len() {
+        let (a, c, r) = rounds[i];
+        claim = a + r * (claim + c + r * c);
+        i += 1;
+    }
+    claim
 }
 
 pub(super) fn verify_dot(
@@ -198,25 +243,18 @@ pub(super) fn verify_dot(
     log: usize,
     evaluate: impl FnOnce(&[F]) -> Result<(F, Row)>,
 ) -> Result<(Vec<F>, F)> {
-    let mut rounds = Vec::new();
-    for _ in 0..log {
-        rounds.push((
-            from_scalar(t.next_scalar()?),
-            from_scalar(t.next_scalar()?),
-            from_scalar(t.sample()),
-        ));
-    }
-    let point: Vec<_> = rounds.iter().rev().map(|r| r.2).collect();
-    let (constant, w) = evaluate(&point)?;
-    let claim = rounds
-        .into_iter()
-        .fold(constant, |s, (a, c, t)| a + t * (s + c + t * c));
-    let last: Vec<_> = t.next_scalars(32)?.into_iter().map(from_scalar).collect();
-    ensure!(claim == dot(&w, &last[..IO]), "packed wiring failed");
+    let rounds = read_rounds(t, log)?;
+    let point = reversed_point(&rounds);
+    let (claim, weights) = evaluate(&point)?;
+    let claim = fold_rounds(&rounds, claim);
+    let last = t.next_scalars(32)?;
+    let checked = packed_dot(&weights, &last[..IO], |x| from_scalar(*x));
+    ensure!(claim == checked, "packed wiring failed");
     let mut low = samples(t, 5);
-    let value = dot(&eq_table_serial(&low), &last);
-    low.resize(8, F::ZERO);
-    low.extend(point);
+    let eq = crate::checked_eq::eq_table_checked(&low);
+    let value = packed_dot(&eq, &last, |x| from_scalar(*x));
+    low.extend_from_slice(&[F::ZERO; 3]);
+    low.extend_from_slice(&point);
     Ok((low, value))
 }
 
@@ -307,15 +345,13 @@ mod tests {
 
     #[test]
     fn grouped_rounds_match_every_dense_message() -> Result<()> {
-        crate::select_test_guest();
-        let batch: Batch =
-            bincode::deserialize(include_bytes!("../../../lean/tests/vectors/pair.batch"))?;
-        let (statement, prefix, _) = prepare(&batch)?;
-        let (mut ctx, _) = Instance::parse(&statement, &prefix)?;
+            let batch = pq_statement::compact::fixture_pair();
+        let (statement, prefix, _) = v5::witness(&batch)?;
+        let (mut ctx, _) = v5::parse(&statement, &prefix)?;
         let paths = ctx.paths.clone();
         // Repeating two schedules exercises arbitrary partial halves and
         // both allocation paths without proving any additional signatures.
-        for n in [1, 2, 3, 7, 8, 11, 14, 15, 31, 152] {
+        for n in [1, 2, 3, 7, 8, 11, 14, 15, 31, 192] {
             ctx.paths = paths.iter().copied().cycle().take(n).collect();
             let rows: Vec<[u64; 64]> = (0..ctx.active())
                 .map(|i| {
@@ -324,11 +360,12 @@ mod tests {
                     })
                 })
                 .collect();
-            let init = || ProverState::new(domain(1).words(), ctx.seed.words());
+            let init = || ProverState::new(v5::iv().words(), ctx.seed.words());
             let mut expected = init();
             let point = dense(&mut expected, &ctx, &rows);
             let transcript = expected.into_proof();
-            let words = ctx.active() * (size_of::<GroupedRow>() / size_of::<u64>());
+            let len = ctx.active().max(1 << (ctx.log() - 1));
+            let words = len * (size_of::<GroupedRow>() / size_of::<u64>());
             let mut dirty = vec![u64::MAX; words + 1];
             for scratch in [&mut [][..], &mut dirty[..]] {
                 let mut actual = init();

@@ -1,4 +1,4 @@
-# D28 public API, continuation and retirement source audit
+# Tenderlink public API, continuation and retirement source audit
 
 **Source-review result:** the bounded inventory contains **24 public `Engine`
 methods**. The reviewed consensus mutators have an active/initialized guard and
@@ -20,13 +20,13 @@ network services, or physical persistence tests.
 Source baseline: `e1ccfcd53`; audit checkout:
 `929fe5a570b50b58bd366606bb891e09653f1460` on `verify/d28-public-api`.
 The reviewed production files compare unchanged against that baseline.
-`tenderlink/src/d28.rs` SHA-256:
+`tenderlink/src/engine.rs` SHA-256:
 `6f4327316b86f5080aa06d1d97b037a99550f527995abb8b834f632145cc276c`.
 The scoped `results/public-api-audit-SHA256SUMS` pins all reviewed source,
 this report, the checker and retained inventory/check log.
 
-Paths below abbreviate `D = tenderlink/src/d28.rs`, and `C`, `R`, `G`, `T`,
-`U`, `A`, `H`, `P` respectively mean `tenderlink/src/d28/{core,recovery,gossip,
+Paths below abbreviate `D = tenderlink/src/engine.rs`, and `C`, `R`, `G`, `T`,
+`U`, `A`, `H`, `P` respectively mean `tenderlink/src/engine/{core,recovery,gossip,
 runtime,durable,atomic,chain,runtime/payload}.rs`.
 
 Review covered the complete `Engine` implementation blocks in D/C/R/G,
@@ -44,7 +44,7 @@ reviewed bodies. No result below is established just by a grep/token match.
 Reproduce the neutral inventory (no compilation):
 
 ```sh
-python3 tenderlink/formal/public_api_audit.py > /tmp/d28-public-api-inventory.json
+python3 tenderlink/formal/public_api_audit.py > /tmp/tenderlink-public-api-inventory.json
 sha256sum -c tenderlink/formal/results/public-api-audit-SHA256SUMS
 ```
 
@@ -65,7 +65,7 @@ It does not imply a successful physical commit; that is the backend contract.
 | `recover_with_emission` | C:908–919 | `attach`; `recover_inner` starts with `check`; `e.finish(r)?` before returning engine. | Validates saved state, completes proposal/intents, replays and drives. Error returns no engine. |
 | `init` | D:1014–1023; inner 1024–1100 | Inner first rejects inactive; lower/equal height returns `Ok(false)` without changing config; outer finish. | Higher trusted INIT seals config, clears bounded height state, optionally starts, drives and full-checkpoints before success. |
 | `receive` | C:165–172; shared wrapper 194–213 | `receive_inner` checks first (221); wrapper clears RX on both outcomes and finish-wraps result. | Validates borrowed input, may install/pin, jump/start, drive/vote/sign, and export fenced output. Successful proposal receive additionally publication-fences (206–208). |
-| `validity` | C:524–527; inner 528–552 | `check` first; height/header/generation match retained current or pending reference; outer finish. | Trusted validity result may resolve body and drive/sign. Stale completion cannot retarget another retained generation. |
+| `validity` | C:524–527; inner 528–552 | `check` first; height/header/generation match retained current or pending reference; outer finish. | Trusted validity result may resolve body and drive/sign. Stale completion cannot redelegate another retained generation. |
 | `supply_proposal` | D:1488–1497; inner 1498–1539 | `check`; live proposal tag and no own current PV; outer finish. | Trusted Valid candidate prepares body/header intent, completes header, emits and drives/signs. |
 | `elapse` | C:787–790; inner 863–902 | `check` first; outer finish. | Online countdown/grid writes, initial start, drive/vote and periodic fenced exports. |
 | `serve` | G:285–293; inner 294–359 | `check` first; outer finish; publication fence after selecting a plan (305). | At most one retained complete frame; no signing/new consensus evidence. Peer status is only a targeting hint. |
@@ -288,7 +288,7 @@ Integrated runtime supplies additional discipline:
   (707–735,758–779); old work is retired on higher-height transition (1849–1851).
 * `Config::crosslink` explicitly delegates roster/order/namespace provenance to
   host agreed state (D:102–106). Chain PV/PC signatures do **not** bind the full
-  D28 config hash (H:1–7). Historical consistency is therefore an external safety
+  tenderlink config hash (H:1–7). Historical consistency is therefore an external safety
   premise, not supplied by config hashing or an equality check at one height.
 
 ## Raw exposure versus integrated enforcement
@@ -311,7 +311,7 @@ active state or durable storage. They are trusted low-level cryptographic
 primitives, not a safe one-signer consensus API. Any theorem about guarded
 `Engine` invocations must not quantify over arbitrary module-wide calls with
 that key. `runtime::hello_packet` (T:788–799) signs a transport-session-domain
-message, not a D28 vote. `chain::decision_fat_pointer` (H:37–49) exports already
+message, not a tenderlink vote. `chain::decision_fat_pointer` (H:37–49) exports already
 accepted signatures and performs no new signing. Transport/body-attestation
 cryptography and its domain separation are not proved by this audit.
 

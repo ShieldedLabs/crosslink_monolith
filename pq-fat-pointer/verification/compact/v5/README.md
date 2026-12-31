@@ -1,14 +1,14 @@
 # Compact v5 candidate
 
-**[Full 2-to-1 recursion](FULL.md)** is the active goal. The merge sizes below measure the partial WHIR baseline with public reductions.
+**[Full 2-to-1 recursion](FULL.md)** is the active goal. The v5 merge described below carries public child reductions.
 
-The [Rust prover](../../../engine/src/flat/v5.rs) and [one-layer merge](../../../engine/src/flat/recursion/v5.rs) are opt-in. The current CLI and the earlier BLINCS evidence retain their formats. No proof-version or deployment approval is implied.
+The [Rust prover](../../../engine/src/flat/v5.rs) and [one-layer merge](../../../engine/src/flat/recursion/v5.rs) are used by the node, in its process `zebrad certificate-proofs`.
 
 ## Public inputs
 
-The caller independently selects v5, suite 1, profile 1 and rate 1. The [Zebra adapter](../node/README.md) obtains the vote and roster from trusted context. The 238-byte public statement is the namespace (32), TFC hash (32), positive BFT height (8), flagged precommit round (4), roster length (2), exact signer bitmap (128) and roster root (32). All integers use little endian. The block may additionally pin the bitmap.
+The caller independently selects v5, suite 1, profile 1 and rate 1. It must obtain the vote and roster from trusted context. The 238-byte public statement is the namespace (32), TFC hash (32), positive BFT height (8), flagged precommit round (4), roster length (2), exact signer bitmap (128) and roster root (32). All integers use little endian. The block may additionally pin the bitmap.
 
-The flat header contains `43 46 50 05 01 01 00 00` and an exact 4-byte payload length. The marker changes the transcript initialization. The payload contains each 48-byte key and 8-byte positive stake in order, then 80 hint bytes per selected signer, then the proof. Count every stake in the denominator. The sum is below 2^74 and the scaled products below 2^76. Rust uses u128. Accept strict quorum only. The complete flat file must fit 1 MiB.
+The flat header contains `43 46 50 05 01 01 00 00` and an exact 4-byte payload length. The marker changes the transcript initialization. The payload contains each 48-byte key, 8-byte positive stake and 32-byte finalizer name in order, then 80 hint bytes per selected signer, then the proof. Count every stake in the denominator. The sum is below 2^74 and the scaled products below 2^76. Rust uses u128. Accept strict quorum only. The complete flat file must fit 1 MiB.
 
 The merge header is `CLB3MR05` followed by four bytes for suite, profile, rate and arity. Each of the 2–8 child records contains a little-endian 4-byte reduction length, the complete reduction including explicit roster, and 24 bytes per nonfinal projection. The child’s standalone 12-byte header is checked at generation. Its version and parameters are fixed by the merge profile. The merge transcript binds the ordered statements, their lengths, the records and the header. Every occurrence has its own full roster. No reference flag is decoded. The parent body consumes the remaining bytes.
 
@@ -16,18 +16,20 @@ Reserve 519,552 bytes for unshared child paths and 12 for the flat header. This 
 
 ## Evidence and boundaries
 
-| Layer | Checked result | Scope left open |
-| --- | --- | --- |
-| Specification | The [v5 overlay](width.patch) sets the stake width and profile and connects the translated roster digest to the verifier in a separate Lean project. [Size obligations](WideChecks.lean) use exact naturals and the wider Clean comparator. | End-to-end perfect completeness, soundness, honest attribution, profile adoption and quantitative security. |
-| Lean verifier | The independent byte reader refines the v5 mathematical acceptance relation. It shares the mathematical BLAKE3, transcript and algebra with that relation. The separate raw-witness verifier checks all 6,656 signature bytes per selected signer. | These checks alone cannot justify any cryptographic assumption. |
-| Rust correspondence | The [whole portable driver](../../../engine/compact/src/lib.rs) is [translated](RustRoster.lean) from Rust. Admission, all three borrowed ranges, the exact v5 header and the [caller’s checks](CompactCaller.lean) are proved on arbitrary machine slices, including malformed inputs. [Declaration types](declarations.txt) expose the premises. | The executable Lean backend satisfies both remaining [contracts](declarations.txt#L114). The native Rust transcript reader and algebra still need correspondence proofs. |
-| Roster commitment | [RosterTree.lean](RosterTree.lean) proves exact 56-byte row slicing, duplicate and stake checks on admitted inputs, power-of-two width, zero leaf padding, ordered internal hashes and the final digest. [The extracted Rust BLAKE3 functions](FULL.md#roster-hash-in-the-relay) satisfy both [tree hash laws](declarations.txt#L410), so [the roster digest](declarations.txt#L472) needs no backend premise. | The result covers derive-key for the roster domains. The native transcript, parent constraints, compiler and optimized hashing paths have separate obligations. |
-| Full parent recipient | [FullParent.lean](FullParent.lean) proves the extracted frame and caller decisions, including both bitmap policies, for all representable inputs. | [Body verification](FULL.md#recipient-checks) is a named premise. Circuit and proof-system soundness remain open. |
-| Tests | [Digest-pinned fixtures](cases/certificates.sha256) include two full 1,024-signer batches, a 3-of-1,024 case and repeated full children. The independent Lean verifier, the translated driver with Lean backend and [native Rust](cases/decisions.rs) receive the [same 42 requests](cases/DriverCases.lean). [The results](cases/mixed.tsv) include one accepted complete proof and 41 rejections. | This samples executions. No hardware, timing, recursive cryptographic security or deployment certification follows. |
-| Trust | A pinned nightly rustc, Charon and Aeneas produce the model. Stock Lean checks it with propositional extensionality, classical choice and quotient soundness. | Review the compiler and translator semantics, platform and OS, readable caller-owned buffers, allocation and hardware. Verify acceleration separately. |
+The [named-roster audit](named-roster/README.md) gives the current flat verifier
+coverage and its execution assumptions. See the [transcript reviewer’s guide](NONCE.md)
+for the native reader and the [full-parent relation](FULL.md) for recursion.
+The [earlier 56-byte roster checkpoint](CORRESPONDENCE.md) records its own scope.
 
 ## Reproduction
 
-From this directory run `bash check.sh /absolute/new-directory [old-fixtures]` on x86-64 Linux with the [pinned dependencies](../../rust/README.md) available locally. The optional directory contains the signed M3 fixture batches. The default regenerates them separately. The fixture tool multiplies each 32-bit stake by 4,294,967,297, preserving the quorum ratio and every signature. The eight-child case alternates the two full statements four times. Its complete file is 1,455,868 bytes, with 258,256 bytes of parent proof. The two-child file is 524,388 bytes, with 224,976 bytes of parent proof.
+Run [check.sh](check.sh) with the pinned Linux extraction tools and Lean
+dependencies. Use a new absolute output path.
 
-`bash kernel.sh --leap /absolute/new-directory` is for development. For official evidence use a different fresh directory with `bash kernel.sh /absolute/new-directory`. It checks the locked sources, regenerates the complete Charon/Aeneas extraction and compares all bytes, builds every local module without Leap, checks declaration dependencies and runs `leanchecker --fresh -v WideAudit`. Dependencies are shared at the pinned revisions. `modules.txt` and `model.sha256` in the resulting project identify the actual inputs. See [the replay record](replay.txt) for the hashes and test scope. The source overlay preserves the previous [v4 checkpoint](../README.md).
+```bash
+bash check.sh /absolute/new-output
+```
+
+The replay compares the [expected decisions](cases/mixed.tsv) and [native storage
+records](cases/storage.sha256) with the independent verifier. The
+[named-roster audit](named-roster/README.md#replay) has the release replay.

@@ -1,0 +1,49 @@
+version = 1
+reviewer = "weijiekoh"
+started = "2026-12-24T07:42:24.337291+00:00"
+completed = "2026-12-24T07:45:16.691963+00:00"
+revision = "e0e89a71a3976862c1f21b6c2bfd56c16964e8b2"
+book_tree = "54fdb50d9c09724b75516674eed21388616beab3"
+mode = "scatter"
+origin = "interactive"
+seed = 3123266170763113643
+session = "83c0c2667eaa"
+
+[[review]]
+property = "P-072"
+aspect = "correspondence"
+target = "P-072-C04"
+verdict = "unsure"
+fingerprint = "ab5cf818e42281424529cce3bda2cf5a52292256a19e8031f18da15407236947"
+question_id = ""
+question_prompt = "Does the named implementation evidence support this claim?"
+question_options = ["Agree", "I have a question", "Disagree", "Other — enter an answer", "I'm unsure", "Skip"]
+question_digest = "bec2aaf60ae1f1909a41f0c2aceb2c3103d3a5358f0221f737ef9979ea450216"
+answer = "Unsure"
+note = ""
+
+[[review]]
+property = "TL-A001"
+aspect = "specification"
+target = "OutputsAgree"
+verdict = "unsure"
+fingerprint = "a737fbc989c1ec9d365a27680281f9485357a6a8421993ac6e6e0accfa8e0254"
+question_id = ""
+question_prompt = "Does this formal statement express the requirement under its assumptions?"
+question_options = ["Agree", "I have a question", "Disagree", "Other — enter an answer", "I'm unsure", "Skip"]
+question_digest = "1aff95b0fdc7ee0086caccbde412d22f350663810220da248f2f5517157e4247"
+answer = "Unsure"
+note = ""
+
+[[review]]
+property = "TL-S002"
+aspect = "zip"
+target = "TL2"
+verdict = "unsure"
+fingerprint = "ef1c30eec27e8ef5de048f525be16d66f773db3fbe3dd994830fce462160fdf1"
+question_id = ""
+question_prompt = "Does this ZIP passage accurately describe the requirement?"
+question_options = ["Agree", "I have a question", "Disagree", "Other — enter an answer", "I'm unsure", "Skip"]
+question_digest = "7d5df575529e4502606b1cef3575ef67e5998daf2c466b88d41329578d28b752"
+answer = "Unsure"
+note = ""

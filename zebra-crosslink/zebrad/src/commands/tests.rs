@@ -15,7 +15,6 @@ fn args_with_subcommand_pass_through() {
         (true, false, false, vec!["zebrad", "-h"]),
         (true, false, false, vec!["zebrad", "--help"]),
         (false, true, false, vec!["zebrad", "start"]),
-        (false, false, false, vec!["zebrad", "migrate-seed"]),
         (
             false,
             false,

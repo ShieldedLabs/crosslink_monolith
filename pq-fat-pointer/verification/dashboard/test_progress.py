@@ -114,6 +114,26 @@ class DesignRecord(unittest.TestCase):
         self.assertEqual((current["cases"], current["accepted"]), (42, 1))
         printed = (progress.V / "compact/v5/declarations.txt").read_text().splitlines()
         for key, declaration in {"digest": "Standard.hash_laws", "pair": "Pair.Public",
+                                 "seed": "Standard.statement_hash", "cursor": "TapeCursor.framing",
+                                 "scalar": "TapeScalar.exact_read", "root": "TapeDigest.read_root",
+                                 "opening": "TapeOod.replay_prefix", "schedule": "TapeSchedule.kernel_agreement",
+                                 "sponge": "TapeSponge.squeeze_exact",
+                                 "buffer": "TapeBufferReader.begin_exact",
+                                 "nonce": "TapeBufferReader.nonce_slot",
+                                 "physical": "PhysicalKernel.kernel_agreement",
+                                 "geometry": "ReaderGeometry.shape_exact",
+                                 "controls": "CompositeKernel.kernel_agreement",
+                                 "childReplay": "Pair.Relay.exact_events",
+                                 "orderedClaim": "Pair.Relay.claim",
+                                 "twoPass": "NativeSchedule.kernel_agreement",
+                                 "pathLink": "PathLink.check_eq",
+                                 "nonceCheck": "ReaderNonce.checked17_window",
+                                 "initialRead": "FrontReader.first_exact",
+                                 "scalarBatch": "ReaderTranscript.scalars_window",
+                                 "sampleBatch": "ReaderTranscript.samples_window",
+                                 "merkleLevel": "ReaderMerkle.supported_parents",
+                                 "readComparison": "ReadStore.comparison",
+                                 "storedPremises": "ReadStore.bound",
                                  "parent": "Parent.profile", "contracts": "Portable.Laws"}.items():
             line = int(current["anchors"][key].removeprefix("L"))
             self.assertIn(declaration, printed[line - 1])
@@ -122,22 +142,36 @@ class DesignRecord(unittest.TestCase):
         self.assertIn("exactly two", current["recursion"]["REC-02"]["decision"])
         self.assertIn("complete roster", current["recursion"]["REC-06"]["decision"])
         self.assertIn("inside", current["recursion"]["REC-09"]["decision"])
+        self.assertEqual(current["fullDeclarations"], 2017)
+        self.assertEqual(current["storageAnchor"], "L230")
+        counts = [int(row.split()[2]) for row in printed if row.endswith(" declarations")
+                  and len(row.split()) == 4 and row.split()[1] == "checked"]
+        self.assertEqual((current["modules"], current["declarations"]), (len(counts), sum(counts)))
+        self.assertEqual([len(current["recursion"][code]["models"])
+                          for code in ("REC-10", "REC-11", "REC-12")], [3, 7, 2])
+        full = (progress.V / "recursion/full/declarations.txt").read_text().splitlines()
+        for code in ("REC-10", "REC-11", "REC-12"):
+            for model in current["recursion"][code]["models"]:
+                self.assertTrue(model["question"].endswith("?"))
+                self.assertTrue(full[int(model["anchor"][1:]) - 1].startswith('"' + code + "  "))
+        self.assertNotIn("models", current["recursion"]["REC-01"])
         self.assertEqual(current["metal"]["M7-01"]["anchor"], "L9-L10")
         self.assertIn("public", result["notes"]["ENC-01"])
         seen = set()
         for key, entry in current["recursion"].items():
             self.assertTrue(set(entry["parents"]) <= seen)
             seen.add(key)
-        for path in ("compact/REVIEW.md", "compact/v5/FULL.md", "compact/v5/declarations.txt",
+        for path in ("compact/REVIEW.md", "compact/v5/declarations.txt",
                      "compact/v5/cases/mixed.tsv", "compact/v5/replay.txt",
-                     "recursion/REVIEW.md", "recursion/declarations.txt"):
+                     "recursion/full/declarations.txt",
+                     "recursion/full/replay.txt", "recursion/REVIEW.md", "recursion/declarations.txt"):
             with patch.dict(progress.PINS, {path: "0" * 64}):
                 with self.assertRaises(ValueError):
                     progress.records(self.report, self.data)
 
     def test_metal_pilot_is_pinned_separately_from_the_original_questions(self):
         self.assertEqual(len(self.report["packets"]), 58)
-        for path in ("METAL.md", "metal/README.md", "metal/replay.txt", "metal/declarations.txt",
+        for path in ("metal/replay.txt", "metal/declarations.txt",
                      "metal/source.sha256", "metal/inputs.sha256"):
             self.assertIn(path, progress.PINS)
             with patch.dict(progress.PINS, {path: "0" * 64}):
@@ -168,7 +202,7 @@ class DesignRecord(unittest.TestCase):
             self.assertTrue(note)
             self.assertRegex(source, r"^verification/protocol/issued-only/Flat[A-Za-z]+[.]lean#L\d+-L\d+$")
             self.assertEqual(self.report["packets"][key]["human"], "pending")
-        for name in ("README.md", "source.sha256", "replay.txt", "cases.tsv", "inbox.tsv", "declarations.txt"):
+        for name in ("source.sha256", "replay.txt", "cases.tsv", "inbox.tsv", "declarations.txt"):
             path = "protocol/issued-only/" + name
             self.assertIn(path, progress.PINS)
             with patch.dict(progress.PINS, {path: "0" * 64}):
@@ -259,7 +293,7 @@ class DesignRecord(unittest.TestCase):
         result = progress.records(self.report, self.data)
         self.assertRegex(result["relay"], r"^[0-9a-f]{40}$")
         self.assertNotIn(result["relay"], [result["study"], result["revision"]])
-        for name in ("README.md", "source.sha256", "replay.txt", "cases.txt"):
+        for name in ("source.sha256", "replay.txt", "cases.txt"):
             path = "protocol/relay/" + name
             self.assertIn(path, progress.PINS)
             with patch.dict(progress.PINS, {path: "0" * 64}):
@@ -270,7 +304,7 @@ class DesignRecord(unittest.TestCase):
         result = progress.records(self.report, self.data)
         self.assertRegex(result["access"], r"^[0-9a-f]{40}$")
         self.assertNotIn(result["access"], [result[x] for x in ("study", "revision", "relay")])
-        for name in ("README.md", "source.sha256", "replay.txt", "events.tsv", "declarations.txt"):
+        for name in ("source.sha256", "replay.txt", "events.tsv", "declarations.txt"):
             path = "protocol/public-access/" + name
             self.assertIn(path, progress.PINS)
             with patch.dict(progress.PINS, {path: "0" * 64}):
@@ -293,7 +327,7 @@ class DesignRecord(unittest.TestCase):
         self.assertRegex(result["issuance"], r"^[0-9a-f]{40}$")
         self.assertNotIn(result["issuance"], [result[x] for x in ("study", "revision", "relay", "access")])
         self.assertEqual(result["coverage"], {"a": 896, "b": 896, "overlap": 768, "union": 1024})
-        for name in ("README.md", "source.sha256", "replay.txt", "pairs.tsv", "joins.tsv",
+        for name in ("source.sha256", "replay.txt", "pairs.tsv", "joins.tsv",
                      "splits.sha256", "declarations.txt"):
             path = "protocol/issuance/" + name
             self.assertIn(path, progress.PINS)

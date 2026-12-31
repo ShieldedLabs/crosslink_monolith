@@ -11,13 +11,13 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Activation height (of a slash fork rule).** The height of the proof-of-work block at which a slash fork rule burns bonds. Defined in [Slash Forks § Terminology](zips/draft-shieldedlabs-crosslink-slash-forks.md#terminology).
 
-**Activation stages ($h_0$, $h_1$, $h_2$).** The heights from which staking actions are valid ($h_0$), whose stake selects the first roster ($h_1$), and above which blocks may carry a fat pointer ($h_2$). Defined in [Trailing Finality § Activation stages](zips/draft-shieldedlabs-crosslink-finality.md#activation-stages). Code: `staking_height`, `roster_height`, `activation_height`.
+**Activation stages ($h_0$, $h_1$, $h_2$).** The activation height of Crosslink's network upgrade, from which its rules apply ($h_0$), and two heights at offsets from it: the one whose stake selects the first roster ($h_1$), and the one above which blocks may carry a fat pointer ($h_2$). Defined in [Trailing Finality § Activation stages](zips/draft-shieldedlabs-crosslink-finality.md#activation-stages). Code: `activation_height`, `roster_height`, `finality_height`.
 
 **Assured Finality.** For all honest nodes at all times, their local finalities lie on one chain: one is an ancestor of the other or they are equal. Defined in [Trailing Finality § Security properties](zips/draft-shieldedlabs-crosslink-finality.md#security-properties).
 
 **Base family, BFT family.** The two families of NewNet messages: the base family carries everything that does not depend on the BFT protocol, and the BFT family carries the messages of the finalizers' protocol. Defined in [Network Protocol § Terminology](zips/draft-shieldedlabs-crosslink-networking.md#terminology).
 
-**BFT chain.** The chain of trailing finality certificates that finalizers decide with bounded Tendermint. Defined in [Trailing Finality § Overview](zips/draft-shieldedlabs-crosslink-finality.md#overview).
+**BFT chain.** The chain of trailing finality certificates that finalizers decide with Tenderlink. Defined in [Trailing Finality § Overview](zips/draft-shieldedlabs-crosslink-finality.md#overview).
 
 **BFT-final snapshot.** The snapshot of the newest trailing finality certificate a node knows to be decided. Defined in [Trailing Finality § BFT finality](zips/draft-shieldedlabs-crosslink-finality.md#bft-finality). Code: `bft_final_snapshot`.
 
@@ -25,21 +25,21 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **BFT height.** A trailing finality certificate's position in the BFT chain, counted from 0. Defined in [Trailing Finality § Trailing finality certificates](zips/draft-shieldedlabs-crosslink-finality.md#trailing-finality-certificates). Code: `BftHeight`.
 
-**Bond.** An amount locked and delegated to one finalizer, adding to its voting power and earning staking rewards. Also "delegation bond". Defined in [Staking § Delegation bonds](zips/draft-shieldedlabs-crosslink-staking.md#delegation-bonds). Code: `DelegationBond`.
+**Bond.** An amount locked and delegated to one finalizer, adding to its voting power and earning staking rewards. Defined in [Staking § Bond records](zips/draft-shieldedlabs-crosslink-staking.md#bond-records). Code: `Bond`.
 
 **Bond key.** The key whose signature authorizes staking actions on a bond. Defined in [Staking § Bond keys](zips/draft-shieldedlabs-crosslink-staking.md#bond-keys). Code: `BondKey`.
 
 **Bond salt.** A random value in the terms of a bond's creation that keeps two otherwise identical bonds from deriving the same bond key. Defined in [Staking § Terminology](zips/draft-shieldedlabs-crosslink-staking.md#terminology).
 
-**Bond state.** Where a bond is in its life: active, unbonding, withdrawn or burned. Defined in [Staking § Bond states](zips/draft-shieldedlabs-crosslink-staking.md#bond-states). Code: `BondStatus`.
-
-**Bounded Tendermint.** Crosslink's BFT protocol: a variant of Tendermint in which each node's memory stays bounded. Defined in [Bounded Tendermint § Overview](zips/draft-shieldedlabs-crosslink-bounded-tendermint.md#overview). Code: `tenderlink`, whose bounded engine is named D28.
+**Bond state.** Where a bond is in its life: active or unbonding. Defined in [Staking § Bond states](zips/draft-shieldedlabs-crosslink-staking.md#bond-states). Code: `BondStatus`.
 
 **Burn set.** The bonds that a slash fork rule burns. Defined in [Slash Forks § Burning bonds](zips/draft-shieldedlabs-crosslink-slash-forks.md#burning-bonds).
 
 **Candidate ($\mathsf{candidate}(H)$).** For a proof-of-work block $H$ with a fat pointer, the lower of the snapshot of the TFC it names and the block $\sigma$ below $H$. Defined in [Trailing Finality § Local finality](zips/draft-shieldedlabs-crosslink-finality.md#local-finality).
 
-**Cold key.** A finalizer's long-lived identity key, under a hash-based signature scheme; it signs key rotations only. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).
+**Co-signature.** A second signature on a vote or proposal, by a newer hot key of its signer than the roster names; a finalizer whose decided chain carries that newer key counts the vote or proposal only with it. Defined in [BFT Protocol § Finalizer discovery and connections](zips/draft-shieldedlabs-crosslink-bft-protocol.md#finalizer-discovery-and-connections). Code: `CoSig`, `cosig`.
+
+**Cold key.** A finalizer's long-lived identity key, under a hash-based signature scheme; it signs hot-key certificates only. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).
 
 **Confirmation depth ($\sigma$).** The number of proof-of-work headers a trailing finality certificate carries above its snapshot. Defined in [Trailing Finality § Snapshots and confirmation depth](zips/draft-shieldedlabs-crosslink-finality.md#snapshots-and-confirmation-depth). Code: `bc_confirmation_depth_sigma`.
 
@@ -49,33 +49,43 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Decided TFC.** A TFC with a valid fat pointer whose parent is decided; the genesis TFC is decided by construction. Defined in [Trailing Finality § Terminology](zips/draft-shieldedlabs-crosslink-finality.md#terminology).
 
-**Equivocation.** Signing two conflicting messages. Defined in [Bounded Tendermint § Equivocation](zips/draft-shieldedlabs-crosslink-bounded-tendermint.md#equivocation).
+**Equivocation.** Signing two conflicting messages. Defined in [BFT Protocol § Equivocation](zips/draft-shieldedlabs-crosslink-bft-protocol.md#equivocation).
 
 **Extension rule.** The TFC a proof-of-work block's fat pointer names is at least as late in the BFT chain as the one its parent names. Defined in [Trailing Finality § Validity of proof-of-work blocks](zips/draft-shieldedlabs-crosslink-finality.md#validity-of-proof-of-work-blocks).
 
-**Fat pointer.** The part of a proof-of-work block, outside its header, that names a trailing finality certificate and carries the finalizer signatures that decided it. Defined in [Trailing Finality § Fat pointer](zips/draft-shieldedlabs-crosslink-finality.md#fat-pointer). Code: `FatPointerToTFC`.
+**Fat pointer.** The name of a trailing finality certificate in a proof-of-work block, with the finalizer signatures that decided it, which travel beside the block. Defined in [Trailing Finality § Fat pointer](zips/draft-shieldedlabs-crosslink-finality.md#fat-pointer). Code: `FatPointerToTFC`.
+
+**Fat-pointer history.** The list of the fat pointers that the blocks of a proof-of-work branch carry, or that the TFCs of the BFT chain carry, committed to by the root of a Merkle tree. Defined in [Trailing Finality § Fat-pointer histories](zips/draft-shieldedlabs-crosslink-finality.md#fat-pointer-histories). Code: `History`, in `fat_pointer_history`.
 
 **Final Agreement.** An assumption about the BFT protocol: any two decided TFCs that honest nodes have held lie on one chain. Defined in [Trailing Finality § Model and assumptions](zips/draft-shieldedlabs-crosslink-finality.md#the-bft-subprotocol).
 
 **Finalization safety hazard.** The record a node makes when the candidate of its new best chain conflicts with its local finality, which can happen only if the assumptions of Assured Finality have failed. Defined in [Trailing Finality § Security properties](zips/draft-shieldedlabs-crosslink-finality.md#security-properties).
 
-**Finalizer.** A participant that votes in bounded Tendermint, with voting power equal to the stake delegated to it. Defined in [Staking § Finalizers](zips/draft-shieldedlabs-crosslink-staking.md#finalizers). Code: validator, in `tenderlink`.
+**Finalizer.** A participant that votes in Tenderlink, with voting power equal to the stake delegated to it. Defined in [Staking § Finalizers](zips/draft-shieldedlabs-crosslink-staking.md#finalizers). Code: validator, in `tenderlink`.
 
-**Finalizer address.** A finalizer's public key with its signature consenting to act as a finalizer; bonds are delegated to it. Defined in [Staking § Finalizers](zips/draft-shieldedlabs-crosslink-staking.md#finalizers). Code: `FinalizerAddress`.
+**Finalizer address.** What a bond names its finalizer by: the hash `K` of the finalizer's cold key and its intent secret `r`, from which a chain derives the finalizer's identity, written in Bech32m under `zfin`, `zfintest` or `zfinregtest`. Defined in [Staking § Finalizers](zips/draft-shieldedlabs-crosslink-staking.md#finalizers). Code: `FinalizerAddress`.
 
 **Finalizer commission.** The share of staking rewards paid to roster finalizers. Defined in [Staking § Finalizer commission](zips/draft-shieldedlabs-crosslink-staking.md#finalizer-commission). Code: `FINALIZER_COMMISSION_DIVISOR`.
 
 **Finalizer hello.** The BFT-family message by which a node shows a peer that it holds a voting key. Defined in [Network Protocol § Terminology](zips/draft-shieldedlabs-crosslink-networking.md#terminology).
 
+**Finalizer rewards.** A finalizer's ledger balance of earned commission, which a staking action turns into a bond. Defined in [Staking § Finalizer rewards](zips/draft-shieldedlabs-crosslink-staking.md#finalizer-rewards). Code: bank.
+
+**Finalizer's last conversion.** The transaction that last converted the finalizer's rewards into a bond. Defined in [Staking § Terminology](zips/draft-shieldedlabs-crosslink-staking.md#terminology). Code: `last_conversion`.
+
+**Guided repair.** Recovery of missing proposals or decisions by requesting evidence from peers. Defined in [BFT Protocol § Liveness over a lossy network](zips/draft-shieldedlabs-crosslink-bft-protocol.md#liveness-over-a-lossy-network).
+
 **Hello.** The base-family message a node sends once on each connection to tell its protocol version and capabilities. Defined in [Network Protocol § Hello](zips/draft-shieldedlabs-crosslink-networking.md#hello).
 
 **Honest at time $t$.** A node is honest at time $t$ if it has followed the protocol up to and including $t$; a node that an adversary cuts off from the network is not honest. Defined in [Trailing Finality § Terminology](zips/draft-shieldedlabs-crosslink-finality.md#terminology).
 
-**Hot key.** A finalizer's voting key: an Ed25519 key and an ML-DSA-44 key, both of which sign. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).
+**Hot key.** A finalizer's voting key, under the same hash-based signature scheme as its cold key. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures). Code: `HotKeys`, `hot_key`.
 
-**Key number.** The sequence number of a key rotation, exactly one more than the last. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).
+**Hot-key certificate.** A cold key's signed statement that a hot key of a given version is its finalizer's, published as a staking action. Each must raise the version in force, and rosters name the new key from the first snapshot at or after the block that publishes it. Defined in [Trailing Finality § Hot keys](zips/draft-shieldedlabs-crosslink-finality.md#hot-keys). Code: `HotKeyCertificate`, `PublishHotKey`.
 
-**Key rotation.** A message signed by a finalizer's cold key that replaces its hot key; carried in a TFC, in force from the next BFT height, numbered exactly one more than the last. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).
+**Key rotation.** The replacement of a finalizer's hot key by a hot-key certificate of a higher key version, in force in the first roster whose snapshot holds the certificate. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).
+
+**Key version.** The version a hot-key certificate gives its hot key; it must be greater than the version in force, and versions may skip. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures). Code: `key_version`.
 
 **Last Final Snapshot rule.** The snapshot of the certificate a proof-of-work block's fat pointer names is an ancestor of that block. Defined in [Trailing Finality § Validity of proof-of-work blocks](zips/draft-shieldedlabs-crosslink-finality.md#validity-of-proof-of-work-blocks).
 
@@ -87,43 +97,45 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Local finalization linearity.** A node's local finality never rolls back. Defined in [Trailing Finality § Security properties](zips/draft-shieldedlabs-crosslink-finality.md#security-properties).
 
-**Lock, valid value.** A lock is a value and a round, held by a finalizer that has precommitted the value in that round; a valid value is held by a finalizer that has seen a prevote certificate for it. Defined in [Bounded Tendermint § Terminology](zips/draft-shieldedlabs-crosslink-bounded-tendermint.md#terminology).
-
-**Lockbox.** A finalizer's ledger balance of earned commission, which a staking action turns into a bond. Defined in [Staking § Finalizer lockboxes](zips/draft-shieldedlabs-crosslink-staking.md#finalizer-lockboxes). Code: bank.
+**Lock, valid value.** A lock is a value and a round, held by a finalizer that has precommitted the value in that round; a valid value is held by a finalizer that has seen a prevote certificate for it. Defined in [BFT Protocol § Terminology](zips/draft-shieldedlabs-crosslink-bft-protocol.md#terminology).
 
 **NewNet.** The peer-to-peer protocol Crosslink nodes run on top of STP, carrying blocks, transactions, TFC sync and BFT messages. Defined in [Network Protocol § NewNet](zips/draft-shieldedlabs-crosslink-networking.md#newnet). Code: `new_network`.
 
-**Nil.** A vote for no value. Defined in [Bounded Tendermint § Terminology](zips/draft-shieldedlabs-crosslink-bounded-tendermint.md#terminology).
+**Nil.** A vote for no value. Defined in [BFT Protocol § Terminology](zips/draft-shieldedlabs-crosslink-bft-protocol.md#terminology).
 
-**Not yet determinable.** The third outcome of judging a TFC or a proof-of-work block, beside valid and invalid: this node lacks data that the rule needs, and takes no position until it arrives. Defined in [Trailing Finality § Validity of trailing finality certificates](zips/draft-shieldedlabs-crosslink-finality.md#validity-of-trailing-finality-certificates).
+**Not yet determinable.** The third outcome of judging a TFC or a proof-of-work block, beside valid and invalid: this node lacks data that a rule needs, and no rule it can already evaluate refuses the item. Defined in [Trailing Finality § Validity of trailing finality certificates](zips/draft-shieldedlabs-crosslink-finality.md#validity-of-trailing-finality-certificates).
 
 **One-third bound.** An assumption about the BFT protocol: for every BFT height, fewer than one third of the voting units are ever cast non-honestly. Defined in [Trailing Finality § Model and assumptions](zips/draft-shieldedlabs-crosslink-finality.md#the-bft-subprotocol).
 
-**Precommit certificate.** For a round and a value, the precommits for that value in that round by distinct roster members that together are a quorum; it decides the value. Defined in [Bounded Tendermint § Terminology](zips/draft-shieldedlabs-crosslink-bounded-tendermint.md#terminology).
+**Precommit certificate.** For a round and a value, the precommits for that value in that round by distinct roster members that together are a quorum; it decides the value. Defined in [BFT Protocol § Terminology](zips/draft-shieldedlabs-crosslink-bft-protocol.md#terminology).
 
 **Prefix Agreement.** An assumption about proof of work: honest nodes agree, whenever they look, on their confirmed prefixes, those pruned by $\sigma$ blocks. Defined in [Trailing Finality § Model and assumptions](zips/draft-shieldedlabs-crosslink-finality.md#the-proof-of-work-subprotocol).
 
 **Prefix Consistency.** An assumption about proof of work: a node's chain pruned by $\sigma$ blocks is a prefix of every honest node's later best chain. Defined in [Trailing Finality § Model and assumptions](zips/draft-shieldedlabs-crosslink-finality.md#the-proof-of-work-subprotocol).
 
-**Prevote certificate.** For a round and a value, the prevotes for that value in that round by distinct roster members that together are a quorum. Defined in [Bounded Tendermint § Terminology](zips/draft-shieldedlabs-crosslink-bounded-tendermint.md#terminology).
+**Prevote certificate.** For a round and a value, the prevotes for that value in that round by distinct roster members that together are a quorum. Defined in [BFT Protocol § Terminology](zips/draft-shieldedlabs-crosslink-bft-protocol.md#terminology).
 
 **Proof of chain work.** A sample of a chain's blocks, with the paths that tie each to the history tree roots in a tip's header, from which a peer's claim about the total work of its chain is checked. Defined in [Network Protocol § Proofs of chain work](zips/draft-shieldedlabs-crosslink-networking.md#proofs-of-chain-work).
 
-**Proposer.** The finalizer chosen, weighted by stake, to propose the certificate for one round of bounded Tendermint. Defined in [Bounded Tendermint § Proposer selection](zips/draft-shieldedlabs-crosslink-bounded-tendermint.md#proposer-selection).
+**Proposer.** The finalizer chosen to propose the certificate for one round of Tenderlink. Defined in [BFT Protocol § Proposer selection](zips/draft-shieldedlabs-crosslink-bft-protocol.md#proposer-selection).
 
-**Quorum.** Votes from finalizers holding more than two thirds of the roster's voting power. Defined in [Bounded Tendermint § Terminology](zips/draft-shieldedlabs-crosslink-bounded-tendermint.md#terminology).
+**Quorum.** Votes from finalizers holding more than two thirds of the roster's voting power. Defined in [BFT Protocol § Terminology](zips/draft-shieldedlabs-crosslink-bft-protocol.md#terminology).
 
-**Retarget, unbond, withdraw.** The staking actions that move an active bond to another finalizer, start its exit so that it becomes unbonding, and take an unbonding bond's value back into the holder's ordinary funds. Defined in [Staking § Staking actions](zips/draft-shieldedlabs-crosslink-staking.md#staking-actions).
+**Redelegate, unbond, withdraw.** The staking actions that move an active bond to another finalizer, start its exit so that it becomes unbonding, and take an unbonding bond's value back into the holder's ordinary funds. Defined in [Staking § Staking actions](zips/draft-shieldedlabs-crosslink-staking.md#staking-actions).
 
-**Round.** One attempt, at a BFT height, to decide a TFC, in three steps: propose, prevote and precommit. Defined in [Bounded Tendermint § Rounds and steps](zips/draft-shieldedlabs-crosslink-bounded-tendermint.md#rounds-and-steps).
+**Round.** One attempt, at a BFT height, to decide a TFC, in three steps: propose, prevote and precommit. Defined in [BFT Protocol § Rounds and steps](zips/draft-shieldedlabs-crosslink-bft-protocol.md#rounds-and-steps).
 
-**Round entry vote.** A signed message in which a finalizer says it has entered a round. Defined in [Bounded Tendermint § Round entry votes](zips/draft-shieldedlabs-crosslink-bounded-tendermint.md#round-entry-votes).
+**Round entry vote.** A signed message in which a finalizer says it has entered a round. Defined in [BFT Protocol § Round entry votes](zips/draft-shieldedlabs-crosslink-bft-protocol.md#round-entry-votes).
 
-**Round-jump certificate.** For a round, signed votes of any kind from that round or later, by distinct roster members that together have witness weight. Defined in [Bounded Tendermint § Terminology](zips/draft-shieldedlabs-crosslink-bounded-tendermint.md#terminology).
+**Round-jump certificate.** For a round, signed votes of any kind from that round or later, by distinct roster members that together have witness weight. Defined in [BFT Protocol § Terminology](zips/draft-shieldedlabs-crosslink-bft-protocol.md#terminology).
 
-**Round-skip certificate.** For a round, the precommits of that round for any values or nil, by distinct roster members that together are a quorum. Defined in [Bounded Tendermint § Terminology](zips/draft-shieldedlabs-crosslink-bounded-tendermint.md#terminology).
+**Round-skip certificate.** For a round, the precommits of that round for any values or nil, by distinct roster members that together are a quorum. Defined in [BFT Protocol § Terminology](zips/draft-shieldedlabs-crosslink-bft-protocol.md#terminology).
 
 **Roster.** The finalizers whose votes count at a BFT height, with their stake: the largest by stake, up to a fixed number. Also called the voting roster, beside the rewards roster that splits the finalizer commission of a block. Defined in [Staking § Rosters](zips/draft-shieldedlabs-crosslink-staking.md#rosters). Code: `VotingRoster`, `active_roster_max_n`.
+
+**Share pool.** The one pool whose shares hold the worth of every active bond and of the finalizer rewards of the rewards roster; a block's bond pool is one addition to its total, and a holder's value is its shares' worth rounded down. Defined in [Staking § Share pool](zips/draft-shieldedlabs-crosslink-staking.md#share-pool). Code: `SharePool`, in `bond-accel`.
+
+**Signer bitmap.** The part of a fat pointer that names its signers: 16 bytes, one bit for each of 128 roster positions, set at each signer's position. Defined in [Trailing Finality § Fat pointer](zips/draft-shieldedlabs-crosslink-finality.md#fat-pointer). Code: `Certificate::signer_bitmap`.
 
 **Slash fork.** A hard fork that users adopt by configuring their nodes: it terminates named finalizers, removes them from the voting roster and burns the bonds delegated to them. Defined in [Slash Forks § Terminology](zips/draft-shieldedlabs-crosslink-slash-forks.md#terminology).
 
@@ -139,9 +151,9 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Sticky fork choice.** A node applies Zcash fork choice only to eligible chains that contain the node's local finality. Defined in [Trailing Finality § Best chain](zips/draft-shieldedlabs-crosslink-finality.md#best-chain).
 
-**Staker.** A holder of a bond, who delegates its stake to a finalizer and may retarget or exit it. Also "delegator". See [The Five Component Model](concepts/five-component-model.md#stakers).
+**Staker.** A holder of a bond, who delegates its stake to a finalizer and may redelegate or exit it. Also "delegator". See [The Five Component Model](concepts/five-component-model.md#stakers).
 
-**Staking action.** The part of a transaction that creates, unbonds, withdraws or retargets a bond, or turns lockbox balance into a bond. Defined in [Staking § Staking actions](zips/draft-shieldedlabs-crosslink-staking.md#staking-actions). Code: `StakingAction`.
+**Staking action.** The part of a transaction that creates, unbonds, withdraws or redelegates a bond, converts finalizer rewards into a bond, or publishes a hot-key certificate. Defined in [Staking § Staking actions](zips/draft-shieldedlabs-crosslink-staking.md#staking-actions). Code: `StakingAction`.
 
 **Staking action delay.** The blocks that must pass between a bond's creation and its unbond, and between its unbond and its withdrawal: one more than a staking day's length, so the later action falls on a later staking day. Defined in [Staking § Staking days](zips/draft-shieldedlabs-crosslink-staking.md#staking-days). Code: `STAKING_ACTION_DELAY`.
 
@@ -149,13 +161,15 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Staking period.** The fixed number of blocks from one staking day to the next. Defined in [Staking § Staking days](zips/draft-shieldedlabs-crosslink-staking.md#staking-days). Code: `STAKING_PERIOD`.
 
-**Staking pools.** The chain value pools that hold the value of active bonds, of unbonding bonds and of lockboxes. Defined in [Staking § Terminology](zips/draft-shieldedlabs-crosslink-staking.md#terminology).
+**Staking pools.** The chain value pools that hold the value of active bonds, of unbonding bonds and of finalizer rewards. Defined in [Staking § Terminology](zips/draft-shieldedlabs-crosslink-staking.md#terminology).
 
 **Staking subsidy.** The part of a block's subsidy that is issued to staking. Defined in [Staking § Terminology](zips/draft-shieldedlabs-crosslink-staking.md#terminology).
 
 **STP.** Shielded Transport Protocol: the encrypted transport over which Crosslink nodes and finalizers talk. Defined in [Network Protocol § Transport](zips/draft-shieldedlabs-crosslink-networking.md#transport). Code: `shielded_transport_pigeon`.
 
 **Tail Confirmation rule.** The headers a trailing finality certificate carries are $\sigma$ consecutive proof-of-work headers, each with valid proof of work, the deepest naming as its parent a block the validator holds. Defined in [Trailing Finality § Validity of trailing finality certificates](zips/draft-shieldedlabs-crosslink-finality.md#validity-of-trailing-finality-certificates).
+
+**Tenderlink.** Crosslink's BFT protocol: a variant of Tendermint, heavily inspired by it, in which each node's memory stays bounded. Defined in [BFT Protocol § Terminology](zips/draft-shieldedlabs-crosslink-bft-protocol.md#terminology).
 
 **Terminated finalizer.** A finalizer named by a slash fork rule. Defined in [Slash Forks § Terminology](zips/draft-shieldedlabs-crosslink-slash-forks.md#terminology).
 

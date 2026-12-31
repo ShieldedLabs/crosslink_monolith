@@ -58,8 +58,8 @@ pub enum VizPart {
     Inspection(BlockId, BlockInspection),
     Pools {
         ironwood_pool_balance: i64,
-        staking_bonded_pool_balance: i64,
-        staking_unbonded_pool_balance: i64,
+        staking_delegated_pool_balance: i64,
+        staking_undelegated_pool_balance: i64,
         finalizer_banks: Vec<(PubKeyID, u64)>,
     },
     Peers { peer_strings: Vec<String>, pow_peer_count: usize },
@@ -103,8 +103,8 @@ impl VizPart {
             VizPart::Attested(s.bc_attested.clone()),
             VizPart::Pools {
                 ironwood_pool_balance: s.ironwood_pool_balance,
-                staking_bonded_pool_balance: s.staking_bonded_pool_balance,
-                staking_unbonded_pool_balance: s.staking_unbonded_pool_balance,
+                staking_delegated_pool_balance: s.staking_delegated_pool_balance,
+                staking_undelegated_pool_balance: s.staking_undelegated_pool_balance,
                 finalizer_banks: s.finalizer_banks.clone(),
             },
             VizPart::Peers { peer_strings: s.peer_strings.clone(), pow_peer_count: s.pow_peer_count },
@@ -143,10 +143,10 @@ impl VizPart {
                 r.what_block_it_is = id;
                 r.block_inspection = inspection;
             }
-            VizPart::Pools { ironwood_pool_balance, staking_bonded_pool_balance, staking_unbonded_pool_balance, finalizer_banks } => {
+            VizPart::Pools { ironwood_pool_balance, staking_delegated_pool_balance, staking_undelegated_pool_balance, finalizer_banks } => {
                 r.ironwood_pool_balance = ironwood_pool_balance;
-                r.staking_bonded_pool_balance = staking_bonded_pool_balance;
-                r.staking_unbonded_pool_balance = staking_unbonded_pool_balance;
+                r.staking_delegated_pool_balance = staking_delegated_pool_balance;
+                r.staking_undelegated_pool_balance = staking_undelegated_pool_balance;
                 r.finalizer_banks = finalizer_banks;
             }
             VizPart::Peers { peer_strings, pow_peer_count } => {
@@ -450,8 +450,8 @@ impl ResponseFromZebra {
             block_inspection: self.block_inspection.clone(),
             start_bc_height: self.start_bc_height,
             ironwood_pool_balance: self.ironwood_pool_balance,
-            staking_bonded_pool_balance: self.staking_bonded_pool_balance,
-            staking_unbonded_pool_balance: self.staking_unbonded_pool_balance,
+            staking_delegated_pool_balance: self.staking_delegated_pool_balance,
+            staking_undelegated_pool_balance: self.staking_undelegated_pool_balance,
             finalizer_banks: self.finalizer_banks.clone(),
             peer_strings: self.peer_strings.clone(),
             pow_peer_count: self.pow_peer_count,

@@ -1,0 +1,67 @@
+# metal-dst counterexample: replay with `dst --replay FILE`
+path=flat
+host=as-written
+steps=64
+invariant=I6
+choices=0,0,0,0,0,0,0,0,0,0,0,1
+# alloc witness stack at 0x20000
+# register witness stack
+# alloc codeword at 0x30000
+# register codeword
+# alloc level digests at 0x40000
+# alloc parent scratch at 0x50000
+# alloc transpose params at 0x60000
+# allocation of transpose params fails
+# VIOLATION I6: encoder ntt_transpose binds transpose params, whose allocation failed unchecked
+# commit 0: ntt_transpose
+# command 0 completes
+# alloc eval table at 0x70000
+# commit 1: blit block 0
+# command 1 completes
+# commit 2: chain leaves
+# commit 3: chain leaves
+# command 2 completes
+# command 3 completes
+# VIOLATION I3: Tree::levels consumes level digests[0], output of a failed command
+# VIOLATION I3: the opening consumes codeword[0], output of a failed command
+# alloc gate storage at 0x80000
+# register gate storage
+# alloc bit planes at 0x90000
+# alloc weights at 0xa0000
+# alloc partial sums at 0xb0000
+# alloc sums at 0xc0000
+# alloc plane params at 0xd0000
+# commit 4: transpose
+# commit 5: histograms
+# commit 6: reduce_sums
+# command 4 completes
+# command 5 completes
+# command 6 completes
+# alloc bit planes at 0xe0000
+# alloc eq tables at 0xf0000
+# alloc dense params at 0x100000
+# commit 7: transpose, dense_rows
+# command 7 completes
+# alloc folded lanes at 0x110000
+# VIOLATION I3: the lane fold consumes codeword[0], output of a failed command
+# alloc codeword at 0x120000
+# register codeword
+# alloc level digests at 0x130000
+# alloc parent scratch at 0x140000
+# alloc eval table at 0x150000
+# commit 8: blit block 0
+# command 8 completes
+# commit 9: chain leaves
+# commit 10: chain leaves
+# command 9 completes
+# command 10 completes
+# release gate storage
+# free gate storage
+# release codeword
+# free codeword
+# free folded lanes
+# release codeword
+# free codeword
+# release witness stack
+# free witness stack
+# outcome reported to the caller: Gpu

@@ -14,11 +14,13 @@ use zcash_protocol::TxId;
 use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::value::{COIN, Zatoshis};
 
-use zcash_pool_migration::denomination::{DenominationPlan, plan_denominations};
+use zcash_pool_migration::denomination::{
+    DenominationPlan, MIGRATION_MAX_PREPARED_NOTES_PER_RUN, plan_denominations,
+};
 use zcash_pool_migration::engine::{
-    MigrationBackend, MigrationError, MigrationState, MigrationStatus, MigrationTransaction,
-    MigrationTransferId, MigrationTxKind, MigrationTxState, PoolMigrationRead, PoolMigrationWrite,
-    plan_migration,
+    BuiltTransaction, MigrationBackend, MigrationError, MigrationState, MigrationStatus,
+    MigrationTransaction, MigrationTransferId, MigrationTxKind, MigrationTxState,
+    PoolMigrationRead, PoolMigrationWrite, plan_migration,
 };
 use zcash_pool_migration::preparation::{
     FUNDING_OUTPUTS_PER_TX, PreparationPlan, plan_preparation,
@@ -28,6 +30,9 @@ use zcash_pool_migration::scheduling::AnchorBucketInterval;
 #[cfg(feature = "test-dependencies")]
 use zcash_pool_migration::testing::{MIGRATION_SCENARIOS, NOTE_SHAPE_SPLITS};
 use zcash_pool_migration_memory::{MockBackend, regtest_network};
+
+/// A stand-in for a serialized pre-signed PCZT, where only the bytes' round trip is under test.
+const STAND_IN_PCZT: &[u8] = &[1, 2, 3];
 
 /// Wrap a raw zatoshi amount as [`Zatoshis`] for the tests.
 fn zat(n: u64) -> Zatoshis {
@@ -161,13 +166,15 @@ fn reconciliation_drops_the_unfundable_tail_for_a_many_equal_note_source() {
 
     // The baseline: the same denominations with an always-fundable preparation stub, i.e. what the
     // strategy proposes for this balance absent the equal-note source's fundability constraint.
-    // Recover the exact fees `plan_migration` used from the produced plan so the baseline matches.
+    // Recover the exact fees `plan_migration` used from the produced plan, and pass the same
+    // per-run note cap it defaults to, so the baseline matches the plan it is compared against.
     let transfer_buffer = plan.denominations().note_fee_buffer();
     let prep_tx_fee = plan.denominations().prep_fees();
     let mut ref_rng = ChaCha8Rng::seed_from_u64(1);
     let proposed = plan_denominations(
         zat(balance),
         source_note_count,
+        MIGRATION_MAX_PREPARED_NOTES_PER_RUN,
         transfer_buffer,
         prep_tx_fee,
         &prep_tx_count_stub,
@@ -213,7 +220,7 @@ fn reconciliation_drops_the_unfundable_tail_for_a_many_equal_note_source() {
 
     // The reconciled plan is actually fundable from the source notes.
     let source = backend
-        .spendable_orchard_note_values()
+        .spendable_source_note_values()
         .expect("the mock source notes are available");
     assert!(
         plan_preparation(&source, &kept, prep_tx_fee).is_ok(),
@@ -294,18 +301,22 @@ fn stores_loads_and_updates_a_migration() {
     let tx = MigrationTransaction::from_parts(
         MigrationTransferId::new(0),
         MigrationTxKind::Transfer { crossing: 0 },
-        vec![1, 2, 3], // a stand-in for the serialized pre-signed PCZT
+        Some(BuiltTransaction::from_parts(
+            STAND_IN_PCZT.to_vec(),
+            TxId::from_bytes([0; 32]),
+        )),
         Vec::new(),
         BlockHeight::from_u32(2_000_100),
         BlockHeight::from_u32(2_069_220),
         None,
-        TxId::from_bytes([0; 32]),
         MigrationTxState::Signed,
         None,
         None,
         Vec::new(),
         None,
-    );
+        None,
+    )
+    .expect("a signed transaction carries its built artifact");
     let state = MigrationState::from_parts(
         MigrationStatus::Committed,
         denominations,

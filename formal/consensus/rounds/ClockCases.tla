@@ -28,14 +28,14 @@ TL0 ==
 
 \* Independent duration table, including the full first timer at round zero.
 Init1 == x \in [start : BOOLEAN, round : 0..3, voter : BOOLEAN,
-                keep : BOOLEAN, sign : BOOLEAN, early : BOOLEAN]
+                keep : BOOLEAN, sign : BOOLEAN, early : BOOLEAN, held : BOOLEAN]
 TL1 ==
     LET old == [step |-> IF x.start THEN "PreRound" ELSE "Prevote", round |-> 1, roles |-> 3]
         new == [step |-> "Propose", round |-> x.round, roles |-> IF x.keep THEN 3 ELSE 0,
-                proposal |-> FALSE, votes |-> <<>>, me |-> IF x.voter THEN 1 ELSE 0,
+                proposal |-> x.held, votes |-> <<>>, me |-> IF x.voter THEN 1 ELSE 0,
                 own |-> IF x.sign THEN <<Vote(1,x.round,"E",0)>> ELSE <<>>,
                 clocks |-> <<On(IF x.early THEN 29 ELSE <<30,33,36,39>>[x.round+1]), Off, Off, Off>>]
-        allowed == IF x.start THEN x.round = 0 ELSE x.round > 1
+        allowed == IF x.start THEN x.round = 0 ELSE x.round > 1 /\ ~x.held
     IN /\ RoundStart(old, new, Params) = (allowed /\ x.keep /\ (x.sign = x.voter) /\ ~x.early)
        /\ \A delta \in 0..4, t \in Timers, u \in Timers :
               LET expected == CASE t = Off -> Off

@@ -15,6 +15,14 @@ WIN = f"5 Commit 2 {B} {X} 2 {B} 1 {X} {X} | 3 1 1 {X}\n"
 
 
 class IndependenceTests(unittest.TestCase):
+    def test_new_capture_requires_completion_of_the_mixed_sequence(self):
+        complete = SIDE + DECIDE + WIN
+        sealed = complete.replace("ForkChoice 3", "ForkChoice 5", 1)
+        self.assertEqual(decision_capture(sealed + "End 5\n"), decision_capture(complete))
+        for torn in (sealed, sealed + "End 4\n", sealed.replace(DECIDE, "") + "End 5\n"):
+            with self.subTest(torn=torn), self.assertRaises(ValueError):
+                decision_capture(torn)
+
     def check_decision(self, text, ok):
         result = replay(text, "Decision")
         self.assertEqual(result.returncode, 0 if ok else 12, result.stdout)

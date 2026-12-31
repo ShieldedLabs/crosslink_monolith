@@ -197,15 +197,22 @@ impl FormatFields<'_> for LogfmtFields {
     }
 
     fn add_fields(&self, current: &mut FormattedFields<Self>, fields: &Record<'_>) -> fmt::Result {
+        Self::update(&mut current.fields, fields)
+    }
+}
+
+impl LogfmtFields {
+    /// Records `fields` over the span fields already stored in `current`.
+    pub fn update(current: &mut String, fields: &Record<'_>) -> fmt::Result {
         let mut updates = String::new();
-        self.format_fields(Writer::new(&mut updates), fields)?;
+        LogfmtFields.format_fields(Writer::new(&mut updates), fields)?;
         if updates.is_empty() {
             return Ok(());
         }
         // A span may be recorded repeatedly. Keep the latest value for each key
         // and bound the stored data by the number of declared fields.
         let mut merged = String::new();
-        for line in current.fields.lines() {
+        for line in current.lines() {
             let key = line.split_once('=').map(|(key, _)| key);
             if !updates
                 .lines()
@@ -215,18 +222,20 @@ impl FormatFields<'_> for LogfmtFields {
             }
         }
         merged.push_str(&updates);
-        current.fields = merged;
+        *current = merged;
         Ok(())
     }
 }
 
-impl<S> FormatEvent<S, LogfmtFields> for Logfmt
+/// `N` stores span fields as [`LogfmtFields`] does, or wraps it.
+impl<S, N> FormatEvent<S, N> for Logfmt
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
+    N: for<'a> FormatFields<'a> + 'static,
 {
     fn format_event(
         &self,
-        ctx: &FmtContext<'_, S, LogfmtFields>,
+        ctx: &FmtContext<'_, S, N>,
         mut writer: Writer<'_>,
         event: &Event<'_>,
     ) -> fmt::Result {
@@ -248,7 +257,7 @@ where
             for (depth, span) in scope.from_root().enumerate() {
                 write!(writer, " span.{depth}.name=")?;
                 write_value(&mut writer, span.name())?;
-                if let Some(fields) = span.extensions().get::<FormattedFields<LogfmtFields>>() {
+                if let Some(fields) = span.extensions().get::<FormattedFields<N>>() {
                     for pair in fields.fields.lines() {
                         write!(writer, " span.{depth}.field.{pair}")?;
                     }

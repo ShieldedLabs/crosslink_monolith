@@ -11,9 +11,8 @@ use crate::config::ZebradConfig;
 pub use self::{entry_point::EntryPoint, start::StartCmd};
 
 use self::{
-    copy_state::CopyStateCmd, export_chain::ExportChainCmd, fixup_db_stake::FixupDbStakeCmd,
-    generate::GenerateCmd, import_chain::ImportChainCmd, tip_height::TipHeightCmd,
-    migrate_seed::MigrateSeedCmd,
+    copy_state::CopyStateCmd, export_chain::ExportChainCmd, generate::GenerateCmd,
+    import_chain::ImportChainCmd, tip_height::TipHeightCmd,
 };
 
 pub mod start;
@@ -21,10 +20,8 @@ pub mod start;
 mod copy_state;
 mod entry_point;
 mod export_chain;
-mod fixup_db_stake;
 mod generate;
 mod import_chain;
-mod migrate_seed;
 mod tip_height;
 
 #[cfg(test)]
@@ -56,17 +53,11 @@ pub enum ZebradCmd {
     /// Write the chain on disk, from genesis to a height, to a chain prefix file
     ExportChain(ExportChainCmd),
 
-    /// Check the state cache's aggregated-stakes rows and repair any missing ones
-    FixupDbStake(FixupDbStakeCmd),
-
     /// Generate a default `zebrad.toml` configuration
     Generate(GenerateCmd),
 
     /// Start the node and load a chain prefix file into it
     ImportChain(ImportChainCmd),
-
-    /// Explicitly move an existing seed out of the chain cache
-    MigrateSeed(MigrateSeedCmd),
 
     /// Start the application (default command)
     Start(StartCmd),
@@ -88,7 +79,7 @@ impl ZebradCmd {
             CopyState(_) | ImportChain(_) | Start(_) => true,
 
             // Utility commands that don't use server components
-            ExportChain(_) | FixupDbStake(_) | Generate(_) | MigrateSeed(_) | TipHeight(_) => false,
+            ExportChain(_) | Generate(_) | TipHeight(_) => false,
         }
     }
 
@@ -102,7 +93,7 @@ impl ZebradCmd {
             ImportChain(_) | Start(_) => true,
 
             // Utility commands
-            CopyState(_) | ExportChain(_) | FixupDbStake(_) | Generate(_) | MigrateSeed(_) | TipHeight(_) => false,
+            CopyState(_) | ExportChain(_) | Generate(_) | TipHeight(_) => false,
         }
     }
 
@@ -121,7 +112,7 @@ impl ZebradCmd {
             // This output:
             // - is used by automated tools, or
             // - needs to be read easily.
-            ExportChain(_) | FixupDbStake(_) | Generate(_) | MigrateSeed(_) | TipHeight(_) => true,
+            ExportChain(_) | Generate(_) | TipHeight(_) => true,
 
             // Commands that generate informative logging output by default.
             CopyState(_) | ImportChain(_) | Start(_) => false,
@@ -142,10 +133,8 @@ impl Runnable for ZebradCmd {
         match self {
             CopyState(cmd) => cmd.run(),
             ExportChain(cmd) => cmd.run(),
-            FixupDbStake(cmd) => cmd.run(),
             Generate(cmd) => cmd.run(),
             ImportChain(cmd) => cmd.run(),
-            MigrateSeed(cmd) => cmd.run(),
             Start(cmd) => cmd.run(),
             TipHeight(cmd) => cmd.run(),
         }

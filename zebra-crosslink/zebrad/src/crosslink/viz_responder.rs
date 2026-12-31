@@ -34,11 +34,12 @@ use zcash_primitives::bft::{BftHeight64, BlockHeight64};
 
 
 /// Max best-chain blocks served per response. Bounds the startup burst (a fresh GUI
-/// acks 0, which used to request the entire chain). Must comfortably exceed the
-/// non-finalized window (~100) so the always-served [finalized tip..tip] span is
-/// never cut. History below the window is served on demand as the camera reaches
-/// the bottom of loaded coverage (bc_want_below).
+/// acks 0, which used to request the entire chain). Must exceed the non-finalized
+/// window so the always-served [finalized tip..tip] span is never cut. History below
+/// the window is served on demand as the camera reaches the bottom of loaded coverage
+/// (bc_want_below).
 const BC_PAGE_SIZE: u64 = 1024;
+const _: () = assert!(BC_PAGE_SIZE > zebra_state::MAX_BLOCK_REORG_HEIGHT as u64);
 
 /// Max TFCs served per response: a safety cap on the fat-pointer extent.
 /// TFCs are served strictly in sync with the PoW blocks served (the extent
@@ -55,9 +56,9 @@ const BFT_TIP_MARGIN: usize = 16;
 /// not hold yet; null pointers are left out.
 ///
 /// The [min..max] index extent over a served PoW span covers exactly the TFCs decided over it.
-/// Two extents, not one: the near-tip one (window and frontier pages) and the jump one (backfill
-/// and PoS-jump pages, plus the wanted height, which may sit arbitrarily deep below the tip). A
-/// single extent over both would cover the whole range in between, and its page cap, which cuts
+/// Three extents, not one: the near-tip one (window and frontier pages), the jump one (backfill
+/// and PoS-jump pages) and the wanted height, which may sit arbitrarily deep below either. A
+/// single extent over them would cover the whole range in between, and its page cap, which cuts
 /// the oldest indices, would cut exactly the era that was jumped to. Each is widened by
 /// `BFT_TIP_MARGIN` above and cut to `BFT_PAGE_SIZE` from below, so under pressure the tip lane
 /// keeps moving and a jumped-to era shows the era asked for.
@@ -81,15 +82,12 @@ fn served_tfc_indices(
     if near_tip.is_empty() && chain_len > 0 {
         near_tip_extent = Some((chain_len.saturating_sub(BFT_TIP_MARGIN), chain_len - 1));
     }
-    let mut jump_extent = extent(jump);
-    if let Some(want) = want.filter(|&want| want < chain_len) {
-        jump_extent = Some(jump_extent.map_or((want, want), |(lo, hi)| (lo.min(want), hi.max(want))));
-    }
+    let want_extent = want.filter(|&want| want < chain_len).map(|want| (want, want));
     let mut indices = std::collections::BTreeSet::new();
     if chain_len == 0 {
         return indices;
     }
-    for (lo, hi) in [near_tip_extent, jump_extent].into_iter().flatten() {
+    for (lo, hi) in [near_tip_extent, extent(jump), want_extent].into_iter().flatten() {
         let hi = (hi + BFT_TIP_MARGIN).min(chain_len - 1);
         let lo = lo.max((hi + 1).saturating_sub(BFT_PAGE_SIZE));
         indices.extend(lo..=hi);
@@ -98,7 +96,6 @@ fn served_tfc_indices(
 }
 
 fn pow_inspection(block: &Block) -> BlockInspection {
-    use zebra_chain::{transaction::Transaction, transparent};
     BlockInspection::Pow(PowBlockInspection {
         hash: BlockHash(block.hash().0),
         height: block.coinbase_height().map(|h| h.0 as u64),
@@ -107,15 +104,11 @@ fn pow_inspection(block: &Block) -> BlockInspection {
         fat_pointer: block.fat_pointer_to_tfc.to_string(),
         transactions: block.transactions.iter().map(|tx| TxInspection {
             hash: format!("{}", tx.hash()),
-            is_coinbase: matches!(tx.inputs().first(), Some(transparent::Input::Coinbase { .. })),
-            staking_action: match tx.as_ref() {
-                Transaction::VCrosslink { staking_action: Some(sa), .. } => Some(format!("{sa}")),
-                _ => None,
-            },
+            is_coinbase: tx.is_coinbase(),
+            staking_action: tx.staking_action().map(|action| action.to_string()),
         }).collect(),
         serialized_hex: {
-            let mut bytes = Vec::new();
-            let _ = block.zcash_serialize(&mut bytes);
+            let bytes = block.zcash_serialize_to_vec().expect("a stored block serializes");
             bytes.iter().map(|b| format!("{b:02x}")).collect()
         },
     })
@@ -519,8 +512,8 @@ impl VizResponder {
             return None;
         };
         let ironwood_pool_balance = value_balance.ironwood_amount().zatoshis();
-        let staking_bonded_pool_balance = value_balance.staking_bonded_amount().zatoshis();
-        let staking_unbonded_pool_balance = value_balance.staking_unbonded_amount().zatoshis();
+        let staking_delegated_pool_balance = value_balance.staking_delegated_amount().zatoshis();
+        let staking_undelegated_pool_balance = value_balance.staking_undelegated_amount().zatoshis();
         let finalizer_banks: Vec<(PubKeyID, u64)> =
             if let Ok(StateReadResponse::FinalizerRewardBalances(banks)) = call.read_state(StateReadRequest::FinalizerRewardBalances).await {
                 banks
@@ -538,10 +531,9 @@ impl VizResponder {
             call.mempool(MempoolRequest::FullTransactions).await
         {
             transactions.iter().map(|tx| {
-                use zebra_chain::transaction::Transaction;
                 let txid = tx.transaction.transaction.hash().to_string();
                 let mut s = format!("{}..{}", &txid[..8], &txid[txid.len() - 8..]);
-                if let Transaction::VCrosslink { staking_action: Some(sa), .. } = tx.transaction.transaction.as_ref() {
+                if let Some(sa) = tx.transaction.transaction.staking_action() {
                     s.push_str(&format!(" {sa}"));
                 }
                 s
@@ -800,9 +792,7 @@ impl VizResponder {
         response.pow_peer_count = zebra_state::new_network::POW_PEERS.borrow().len();
         response.node_sync = node_sync_for_gui(*zebra_state::new_network::SYNC_SIGNAL.lock().unwrap());
         response.mempool_tx_strings = mempool_tx_strings.clone();
-        response.pos_tip_signers = internal.fat_pointer_to_tip().signatures.iter()
-            .map(|sig| sig.pub_key)
-            .collect();
+        response.pos_tip_signers = internal.signer_identities(&internal.fat_pointer_to_tip());
         response.bc_tip_roster = self.bc_tip_roster.clone();
         response.bc_tip_signers = self.bc_tip_signers.clone();
         response.instr_strings = LOADED_INSTR_STRINGS.lock().unwrap().clone();
@@ -810,8 +800,8 @@ impl VizResponder {
         response.instr_failed = TEST_FAILED_INSTR_IDXS.lock().unwrap().clone();
 
         response.ironwood_pool_balance = ironwood_pool_balance;
-        response.staking_bonded_pool_balance = staking_bonded_pool_balance;
-        response.staking_unbonded_pool_balance = staking_unbonded_pool_balance;
+        response.staking_delegated_pool_balance = staking_delegated_pool_balance;
+        response.staking_undelegated_pool_balance = staking_undelegated_pool_balance;
         response.finalizer_banks = finalizer_banks.clone();
 
         response.start_bc_height = lo_height.0 as u64; // actual window start, may be below ack
@@ -1093,37 +1083,37 @@ mod scene_tests {
     /// checks what `served_tfc_indices` sends against what the PoW blocks justify.
     #[test]
     fn fuzz_served_tfc_indices() {
-        use rand::{Rng, RngCore, SeedableRng};
-        let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::thread_rng().next_u64());
+        use rand::{Rng, RngExt, SeedableRng};
+        let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::rng().next_u64());
         eprintln!("CROSSLINK_FUZZ_SEED={seed}");
         let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(seed);
 
         fn draw_pointers(rng: &mut rand_chacha::ChaCha20Rng, chain_len: usize, full_len: usize) -> Vec<Option<usize>> {
-            let n = match rng.gen_range(0..4) { 0 => 0, 1 => rng.gen_range(1..8), _ => rng.gen_range(1..3000) };
-            let unknown_share = match rng.gen_range(0..4) { 0 => 0.0, 1 => 1.0, _ => rng.gen::<f64>() };
-            let center = rng.gen_range(0..full_len.max(1));
-            let spread = match rng.gen_range(0..3) { 0 => 1, 1 => rng.gen_range(1..64), _ => rng.gen_range(1..6000) };
+            let n = match rng.random_range(0..4) { 0 => 0, 1 => rng.random_range(1..8), _ => rng.random_range(1..3000) };
+            let unknown_share = match rng.random_range(0..4) { 0 => 0.0, 1 => 1.0, _ => rng.random::<f64>() };
+            let center = rng.random_range(0..full_len.max(1));
+            let spread = match rng.random_range(0..3) { 0 => 1, 1 => rng.random_range(1..64), _ => rng.random_range(1..6000) };
             (0..n).map(|_| {
-                let i = (center + rng.gen_range(0..spread)).saturating_sub(spread / 2).min(full_len.saturating_sub(1));
+                let i = (center + rng.random_range(0..spread)).saturating_sub(spread / 2).min(full_len.saturating_sub(1));
                 // A TFC past the held chain is never known; below it, it may still be unknown
                 // when the pointer names a TFC on a fork this node never decided.
-                (i < chain_len && !rng.gen_bool(unknown_share)).then_some(i)
+                (i < chain_len && !rng.random_bool(unknown_share)).then_some(i)
             }).collect()
         }
 
         let (mut restoring, mut fresh, mut cut, mut wanted) = (0, 0, 0, 0);
         for case_i in 0..3000 {
-            let full_len = match rng.gen_range(0..3) { 0 => rng.gen_range(0..40), 1 => rng.gen_range(0..3000), _ => rng.gen_range(0..40_000) };
+            let full_len = match rng.random_range(0..3) { 0 => rng.random_range(0..40), 1 => rng.random_range(0..3000), _ => rng.random_range(0..40_000) };
             // Mid-restore, the held chain is a prefix of the one the PoW blocks point into.
-            let chain_len = if rng.gen_bool(0.4) { rng.gen_range(0..=full_len) } else { full_len };
+            let chain_len = if rng.random_bool(0.4) { rng.random_range(0..=full_len) } else { full_len };
             let near_tip = draw_pointers(&mut rng, chain_len, full_len);
-            let jump = if rng.gen_bool(0.5) { Vec::new() } else { draw_pointers(&mut rng, chain_len, full_len) };
-            let want = match rng.gen_range(0..4) { 0 => Some(rng.gen_range(0..full_len + 10)), _ => None };
+            let jump = if rng.random_bool(0.5) { Vec::new() } else { draw_pointers(&mut rng, chain_len, full_len) };
+            let want = match rng.random_range(0..4) { 0 => Some(rng.random_range(0..full_len + 10)), _ => None };
             let served = served_tfc_indices(&near_tip, &jump, want, chain_len);
             let ctx = format!("case {case_i}: chain_len {chain_len}, near_tip {} pointers, jump {}, want {want:?}", near_tip.len(), jump.len());
 
             assert!(served.iter().all(|&i| i < chain_len), "{ctx}: an index past the chain");
-            assert!(served.len() <= 2 * BFT_PAGE_SIZE, "{ctx}: {} served", served.len());
+            assert!(served.len() <= 2 * BFT_PAGE_SIZE + BFT_TIP_MARGIN + 1, "{ctx}: {} served", served.len());
 
             let want = want.filter(|&w| w < chain_len);
             let known = |p: &[Option<usize>]| p.iter().flatten().copied().collect::<Vec<_>>();
@@ -1141,9 +1131,8 @@ mod scene_tests {
                 restoring += 1;
                 assert!(served.is_empty(), "{ctx}: served {} TFCs no served block points at", served.len());
             }
-            let mut jump_all = jump_known.clone();
-            jump_all.extend(want);
-            for group in [&near_known, &jump_all] {
+            let want_known: Vec<usize> = want.into_iter().collect();
+            for group in [&near_known, &jump_known, &want_known] {
                 let (Some(&lo), Some(&hi)) = (group.iter().min(), group.iter().max()) else { continue };
                 let top = (hi + BFT_TIP_MARGIN).min(chain_len - 1);
                 if top + 1 - lo > BFT_PAGE_SIZE { cut += 1; }

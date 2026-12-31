@@ -20,7 +20,7 @@ mod vote_guard_boundary {
     struct Certified { proposal: SlotRef, certificate: CertKind }
     #[derive(Clone)]
     struct Descriptor {
-        height: u64, round: Round, step: Step, slot: Option<SlotRef>,
+        height: BftHeight64, round: Round, step: Step, slot: Option<SlotRef>,
         statuses: [Status; 1], justified: bool, locked_round: Option<Round>,
         locked_id: Option<Id>, valid_round: Option<Round>, vc: Option<Certified>,
         intents: [Option<VoteContent>; 3],
@@ -70,7 +70,7 @@ mod vote_guard_boundary {
         Engine {
             config: config(1, false),
             descriptor: Descriptor {
-                height: 1, round, step: Step::Propose,
+                height: BftHeight64(1), round, step: Step::Propose,
                 slot: if present { Some(SlotRef { index: 0 }) } else { None },
                 statuses: [status()], justified: kani::any(),
                 locked_round: kani::any(), locked_id: kani::any(), valid_round: kani::any(),

@@ -23,11 +23,15 @@ max_connections_per_ip = 1
 network = "Regtest"
 peerset_initial_target_size = 25
 
-# Keep this system test short while the real-network calendar uses three-day periods.
+# Regtest starts no upgrade after Canopy unless one is named here. NU8 brings NU5 through NU7 with it.
+[network.testnet_parameters.activation_heights]
+NU8 = 1
+
+# Keep this system test short while the real-network calendar uses seven-day periods.
 [network.testnet_parameters.crosslink]
-bootstrap_staking_height = 150
-bootstrap_roster_height = 300
-bootstrap_activation_height = 450
+bootstrap_activation_height = 150
+bootstrap_roster_offset = 150
+bootstrap_finality_offset = 1151
 staking_period = 150
 staking_day_window = 70
 staking_action_delay = 75
@@ -44,10 +48,9 @@ ephemeral = false
 # Own seed per node (required with a custom cache_dir); created on first start.
 seed_file = "@ROOT@/dilated_regtest/out/state0.seed"
 bft_public_address = "127.0.0.1:12301"
-disable_shipped_slashforks = true
 network_identity_seed_string = "This is node one."
 network_local_port = 12001
-network_initial_peers = ["[::ffff:127.0.0.1]:12002:-fCmrBqp:kadD12IIrFqeXeftIyVA3mgLY4WovpjYK7dgWlVjR0g"]
+network_initial_peers = ["[::ffff:127.0.0.1]:12002:ibsdmsFQ:n3wA8tTe6ZQ0DUDUR1l6pfNCo3Qhl0HtpuuS4v3Ct_I"]
 
 [state.network_checkpoint]
 height = 0

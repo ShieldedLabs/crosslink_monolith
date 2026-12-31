@@ -13,7 +13,7 @@ word a free 32-bit variable), and proves with Z3 that:
    stays inside the three input buffers, and nothing else is written;
 3. the parity the caller takes, `((count + a_total + (b_total - 32 G)) >> 1) & 1`
    in wrapping 32-bit arithmetic, is the parity of the AND-popcount sum:
-   directly for one to three groups of symbolic words, and for every group
+   for one to three complete symbolic groups by bit decomposition, and for every group
    count up to the kernel's 336 as a per-word lemma (the XNOR popcount is
    `32 - pc(a) - pc(w) + 2 pc(a & w)`) and the arithmetic over the totals.
 
@@ -66,6 +66,13 @@ def read_asm(path):
     src = Path(path).read_text()
     start = src.index("unsafe fn kernel(")
     body = src[src.index("core::arch::asm!(", start):]
+    # SMSTART and SMSTOP also clobber registers not mentioned by the
+    # arithmetic instructions. The compiler must know this at the boundary.
+    operands = body.split(");", 1)[0]
+    declared = set(re.findall(r'out\("([pv][0-9]+|ffr)"\)', operands))
+    required = {"ffr"} | {f"p{i}" for i in range(16)} | {f"v{i}" for i in range(32)}
+    if required - declared:
+        raise ValueError(f"missing streaming clobbers: {sorted(required - declared)}")
     lines = []
     for raw in body.splitlines():
         m = re.match(r'\s*"([^"]*)",?', raw)
@@ -306,7 +313,7 @@ def prove(groups, asm_path, lines=None):
             checked += 1
     print(f"counts: {checked} equal their specification ({time.time() - t0:.1f} s)")
 
-    # 3. The parity the caller takes. Directly for a few groups of symbolic words:
+    # 3. The parity the caller takes. Keep every bit of all the symbolic words.
     t0 = time.time()
     for n in (1, 2, 3):
         a = [z3.BitVec(f"a{g}", 32) for g in range(n)]
@@ -316,12 +323,38 @@ def prove(groups, asm_path, lines=None):
         b_total = z3.Sum([popcount32(x) for x in w])
         corr = b_total - z3.BitVecVal(32 * n, 32)  # wrapping, as in Rust
         parity = z3.Extract(1, 1, count + a_total + corr)
-        want = z3.Extract(0, 0, z3.Sum([popcount32(a[g] & w[g]) for g in range(n)]))
+        both = z3.Sum([popcount32(a[g] & w[g]) for g in range(n)])
+        want = z3.Extract(0, 0, both)
+
+        # The direct SAT query scales poorly. Z3 can regroup the exact
+        # 32-bit residual into independent bit identities without search.
+        # Check every identity on the original symbolic inputs, including
+        # every carry into the high bits and wrapping of the correction.
+        def bit(v, i):
+            return z3.ZeroExt(31, z3.Extract(i, i, v))
+
+        residuals = [
+            bit(~(x ^ y), i) + bit(x, i) + bit(y, i) - 1 - 2 * bit(x & y, i)
+            for x, y in zip(a, w) for i in range(32)
+        ]
+        corrected = count + a_total + corr
+        delta = corrected - 2 * both
+        regrouped = z3.simplify(delta == z3.Sum(residuals), som=True, flat=True, bv_sort_ac=True)
+        assert z3.is_true(regrouped), f"failed to regroup {n} symbolic groups"
         s = z3.Solver()
-        s.add(parity != want)
-        r = s.check()
-        assert r == z3.unsat, f"parity identity fails for {n} groups: {r}"
-        print(f"parity identity holds directly for {n} groups ({time.time() - t0:.1f} s)")
+        s.add(z3.Or([term != 0 for term in residuals]))
+        assert s.check() == z3.unsat, f"nonzero bit residual for {n} groups"
+
+        # Prove the last implication for *arbitrary* totals. Check that
+        # substitution yields the exact residual and original parity goal.
+        u, v = z3.BitVecs("u v", 32)
+        last = z3.Implies(u - 2 * v == 0, z3.Extract(1, 1, u) == z3.Extract(0, 0, v))
+        s = z3.Solver()
+        s.add(z3.Not(last))
+        assert s.check() == z3.unsat, "parity from twice the intersection"
+        applied = z3.substitute(last, (u, corrected), (v, both))
+        assert z3.eq(applied, z3.Implies(delta == 0, parity == want)), "changed parity goal"
+        print(f"parity identity holds for {n} symbolic groups ({time.time() - t0:.1f} s)")
     # Then for every group count up to 336, in steps Z3 decides at once. The
     # per-word lemma pc(~(a ^ w)) = 32 - pc(a) - pc(w) + 2 pc(a & w) is a flat
     # 32-bit equality the bit-blaster does not settle, so it is taken bit by bit:

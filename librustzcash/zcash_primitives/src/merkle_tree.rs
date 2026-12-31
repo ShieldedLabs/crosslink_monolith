@@ -1,9 +1,8 @@
 //! Parsers and serializers for Zcash Merkle trees.
 
 use alloc::vec::Vec;
-use corez::io::{self, Read, Write};
 
-use crate::encoding::{ReadBytesExt, WriteBytesExt};
+use corez::io::{self, Read, Write};
 use incrementalmerkletree::{
     Address, Hashable, Level, MerklePath, Position,
     frontier::{CommitmentTree, Frontier, NonEmptyFrontier},
@@ -11,6 +10,8 @@ use incrementalmerkletree::{
 };
 use orchard::tree::MerkleHashOrchard;
 use zcash_encoding::{Optional, Vector};
+
+use crate::encoding::{ReadBytesExt, WriteBytesExt};
 
 /// A hashable node within a Merkle tree.
 pub trait HashSer {
@@ -240,20 +241,24 @@ pub fn merkle_path_from_slice<Node: HashSer, const DEPTH: u8>(
 ) -> io::Result<MerklePath<Node, DEPTH>> {
     // Skip the first byte, which should be DEPTH to signify the length of
     // the following vector of Pedersen hashes.
-    if witness[0] != DEPTH {
+    let (&depth, rest) = witness
+        .split_first()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "witness is empty"))?;
+    if depth != DEPTH {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "depth is not as expected",
         ));
     }
-    witness = &witness[1..];
+    witness = rest;
 
     // Begin to construct the authentication path
-    let iter = witness.chunks_exact(33);
-    witness = iter.remainder();
+    let (chunks, remainder) = witness.as_chunks::<33>();
+    witness = remainder;
 
     // The vector works in reverse
-    let auth_path = iter
+    let auth_path = chunks
+        .iter()
         .rev()
         .map(|bytes| {
             // Length of inner vector should be the length of a Pedersen hash
@@ -318,7 +323,7 @@ pub mod testing {
 
     impl HashSer for String {
         fn read<R: Read>(reader: R) -> io::Result<String> {
-            Vector::read(reader, |r| r.read_u8()).and_then(|xs| {
+            Vector::read_bytes(reader).and_then(|xs| {
                 String::from_utf8(xs).map_err(|_e| {
                     io::Error::new(io::ErrorKind::InvalidData, "not a valid utf8 string")
                 })
@@ -326,7 +331,7 @@ pub mod testing {
         }
 
         fn write<W: Write>(&self, writer: W) -> io::Result<()> {
-            Vector::write(writer, self.as_bytes(), |w, b| w.write_all(&[*b]))
+            Vector::write_bytes(writer, self.as_bytes())
         }
     }
 }
@@ -433,6 +438,14 @@ mod tests {
         assert_eq!(
             hex::encode(tmp),
             "fbc2f4300c01f0b7820d00e3347c8da4ee614674376cbc45359daa54f9b5493e"
+        );
+    }
+
+    #[test]
+    fn merkle_path_from_empty_slice() {
+        assert_matches!(
+            merkle_path_from_slice::<Node, { sapling::NOTE_COMMITMENT_TREE_DEPTH }>(&[]),
+            Err(_)
         );
     }
 

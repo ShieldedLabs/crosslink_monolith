@@ -10,7 +10,7 @@ use std::{io::Write, sync::Arc};
 pub mod bft;
 pub mod block;
 pub mod chain;
-pub mod delegation;
+pub mod bond;
 pub mod fin;
 pub mod shielded;
 pub mod transparent;
@@ -22,7 +22,7 @@ mod tests;
 mod kat_tests;
 
 pub use block::{TransactionIndex, TransactionLocation, MAX_ON_DISK_HEIGHT};
-pub use delegation::{AggregatedStakes, BondKey, BondStatus, DelegationBond};
+pub use bond::{AggregatedStakes, BondKey, BondStatus, Bond, HotKeyVersion, SnapshotHotKey};
 pub use transparent::OutputLocation;
 
 #[cfg(any(test, feature = "proptest-impl"))]
@@ -140,6 +140,11 @@ impl RawBytes {
     /// Mainly for use in tests.
     pub fn raw_bytes(&self) -> &Vec<u8> {
         &self.0
+    }
+
+    /// Consumes the raw bytes, returning the inner data without copying it.
+    pub fn into_raw_bytes(self) -> Vec<u8> {
+        self.0
     }
 }
 

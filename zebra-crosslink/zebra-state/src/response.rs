@@ -1,7 +1,7 @@
 //! State [`tower::Service`] response types.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -9,12 +9,12 @@ use chrono::{DateTime, Utc};
 
 use zebra_chain::{
     amount::{Amount, NonNegative},
-    block::{self, Block, ChainHistoryMmrRootHash},
+    block::{self, Block, ChainHistoryMmrRootHash, SerializedBlock},
     block_info::BlockInfo,
     orchard, sapling,
     serialization::DateTime32,
     subtree::{NoteCommitmentSubtreeData, NoteCommitmentSubtreeIndex},
-    transaction::{self, Transaction},
+    transaction::{self, SerializedTransaction, Transaction},
     transparent,
     value_balance::ValueBalance,
 };
@@ -27,16 +27,116 @@ use zebra_chain::work::difficulty::CompactDifficulty;
 use crate::{ReadRequest, Request};
 
 use crate::{
-    service::read::AddressUtxos, ContextuallyVerifiedBlock, NonFinalizedState, TransactionLocation,
-    WatchReceiver, MAX_BLOCK_REORG_HEIGHT,
+    service::read::{AddressUtxos, PqKeyUtxos},
+    ContextuallyVerifiedBlock, NonFinalizedState, TransactionLocation, WatchReceiver,
+    MAX_BLOCK_REORG_HEIGHT,
 };
 
 #[cfg(test)]
 mod tests;
 
+/// Keeps early mining work on a block available while the block is being verified.
+///
+/// The state withdraws the work when the guard and all its clones are dropped.
+#[derive(Clone, Debug)]
+pub struct MiningCandidateGuard(pub(crate) tokio::sync::watch::Sender<()>);
+
+impl MiningCandidateGuard {
+    /// Returns a guard for tests, and a receiver that closes when the guard and its clones are
+    /// dropped.
+    #[cfg(any(test, feature = "proptest-impl"))]
+    pub fn new_for_tests() -> (Self, tokio::sync::watch::Receiver<()>) {
+        let (guard, verification) = tokio::sync::watch::channel(());
+
+        (Self(guard), verification)
+    }
+}
+
+impl PartialEq for MiningCandidateGuard {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.same_channel(&other.0)
+    }
+}
+
+impl Eq for MiningCandidateGuard {}
+
+/// A subscription to publications and withdrawals of early mining work.
+///
+/// A default subscription never reports any changes.
+#[derive(Clone, Debug)]
+pub struct MiningCandidateChanges(
+    pub(crate) tokio::sync::watch::Receiver<Option<crate::service::MiningCandidate>>,
+);
+
+impl MiningCandidateChanges {
+    /// Returns a subscription for tests, and a function that changes what it reports: early
+    /// mining work with a parent hash and chain info is published, and `None` withdraws it.
+    #[cfg(any(test, feature = "proptest-impl"))]
+    pub fn new_for_tests() -> (
+        Self,
+        impl Fn(Option<(block::Hash, GetBlockTemplateChainInfo)>) + Send + Sync + 'static,
+    ) {
+        let (sender, receiver) = tokio::sync::watch::channel(None);
+        let set = move |candidate: Option<(block::Hash, GetBlockTemplateChainInfo)>| {
+            sender.send_replace(candidate.map(|(parent_hash, chain_info)| {
+                crate::service::MiningCandidate::new_for_tests(parent_hash, chain_info)
+            }));
+        };
+
+        (Self(receiver), set)
+    }
+
+    /// Marks the changes up to now as seen, so [`Self::changed`] only reports later ones.
+    pub fn mark_seen(&mut self) {
+        self.0.mark_unchanged();
+    }
+
+    /// Waits until early mining work is published or withdrawn.
+    ///
+    /// Never returns if the state has shut down, so it can be used in a `select!`.
+    pub async fn changed(&mut self) {
+        if self.0.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// Waits until early mining work is published, ignoring withdrawals.
+    ///
+    /// Never returns if the state has shut down, so it can be used in a `select!`.
+    pub async fn published(&mut self) {
+        loop {
+            self.changed().await;
+
+            if self.0.borrow_and_update().is_some() {
+                return;
+            }
+        }
+    }
+}
+
+impl Default for MiningCandidateChanges {
+    fn default() -> Self {
+        Self(tokio::sync::watch::channel(None).1)
+    }
+}
+
+impl PartialEq for MiningCandidateChanges {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.same_channel(&other.0)
+    }
+}
+
+impl Eq for MiningCandidateChanges {}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// A response to a [`StateService`](crate::service::StateService) [`Request`].
 pub enum Response {
+    /// Response to [`Request::MiningCandidate`].
+    ///
+    /// `None` if nothing is subscribed to early mining work, or if the state is already
+    /// computing early work on another block.
+    MiningCandidate(Option<MiningCandidateGuard>),
+
     /// Response to [`Request::CommitSemanticallyVerifiedBlock`] and [`Request::CommitCheckpointVerifiedBlock`]
     /// indicating that a block was successfully committed to the state.
     Committed(block::Hash),
@@ -105,8 +205,9 @@ pub enum Response {
     /// Response to [`Request::KnownBlock`].
     KnownBlock(Option<KnownBlock>),
 
-    /// Response to [`Request::CheckBlockProposalValidity`]
-    ValidBlockProposal,
+    /// Response to [`Request::CheckBlockProposalValidity`], with the result of validating the
+    /// proposal, which [`Request::CommitContextuallyVerifiedBlock`] can commit once it is solved.
+    ValidBlockProposal(Box<ContextuallyVerifiedBlock>),
 
     /// Response to [`Request::BondInfo`] and [`Request::BondInfoForBlock`] with bond information.
     BondInfo(Option<BondInfoResponse>),
@@ -116,6 +217,15 @@ pub enum Response {
 
     /// Response to [`Request::FinalizerRewardBalances`]: (finalizer, zatoshis), non-zero banks only.
     FinalizerRewardBalances(Vec<(zcash_primitives::bft::PubKeyID, u64)>),
+
+    /// Response to [`Request::PublishedHotKey`]: `None` when the identity has none.
+    PublishedHotKey(Option<zcash_primitives::bft::hot_key::PublishedHotKey>),
+
+    /// Response to [`Request::LastRewardConversion`]: `TxId::NULL` when the finalizer has none.
+    LastRewardConversion(zcash_primitives::transaction::TxId),
+
+    /// Response to [`Request::IdentityStakedForBlock`].
+    IdentityStaked(bool),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,8 +272,8 @@ impl std::fmt::Display for KnownBlockLocation {
 /// Information about a transaction in any chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AnyTx {
-    /// A transaction in the best chain.
-    Mined(MinedTx),
+    /// A best-chain transaction and its containing block hash in the same view.
+    Mined(MinedTx, block::Hash),
     /// A transaction in a side chain, and the hash of the block it is in.
     Side((Arc<Transaction>, block::Hash)),
 }
@@ -171,7 +281,7 @@ pub enum AnyTx {
 impl From<AnyTx> for Arc<Transaction> {
     fn from(any_tx: AnyTx) -> Self {
         match any_tx {
-            AnyTx::Mined(mined_tx) => mined_tx.tx,
+            AnyTx::Mined(mined_tx, _) => mined_tx.tx,
             AnyTx::Side((tx, _)) => tx,
         }
     }
@@ -260,26 +370,43 @@ impl NonFinalizedBlocksListener {
     /// at the first block that fails it, so it sends the blocks a listener hasn't been sent yet by
     /// stopping at the first block it already has.
     ///
+    /// Blocks below a fork point belong to every chain that forked there, so each block is only
+    /// sent once, as part of the highest-work chain that contains it.
+    ///
     /// Returns an error if the receiver has been dropped.
     async fn take_and_send_blocks<'a>(
         sender: &tokio::sync::mpsc::Sender<(block::Hash, Arc<Block>)>,
         non_finalized_state: &'a NonFinalizedState,
         take_cond: impl Fn(&&ContextuallyVerifiedBlock) -> bool + Copy + 'a,
     ) -> Result<(), tokio::sync::mpsc::error::SendError<(block::Hash, Arc<Block>)>> {
-        let new_blocks = non_finalized_state
-            .chain_iter()
-            .flat_map(move |chain| {
-                // Take blocks from the chain in reverse height order until we reach a block the
-                // listener already has, then restore ascending height order.
-                let mut blocks: Vec<_> =
-                    chain.blocks.values().rev().take_while(take_cond).collect();
-                blocks.reverse();
-                blocks
-            })
-            .map(|cv_block| (cv_block.hash, cv_block.block.clone()));
+        let new_blocks = non_finalized_state.chain_iter().flat_map(move |chain| {
+            // Take blocks from the chain in reverse height order until we reach a block the
+            // listener already has, then restore ascending height order.
+            let mut blocks: Vec<_> = chain
+                .blocks
+                .values()
+                .map(Arc::as_ref)
+                .rev()
+                .take_while(take_cond)
+                .collect();
+            blocks.reverse();
+            blocks
+        });
 
-        for new_block_with_hash in new_blocks {
-            sender.send(new_block_with_hash).await?;
+        // Chains share every block below their fork point, so without this the shared blocks would
+        // be sent once per chain: up to `MAX_NON_FINALIZED_CHAIN_FORKS` copies of a chain that can
+        // be `MAX_BLOCK_REORG_HEIGHT` blocks long, which overflows the channel buffer and makes the
+        // listener wait on the consumer during an ordinary initial send. `chain_iter()` yields the
+        // highest-work chain first, so a fork's remaining blocks still follow the shared ancestors
+        // they build on.
+        let mut sent_hashes = HashSet::new();
+
+        for cv_block in new_blocks {
+            if !sent_hashes.insert(cv_block.hash) {
+                continue;
+            }
+
+            sender.send((cv_block.hash, cv_block.block.clone())).await?;
         }
 
         Ok(())
@@ -442,7 +569,7 @@ pub enum ReadResponse {
     CrosslinkFatPointerToBftChainTip {
         /// The pointer carried outside the header.
         pointer: zcash_primitives::bft::FatPointerToTFC,
-        /// The root after including the citation, from the history upgrade.
+        /// The certificate history root after including the citation, for a request that names its parent.
         history_root: Option<[u8; 32]>,
     },
 
@@ -507,6 +634,17 @@ pub enum ReadResponse {
     /// serialized size.
     BlockAndSize(Option<(Arc<Block>, usize)>),
 
+    /// Response to [`ReadRequest::RawBlock`] with the specified serialized block.
+    RawBlock(Option<SerializedBlock>),
+
+    /// Response to [`ReadRequest::SpentOutputs`] with the outputs spent by the
+    /// non-coinbase legacy and post-quantum inputs of the specified block, keyed by the spending
+    /// [`OutPoint`](transparent::OutPoint), or `None` if the block was not found.
+    ///
+    /// An outpoint whose spent output could not be found in the best chain is
+    /// omitted from the map.
+    SpentOutputs(Option<HashMap<transparent::OutPoint, transparent::Utxo>>),
+
     /// The response to a `BlockHeader` request.
     BlockHeader {
         /// The header of the requested block
@@ -524,6 +662,9 @@ pub enum ReadResponse {
 
     /// Response to [`Request::Transaction`] with the specified transaction.
     AnyChainTransaction(Option<AnyTx>),
+
+    /// Response to [`ReadRequest::AnyChainRawTransaction`] with the specified serialized transaction.
+    RawTransaction(Option<SerializedTransaction>),
 
     /// Response to [`ReadRequest::TransactionIdsForBlock`],
     /// with an list of transaction hashes in block order,
@@ -609,6 +750,23 @@ pub enum ReadResponse {
     /// Response to [`ReadRequest::UtxosByAddresses`] with found utxos and transaction data.
     AddressUtxos(AddressUtxos),
 
+    /// Response to [`ReadRequest::PqKeyBalance`] with the total balance of the PQ keys, and
+    /// the total received funds, including change.
+    PqKeyBalance {
+        /// The total balance of the PQ keys.
+        balance: Amount<NonNegative>,
+        /// The total received funds in zatoshis, including change.
+        received: u64,
+    },
+
+    /// Response to [`ReadRequest::TransactionIdsByPqKeys`] with the transaction IDs, in the
+    /// order they appear in blocks.
+    PqKeysTransactionIds(BTreeMap<TransactionLocation, transaction::Hash>),
+
+    /// Response to [`ReadRequest::UtxosByPqKeys`] with the unspent PQ coins and the IDs of
+    /// the transactions that create them.
+    PqKeyUtxos(PqKeyUtxos),
+
     /// Response to [`ReadRequest::CheckBestChainTipNullifiersAndAnchors`].
     ///
     /// Does not check transparent UTXO inputs
@@ -625,14 +783,30 @@ pub enum ReadResponse {
     /// information needed by the `getblocktemplate` RPC method.
     ChainInfo(GetBlockTemplateChainInfo),
 
+    /// Response to [`ReadRequest::MiningCandidate`] with the state information needed to build
+    /// a block template on top of a block that is still being verified.
+    ///
+    /// Its chain value pools are empty, because they depend on unverified transactions.
+    MiningCandidate(Option<GetBlockTemplateChainInfo>),
+
+    /// Response to [`ReadRequest::MiningCandidateChanges`].
+    MiningCandidateChanges(MiningCandidateChanges),
+
     /// Response to [`ReadRequest::SolutionRate`]
     SolutionRate(Option<u128>),
 
-    /// Response to [`ReadRequest::CheckBlockProposalValidity`]
-    ValidBlockProposal,
+    /// Response to [`ReadRequest::CheckBlockProposalValidity`], with the result of validating
+    /// the proposal.
+    ValidBlockProposal(Box<ContextuallyVerifiedBlock>),
 
     /// Response to [`ReadRequest::TipBlockSize`]
     TipBlockSize(Option<usize>),
+
+    /// Successful response to [`ReadRequest::CheckBestTipHeader`].
+    ValidBestTipHeader,
+
+    /// Successful response to [`ReadRequest::CheckBestTipBlockCommitments`].
+    ValidBestTipBlockCommitments,
 
     /// Response to [`ReadRequest::NonFinalizedBlocksListener`]
     NonFinalizedBlocksListener(NonFinalizedBlocksListener),
@@ -642,7 +816,7 @@ pub enum ReadResponse {
     /// Response to [`ReadRequest::BondInfo`] and [`ReadRequest::BondInfoForBlock`] with bond
     /// value and status.
     ///
-    /// Returns `None` if the bond does not exist.
+    /// Returns `None` if no live bond has the key.
     BondInfo(Option<BondInfoResponse>),
 
     /// Response to [`ReadRequest::FinalizerRewardBalance`]: unconverted commission, in zatoshis.
@@ -651,8 +825,17 @@ pub enum ReadResponse {
     /// Response to [`ReadRequest::FinalizerRewardBalances`]: (finalizer, zatoshis), non-zero banks only.
     FinalizerRewardBalances(Vec<(zcash_primitives::bft::PubKeyID, u64)>),
 
-    /// Response to [`ReadRequest::FinalizerAddresses`]: one entry per requested key, in request
-    /// order, `None` where the chain has not revealed the key's address.
+    /// Response to [`ReadRequest::PublishedHotKey`]: `None` when the identity has none.
+    PublishedHotKey(Option<zcash_primitives::bft::hot_key::PublishedHotKey>),
+
+    /// Response to [`ReadRequest::LastRewardConversion`]: `TxId::NULL` when the finalizer has none.
+    LastRewardConversion(zcash_primitives::transaction::TxId),
+
+    /// Response to [`ReadRequest::IdentityStakedForBlock`].
+    IdentityStaked(bool),
+
+    /// Response to [`ReadRequest::FinalizerAddresses`]: one entry per requested identity, in
+    /// request order, `None` where the chain has not revealed the identity's address.
     FinalizerAddresses(Vec<Option<zcash_primitives::bft::FinalizerAddress>>),
 
     /// Response to [`ReadRequest::InvalidStakingActions`]: the indices of the actions the block
@@ -681,7 +864,7 @@ pub struct SidechainFork {
     pub fork_height: block::Height,
 }
 
-/// Information about a delegation bond.
+/// Information about a bond.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BondInfoResponse {
     /// The current bond amount in zatoshis.
@@ -693,12 +876,11 @@ pub struct BondInfoResponse {
     pub last_action_height: block::Height,
     /// The finalizer the bond's stake currently points at.
     pub target_finalizer: zcash_primitives::bft::PubKeyID,
-    /// The bond txid an action on this bond must spend from FeaturenetUpgrade3: the txid of the
+    /// The bond txid an action on this bond must spend: the txid of the
     /// last action that spent the bond, or of the transaction that created it if none has.
     pub bond_txid: zcash_primitives::transaction::TxId,
     /// For an unbonding bond, the finalized height of the chain the answer was read from, which
-    /// a withdrawal must be far enough below from FeaturenetUpgrade3. `None` while that chain
-    /// finalizes nothing, and for a bond in any other status.
+    /// a withdrawal must be far enough below. `None` while that chain finalizes nothing, and for an active bond.
     pub chain_finalized_height: Option<block::Height>,
 }
 
@@ -737,6 +919,14 @@ pub struct GetBlockTemplateChainInfo {
     /// The maximum time the miner can use in this block.
     /// Depends on the `tip_hash`, and the local clock on testnet.
     pub max_time: DateTime32,
+
+    /// The chain value pools after the tip block, which determine the candidate block's subsidy
+    /// once the [halving-preserving issuance ZIP][zip] is active.
+    /// Depends on the `tip_hash`.
+    ///
+    /// [zip]: https://zips.z.cash/zip-0237
+    pub chain_value_pools:
+        zebra_chain::value_balance::ValueBalance<zebra_chain::amount::NonNegative>,
 }
 
 /// Conversion from read-only [`ReadResponse`]s to read-write [`Response`]s.
@@ -787,6 +977,9 @@ impl TryFrom<ReadResponse> for Response {
             | ReadResponse::TipPoolValues { .. }
             | ReadResponse::BlockInfo(_)
             | ReadResponse::TransactionIdsForBlock(_)
+            | ReadResponse::RawBlock(_)
+            | ReadResponse::RawTransaction(_)
+            | ReadResponse::SpentOutputs(_)
             | ReadResponse::AnyChainTransactionIdsForBlock(_)
             | ReadResponse::SaplingTree(_)
             | ReadResponse::OrchardTree(_)
@@ -797,7 +990,12 @@ impl TryFrom<ReadResponse> for Response {
             | ReadResponse::AddressBalance { .. }
             | ReadResponse::AddressesTransactionIds(_)
             | ReadResponse::AddressUtxos(_)
+            | ReadResponse::PqKeyBalance { .. }
+            | ReadResponse::PqKeysTransactionIds(_)
+            | ReadResponse::PqKeyUtxos(_)
             | ReadResponse::ChainInfo(_)
+            | ReadResponse::MiningCandidate(_)
+            | ReadResponse::MiningCandidateChanges(_)
             | ReadResponse::NonFinalizedBlocksListener(_)
             | ReadResponse::IsTransparentOutputSpent(_)
             | ReadResponse::CrosslinkIsAncestor(_)
@@ -821,10 +1019,12 @@ impl TryFrom<ReadResponse> for Response {
             #[cfg(feature = "indexer")]
             ReadResponse::TransactionId(_) => Err("there is no corresponding Response for this ReadResponse"),
 
-            ReadResponse::ValidBlockProposal => Ok(Response::ValidBlockProposal),
+            ReadResponse::ValidBlockProposal(block) => Ok(Response::ValidBlockProposal(block)),
 
             ReadResponse::SolutionRate(_)
             | ReadResponse::TipBlockSize(_)
+            | ReadResponse::ValidBestTipHeader
+            | ReadResponse::ValidBestTipBlockCommitments
             | ReadResponse::SidechainForks(_)
             | ReadResponse::InvalidStakingActions(_)
             | ReadResponse::FinalizerAddresses(_)
@@ -835,6 +1035,9 @@ impl TryFrom<ReadResponse> for Response {
             ReadResponse::BondInfo(info) => Ok(Response::BondInfo(info)),
             ReadResponse::FinalizerRewardBalance(balance) => Ok(Response::FinalizerRewardBalance(balance)),
             ReadResponse::FinalizerRewardBalances(banks) => Ok(Response::FinalizerRewardBalances(banks)),
+            ReadResponse::PublishedHotKey(published) => Ok(Response::PublishedHotKey(published)),
+            ReadResponse::LastRewardConversion(txid) => Ok(Response::LastRewardConversion(txid)),
+            ReadResponse::IdentityStaked(staked) => Ok(Response::IdentityStaked(staked)),
         }
     }
 }

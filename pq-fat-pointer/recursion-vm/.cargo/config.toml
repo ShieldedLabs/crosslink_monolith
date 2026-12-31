@@ -1,4 +1,6 @@
-[build]
-rustflags = ["-C", "target-cpu=native"]
+# The node's own flags (`zebra-crosslink/.cargo/config.toml`), so that times here are the node's.
+[target.'cfg(target_arch = "x86_64")']
+rustflags = ["-Ctarget-cpu=x86-64-v3", "-Ctarget-feature=+pclmulqdq,+aes"]
+
 [net]
 git-fetch-with-cli = true

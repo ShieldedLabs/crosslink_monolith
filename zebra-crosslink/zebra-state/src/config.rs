@@ -1,7 +1,6 @@
 //! Cached state configuration for Zebra.
 
 use std::{
-    fmt,
     fs::{self, canonicalize, remove_dir_all, DirEntry, ReadDir},
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -24,36 +23,9 @@ use zebra_chain::parameters::{SlashForkConfig, SlashForkSchedule};
 
 use std::sync::Arc;
 
-/// A wrapper for [`String`] which hides its contents from `Debug` output, so that secrets
-/// are not written to logs by types that derive `Debug`.
-///
-/// Serialization is unaffected, so the value still round-trips through the config file. Use
-/// [`RedactedString::as_str()`] to reach the contents deliberately.
-#[derive(Clone, Default, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(transparent)]
-pub struct RedactedString(String);
-
-impl fmt::Debug for RedactedString {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad("[REDACTED]")
-    }
-}
-
-impl RedactedString {
-    /// Return the wrapped string, which exposes its sensitive contents.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl<S> From<S> for RedactedString
-where
-    S: Into<String>,
-{
-    fn from(value: S) -> Self {
-        Self(value.into())
-    }
-}
+#[path = "public_peer_config.rs"]
+mod public_peer_config;
+pub use public_peer_config::{PublicPeerPolicy, SharedLeaseConfig};
 
 /// Configuration for the state service.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -68,10 +40,9 @@ pub struct Config {
     /// Any state that can be rolled back is only stored in memory.
     ///
     /// Crosslink stores its wallet/default-finalizer seed separately (`seed_file`).
-    /// Older releases stored `secret.seed` here: back it up and run `zebrad migrate-seed`
-    /// before deleting a legacy cache. Chain data cannot recover lost private keys.
+    /// Chain data cannot recover lost private keys.
     ///
-    /// The finalizer's BFT signing history (its D28 signing image) lives beside the seed, not
+    /// The finalizer's BFT signing history (its signing image) lives beside the seed, not
     /// here, so deleting this directory keeps it. Deleting chain data
     /// requires a re-sync.
     ///
@@ -162,27 +133,33 @@ pub struct Config {
     /// async backup task may not flush all blocks before shutdown.
     pub debug_skip_non_finalized_state_backup_task: bool,
 
-    // Elasticsearch configs
-    //
-    #[cfg(feature = "elasticsearch")]
-    /// The elasticsearch database url.
-    pub elasticsearch_url: String,
-
-    #[cfg(feature = "elasticsearch")]
-    /// The elasticsearch database username.
-    pub elasticsearch_username: String,
-
-    #[cfg(feature = "elasticsearch")]
-    /// The elasticsearch database password.
-    pub elasticsearch_password: RedactedString,
-
     /// New Networking
     /// Seed string the node derives its network identity from. `None` means generate one.
     pub network_identity_seed_string: Option<String>,
     /// UDP port this node listens on for the crosslink peer protocol.
     pub network_local_port: u16,
-    /// Addresses of peers to connect to on startup.
+    /// Optional local STP bind address. Linux only; omit to listen on all interfaces.
+    /// This selects an interface address, not permitted peers or discovery ownership.
+    pub network_bind_ip: Option<std::net::IpAddr>,
+    /// Addresses of peers to connect to on startup. Both protocols share a
+    /// rotation in first-listed order among distinct configured connection
+    /// keys. Each new local dial reservation advances the rotation.
     pub network_initial_peers: Vec<String>,
+    /// Public peer protections, enabled when omitted. Set `false` for explicit
+    /// legacy rollback, `true` for defaults, or a table for policy settings.
+    #[serde(with = "public_peer_config::policy_setting")]
+    pub network_public_peer_policy: Option<PublicPeerPolicy>,
+    /// Optional minimum ordinary outbound count for one-place seed recovery.
+    /// When no configured peer remains connected, a seed can reclaim one
+    /// queued dial or, after grace, one ordinary outbound connection above
+    /// this floor. Omit to disable. Must be positive and below the outbound
+    /// limit. Recovery also needs at least two pending dial places. This legacy
+    /// alternative requires `network_public_peer_policy = false`.
+    pub network_seed_recovery_min_ordinary: Option<std::num::NonZeroUsize>,
+    /// With recovery enabled, wait this long after losing a configured session
+    /// before recalling an established connection. Unsent requests can be
+    /// withdrawn immediately. The incumbent's admission grace still applies.
+    pub network_seed_recall_grace_secs: u64,
     /// Dial only `network_initial_peers`, for both protocols: addresses learned from peers, and
     /// hole-punch requests, are not dialled. Peers may still dial us. For fixed test topologies,
     /// and for a node kept behind its own relays.
@@ -193,9 +170,11 @@ pub struct Config {
     pub network_connect_only: bool,
     /// Maximum distinct STP endpoints cached for BFT discovery. Zero disables this cache.
     pub network_max_bft_addresses: usize,
-    /// Maximum inbound STP sessions. Defaults to 64.
+    /// Maximum inbound STP sessions. Defaults to 64. Peers in one IPv4 /16 or IPv6 /32 share an
+    /// eighth of them, and half are kept for finalizers over other peers.
     pub network_max_stp_inbound_connections: usize,
-    /// Maximum outbound STP sessions, including pending local dials. Defaults to 32.
+    /// Maximum outbound STP sessions, including pending local dials. Defaults to 32. They are
+    /// shared out as the inbound ones are.
     pub network_max_stp_outbound_connections: usize,
     /// Aggregate STP upload pacing for DATA packets, in packets per second. ACKs, handshakes,
     /// and other transport control packets are exempt. Defaults to 10,000.
@@ -223,9 +202,7 @@ pub struct Config {
 
     /// Lite checkpoint: the synced chain must contain `hash` at `height`
     /// see `new_network/checkpoint.rs`
-    /// defaults to the featurenet's [`featurenet_checkpoint`], which applies only on the
-    /// featurenet (see [`Config::network_checkpoint_for`])
-    /// disable by specifying `height = 0` with `hash = ""` (exactly that pair)
+    /// unset by default, which is written `height = 0` with `hash = ""` (exactly that pair)
     #[serde(with = "network_checkpoint_toml")]
     pub network_checkpoint: Option<NetworkCheckpoint>,
 
@@ -238,9 +215,16 @@ pub struct Config {
     /// port; only the IP of this address is used. Unset: the node's public IP, looked up.
     pub bft_public_address: Option<String>,
 
-    /// Development only: derive the finalizer key from this 32-byte secret, written as 64 hex
-    /// characters, instead of from the seed (`seed_file`).
-    pub explicit_bft_key_secret: Option<RedactedString>,
+    /// Development only: the intent counter an earlier grind found for this node's seed on this
+    /// chain. Used when its candidate passes the stamp; otherwise, and when unset, the node grinds
+    /// the intent secret (under a second). The node logs which counter it took
+    /// (`finalizer.intent_counter`).
+    ///
+    /// The finalizer's identity, and so its address, depends on the counter. A counter other
+    /// than the first that passes (one copied from another seed or chain that happens to pass)
+    /// gives an identity a grind from the seed never finds again, so changing or removing this
+    /// option changes the identity, and stake bonded to the old address is orphaned there.
+    pub explicit_bft_intent_counter: Option<u64>,
 
     /// How BFT sends a proposal's body: "inline" in its frame, "outlined" as a header that peers
     /// fetch the body for, or "merkle:<leaf_bytes>" as shards of that many bytes, 32768 to
@@ -248,38 +232,37 @@ pub struct Config {
     /// every finalizer must use the same mode.
     pub bft_payload_mode: String,
 
+    /// The program that proves and verifies certificates, which answers
+    /// [`SUBCOMMAND`](crate::new_network::proof_program::SUBCOMMAND). Not read from the config file:
+    /// `zebrad` names itself here. Without one a node proves nothing, asks for no proof and fetches
+    /// every signature.
+    ///
+    /// With it, a node proves the certificates of its decided TFCs and final PoW blocks, and keeps
+    /// the proofs in `certificate_proofs` under `cache_dir`. Proving takes seconds of every core for
+    /// each certificate. While it syncs it fetches decided TFCs without signatures where their
+    /// certificates can be proven, and takes a proof in place of the signatures. It fetches the
+    /// signatures of a certificate that no proof comes for. PoW blocks buried 2000 deep it fetches
+    /// without their certificate's signatures too.
+    ///
+    /// Only BLINCS hot keys can be proven, so this does nothing in a build with
+    /// `expensive-signatures`.
+    #[serde(skip)]
+    pub proof_program: Option<PathBuf>,
+
     /// User-led slashfork rules, as supplied in the config file. These are merged with
     /// [`zebra_chain::parameters::slashfork::shipped_slashforks`] and validated by building a
     /// [`SlashForkSchedule`] into `slashfork_schedule`; after loading, this holds the canonical,
-    /// merged list. `terminated_finalizers` accepts legacy 64-character hex keys or verified
-    /// 134-character `zfinv1` addresses. Signatures are checked at config load; consensus retains
-    /// only the keys.
+    /// merged list. `terminated_finalizers` takes each finalizer's identity as 64 hex characters.
     pub slashforks: Vec<SlashForkConfig>,
 
-    /// Ignore the slashfork rules shipped in the executable and use only `slashforks`. Lets a
-    /// testnet operator specify the entire slashfork schedule manually instead of inheriting the
-    /// built-in (mainnet) assumed past.
-    pub disable_shipped_slashforks: bool,
-
-    /// Regtest only: run the background prover that extends the recursive proofs of the TFC and
-    /// PoW certificate trees (`new_network/zkp_prover.rs`), with Nova's public parameters cached in
-    /// this directory. The first start without a cached file builds it, which takes minutes.
-    /// Unset: no prover.
-    pub zkp_prover_params: Option<PathBuf>,
-
     /// Slashfork rules for this network. Not read from the config file; built from `slashforks`
-    /// and `disable_shipped_slashforks` by the caller.
+    /// by the caller.
     #[serde(skip)]
     pub slashfork_schedule: Arc<SlashForkSchedule>,
 }
 
 /// Lite checkpoint pin: `(height, hash)`. `None` means disabled.
 pub type NetworkCheckpoint = (u32, block::Hash);
-
-/// The built-in lite checkpoint: a featurenet block, the default for `network_checkpoint`.
-pub fn featurenet_checkpoint() -> NetworkCheckpoint {
-    (125202, "000055cc297557ecec82269320a987d4431a16e05e6f86878c9ef90028eda120".parse().expect("valid checkpoint hash"))
-}
 
 // the on-disk shape; `height = 0, hash = ""` (exactly that pair) means disabled.
 // `hash` is hex, display order. anything else invalid rejects the whole config.
@@ -324,41 +307,6 @@ fn gen_temp_path(prefix: &str) -> PathBuf {
 }
 
 impl Config {
-    /// The lite checkpoint to enforce on `network`. The built-in [`featurenet_checkpoint`] names
-    /// a featurenet block, so it can only hold there: on any other network it is ignored, or no
-    /// peer could prove it holds the block and nothing would be downloaded. A checkpoint set in
-    /// the config applies on any network, and an explicit disable everywhere.
-    pub fn network_checkpoint_for(&self, network: &Network) -> Option<NetworkCheckpoint> {
-        use zebra_chain::parameters::constants::magics;
-        match self.network_checkpoint {
-            Some(checkpoint) if checkpoint == featurenet_checkpoint() && network.magic() != magics::CROSSLINK_FEATURENET => None,
-            other => other,
-        }
-    }
-
-    /// Whether another process, such as a running node, holds this state's database for
-    /// `network` open. RocksDB takes the database's lock file before anything else when it opens
-    /// one, so an open refused on the lock means a holder; any other refusal (this open names no
-    /// column families), or no database at all, means none.
-    pub fn state_database_in_use(&self, network: &Network) -> bool {
-        if self.ephemeral {
-            return false;
-        }
-        // RocksDB writes its info log beside the database as it opens one, which would rotate a
-        // running node's log, so the probe's goes to a directory of its own.
-        let log_dir = std::env::temp_dir().join(format!("zebra-state-lock-probe-{}", std::process::id()));
-        let mut options = rocksdb::Options::default();
-        options.set_db_log_dir(&log_dir);
-        let current = state_database_format_version_in_code().major;
-        let previous = crate::service::finalized_state::disk_format::upgrade::previous_reusable_major();
-        let in_use = previous.into_iter().chain([current]).any(|version| {
-            let path = self.db_path(STATE_DATABASE_KIND, version, network);
-            path.exists() && rocksdb::DB::open(&options, path).is_err_and(|err| crate::constants::LOCK_FILE_ERROR.is_match(&err.to_string()))
-        });
-        let _ = std::fs::remove_dir_all(&log_dir);
-        in_use
-    }
-
     /// Returns the path for the database, based on the kind, major version and network.
     /// Each incompatible database format or network gets its own unique path.
     pub fn db_path(
@@ -369,7 +317,7 @@ impl Config {
     ) -> PathBuf {
         let db_kind = db_kind.as_ref();
         let major_version = format!("v{major_version}");
-        let net_dir = network.lowercase_name();
+        let net_dir = network.directory_name();
 
         if self.ephemeral {
             gen_temp_path(&format!("zebra-{db_kind}-{major_version}-{net_dir}-"))
@@ -391,7 +339,7 @@ impl Config {
             return None;
         }
 
-        let net_dir = network.lowercase_name();
+        let net_dir = network.directory_name();
         Some(self.cache_dir.join("non_finalized_state").join(net_dir))
     }
 
@@ -430,15 +378,13 @@ impl Default for Config {
             debug_stop_at_height: None,
             debug_validity_check_interval: None,
             debug_skip_non_finalized_state_backup_task: false,
-            #[cfg(feature = "elasticsearch")]
-            elasticsearch_url: "https://localhost:9200".to_string(),
-            #[cfg(feature = "elasticsearch")]
-            elasticsearch_username: "elastic".to_string(),
-            #[cfg(feature = "elasticsearch")]
-            elasticsearch_password: RedactedString::default(),
             network_identity_seed_string: None,
             network_local_port: 0,
+            network_bind_ip: None,
             network_initial_peers: Vec::new(),
+            network_public_peer_policy: Some(PublicPeerPolicy::default()),
+            network_seed_recovery_min_ordinary: None,
+            network_seed_recall_grace_secs: 10,
             network_connect_only: false,
             network_max_bft_addresses: tenderlink::DEFAULT_MAX_BFT_ADDRESSES,
             network_max_stp_inbound_connections: transport.max_inbound_connections,
@@ -448,36 +394,21 @@ impl Default for Config {
             network_serialized_block_cache_bytes: 32 * 1024 * 1024,
             network_max_upload_bytes_per_second: 0,
             network_max_download_bytes_per_second: 0,
-            network_checkpoint: Some(featurenet_checkpoint()),
+            network_checkpoint: None,
             seed_file: None,
             bft_public_address: None,
-            explicit_bft_key_secret: None,
+            explicit_bft_intent_counter: None,
             bft_payload_mode: "inline".to_string(),
+            proof_program: None,
             slashforks: Vec::new(),
-            disable_shipped_slashforks: false,
-            zkp_prover_params: None,
             slashfork_schedule: Default::default(),
         }
     }
 }
 
 impl Config {
-    /// `explicit_bft_key_secret` as bytes.
-    ///
-    /// # Panics
-    ///
-    /// If `explicit_bft_key_secret` is set but is not 64 hex characters.
-    pub fn bft_key_secret(&self) -> Option<[u8; 32]> {
-        self.explicit_bft_key_secret.as_ref().map(|hex_secret| {
-            let mut secret = [0u8; 32];
-            hex::decode_to_slice(hex_secret.as_str(), &mut secret)
-                .expect("state.explicit_bft_key_secret must be 64 hex characters");
-            secret
-        })
-    }
-
     /// `bft_payload_mode` parsed, or why it does not parse.
-    pub fn bft_payload_mode(&self) -> Result<tenderlink::d28::runtime::PayloadMode, String> {
+    pub fn bft_payload_mode(&self) -> Result<tenderlink::engine::runtime::PayloadMode, String> {
         self.bft_payload_mode.parse().map_err(|err| format!("state.bft_payload_mode: {err}"))
     }
 }
@@ -549,7 +480,7 @@ fn delete_old_databases(config: Config, db_kind: String, major_version: u64, net
     // Check and remove the network path.
     assert_eq!(
         db_path.file_name(),
-        Some(network.lowercase_name().as_ref()),
+        Some(network.directory_name().as_ref()),
         "unexpected database network path structure"
     );
     assert!(db_path.pop());
@@ -693,7 +624,7 @@ pub fn state_database_format_version_on_disk(
 /// returns `Ok(Some(major_version.0.0))`.
 /// (This happens even if the database directory was just newly created.)
 ///
-/// If there is no existing on-disk database, returns `Ok(None)`.
+/// If there is no existing on-disk database, or `config` is ephemeral, returns `Ok(None)`.
 ///
 /// This is the format of the data on disk, the version
 /// implemented by the running Zebra code can be different.
@@ -703,6 +634,11 @@ pub fn database_format_version_on_disk(
     major_version: u64,
     network: &Network,
 ) -> Result<Option<Version>, BoxError> {
+    // Each ephemeral database is created in a new temporary directory when it is opened.
+    if config.ephemeral {
+        return Ok(None);
+    }
+
     let version_path = config.version_file_path(&db_kind, major_version, network);
     let db_path = config.db_path(db_kind, major_version, network);
 
@@ -759,7 +695,8 @@ pub(crate) fn database_format_version_at_path(
 // Hide this destructive method from the public API, except in tests.
 #[allow(unused_imports)]
 pub(crate) use hidden::{
-    write_database_format_version_to_disk, write_state_database_format_version_to_disk,
+    write_database_format_version_at_path, write_database_format_version_to_disk,
+    write_state_database_format_version_to_disk,
 };
 
 pub(crate) mod hidden {
@@ -811,60 +748,23 @@ pub(crate) mod hidden {
         changed_version: &Version,
         network: &Network,
     ) -> Result<(), BoxError> {
+        write_database_format_version_at_path(
+            config.version_file_path(db_kind, major_version_in_code, network),
+            changed_version,
+        )
+    }
+
+    /// Writes `changed_version` to the version file at `version_path`.
+    ///
+    /// See [`write_database_format_version_to_disk()`] for details.
+    pub(crate) fn write_database_format_version_at_path(
+        version_path: PathBuf,
+        changed_version: &Version,
+    ) -> Result<(), BoxError> {
         // Write the version file atomically so the cache is not corrupted if Zebra shuts down or
         // crashes.
-        atomic_write(
-            config.version_file_path(db_kind, major_version_in_code, network),
-            changed_version.to_string().as_bytes(),
-        )??;
+        atomic_write(version_path, changed_version.to_string().as_bytes())??;
 
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn identity_lock_check_includes_the_database_being_upgraded() {
-        const SOURCE: &str = "ZEBRA_TEST_LOCKED_SOURCE";
-        let network = Network::Mainnet;
-        if let Some(source) = std::env::var_os(SOURCE) {
-            let config = Config { cache_dir: source.into(), ..Config::default() };
-            assert!(config.state_database_in_use(&network));
-            return;
-        }
-        let temp = tempfile::tempdir().unwrap();
-        let config = Config { cache_dir: temp.path().to_owned(), ..Config::default() };
-        let current = state_database_format_version_in_code().major;
-        let path = config.db_path(STATE_DATABASE_KIND, current - 1, &network);
-        fs::create_dir_all(&path).unwrap();
-        let old_db = rocksdb::DB::open_default(path).unwrap();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "config::tests::identity_lock_check_includes_the_database_being_upgraded"])
-            .env(SOURCE, temp.path()).status().unwrap();
-        assert!(status.success());
-        drop(old_db);
-        assert!(!config.state_database_in_use(&network));
-    }
-
-    #[test]
-    fn redacted_string_hides_contents_from_debug() {
-        let secret = RedactedString::from("hunter2");
-
-        assert_eq!(format!("{secret:?}"), "[REDACTED]");
-        assert_eq!(secret.as_str(), "hunter2");
-    }
-
-    #[cfg(feature = "elasticsearch")]
-    #[test]
-    fn config_debug_does_not_contain_elasticsearch_password() {
-        let config = Config {
-            elasticsearch_password: RedactedString::from("hunter2"),
-            ..Config::default()
-        };
-
-        assert!(!format!("{config:?}").contains("hunter2"));
     }
 }

@@ -1,0 +1,5 @@
+# device Apple M4 Max seed 20261223 cases 1000 kernel first_rounds
+kernel	executed	refused	fallback	failed	skipped
+histograms	959	16	25	0	0
+reduce_sums	959	16	25	0	0
+transpose	959	16	25	0	0

@@ -1,0 +1,21 @@
+[package]
+name = "crosslink-cold-signer"
+version = "0.0.0"
+description = "Signs offline for a Crosslink finalizer: cold sign requests with its BLINCS cold key, and conversions of its rewards with its hot key. No node or network code."
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+
+# For a network whose nodes are built with zebrad's feature of the same name.
+expensive-signatures = ["zcash_primitives/expensive-signatures"]
+
+[dependencies]
+hex = { workspace = true }
+zcash_primitives = { workspace = true, features = ["blincs-signing"] }
+zcash_protocol = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

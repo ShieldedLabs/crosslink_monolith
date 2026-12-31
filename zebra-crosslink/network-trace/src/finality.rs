@@ -6,6 +6,9 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::sync::{LazyLock, Mutex};
 
+use crate::queued_trace::QueuedTrace;
+use crate::trace_writer::{Finish, Footer, QUEUED_ROWS, Writer};
+
 pub type Locations = Vec<(u32, usize)>;
 
 pub enum Event<H> {
@@ -46,7 +49,49 @@ static CAPTURE: LazyLock<io::Result<Option<Mutex<File>>>> = LazyLock::new(|| {
     Ok(Some(Mutex::new(file)))
 });
 
-pub struct FinalityTrace(&'static Mutex<File>);
+// One sequence per node process. Cross-node causality comes from actual shared effects.
+fn open_feedback() -> io::Result<Option<QueuedTrace>> {
+    let Some(path) = std::env::var_os("BFT_FEEDBACK_TRACE") else {
+        return Ok(None);
+    };
+    let node = std::env::var("BFT_FEEDBACK_NODE").map_err(io::Error::other)?;
+    if node.is_empty() || !node.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return Err(io::Error::other("invalid feedback node label"));
+    }
+    let mut file = File::create_new(path)?;
+    writeln!(file, "Feedback 1 {node}")?;
+    Ok(Some(QueuedTrace::new(
+        Writer::start(file, QUEUED_ROWS, Footer::Ordinal)?,
+        "incomplete branch feedback trace",
+    )))
+}
+
+static FEEDBACK: LazyLock<Option<QueuedTrace>> = LazyLock::new(|| match open_feedback() {
+    Ok(trace) => trace,
+    Err(error) => {
+        tracing::warn!(%error, "cannot start branch feedback trace");
+        None
+    }
+});
+
+/// Whether this process has a writable branch feedback trace.
+pub fn feedback_enabled() -> bool {
+    FEEDBACK.as_ref().is_some_and(QueuedTrace::active)
+}
+
+/// Append one local observation, evaluating its payload only for an active capture.
+pub fn feedback(row: impl FnOnce() -> String) {
+    if let Some(capture) = &*FEEDBACK {
+        capture.record(row);
+    }
+}
+
+/// Cut off branch feedback and let its file writer finish the admitted rows.
+pub fn seal_feedback() -> Option<Finish> {
+    FEEDBACK.as_ref()?.seal()
+}
+
+pub struct FinalityTrace(Option<&'static Mutex<File>>);
 
 #[derive(Debug)]
 pub enum Output {
@@ -91,16 +136,29 @@ fn locations(mut bonds: Locations) -> String {
 }
 
 impl FinalityTrace {
-    pub fn from_env(limit: u32, sigma: u64) -> io::Result<Option<Self>> {
-        let Some(file) = CAPTURE.as_ref().map_err(io::Error::other)? else {
-            return Ok(None);
-        };
+    pub fn from_env(limit: u32, sigma: u64) -> Option<Self> {
         // Version 4 opens the lifetime before the runner can emit any output.
-        writeln!(file.lock().unwrap(), "BftFinality 4 {limit} {sigma}")?;
-        Ok(Some(Self(file)))
+        feedback(|| format!("Begin {limit} {sigma}"));
+        let file = match CAPTURE.as_ref() {
+            Ok(Some(file)) => match writeln!(file.lock().unwrap(), "BftFinality 4 {limit} {sigma}")
+            {
+                Ok(()) => Some(file),
+                Err(error) => {
+                    tracing::error!(%error, "cannot start BFT finality trace");
+                    None
+                }
+            },
+            Ok(None) => None,
+            Err(error) => {
+                tracing::error!(%error, "cannot start BFT finality trace");
+                None
+            }
+        };
+        (file.is_some() || feedback_enabled()).then_some(Self(file))
     }
 
-    pub fn observe<H: Display>(&mut self, event: Event<H>, state: State<H>) -> io::Result<()> {
+    /// Return whether a remaining recorder needs writer observations.
+    pub fn observe<H: Display>(&mut self, event: Event<H>, state: State<H>) -> bool {
         let hash = |h: Option<H>| h.map_or_else(|| "-".to_owned(), |v| v.to_string());
         let input = match event {
             Event::Boot => "Boot".to_owned(),
@@ -134,6 +192,13 @@ impl FinalityTrace {
             hash(state.record),
             hash(state.pending)
         );
-        self.0.lock().unwrap().write_all(row.as_bytes())
+        feedback(|| format!("Writer {}", row.trim_end()));
+        if let Some(file) = self.0 {
+            if let Err(error) = file.lock().unwrap().write_all(row.as_bytes()) {
+                tracing::error!(%error, "BFT finality trace stopped");
+                self.0 = None;
+            }
+        }
+        self.0.is_some() || feedback_enabled()
     }
 }

@@ -1,20 +1,35 @@
 // Exact Rust receive-index/jump/merge slices; abstract signatures only.
 #![allow(dead_code)]
 type Round = u64;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BftHeight64(pub u64);
 type Id = u8;
 type Result<T> = std::result::Result<T, ()>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum VoteKind { Enter, Prevote, Precommit }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct VoteContent { height: u64, round: Round, kind: VoteKind, id: Option<Id>, signer: u32 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Vote { content: VoteContent, authenticated: bool }
+struct VoteContent { height: BftHeight64, round: Round, kind: VoteKind, id: Option<Id>, signer: u32 }
+// As in the engine, equality leaves out the co-signature, which a relay may drop. No vote here
+// carries one.
+#[derive(Clone, Copy, Debug)]
+struct Vote { content: VoteContent, authenticated: bool, cosig: Option<()> }
+impl PartialEq for Vote {
+    fn eq(&self, other: &Vote) -> bool { (self.content, self.authenticated) == (other.content, other.authenticated) }
+}
+impl Eq for Vote {}
 impl Vote {
     fn verify(&self, c: &Config) -> bool {
         self.authenticated && (self.content.signer as usize) < c.members.len()
             && (self.content.kind != VoteKind::Enter || self.content.id.is_none())
     }
+    // What the real check also notes (a measurement and evidence) changes no outcome here.
+    fn verify_noting(&self, c: &Config, _: &KeyWatch) -> bool { self.verify(c) }
 }
+// The node's view of hot-key rotations. This model has none, so no vote is refused (`refused`):
+// the specification below is that of a node whose decided chain carries no newer key.
+struct KeyWatch;
+struct Keys { watch: KeyWatch }
+impl Keys { fn watch(&self) -> &KeyWatch { &self.watch } }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CertKind {
     Polka { round: Round, id: Id }, Decision { round: Round, id: Id },
@@ -35,19 +50,20 @@ struct Member { weight: u64 }
 struct Config { total: u64, members: Vec<Member> }
 impl Config { @QUORUM@ @WITNESS@ }
 #[derive(Clone)]
-struct Descriptor { height: u64, round: Round }
+struct Descriptor { height: BftHeight64, round: Round }
 trait Sink {}
 struct Noop;
 impl Sink for Noop {}
 struct Engine {
     config: Config, descriptor: Descriptor, me: usize,
     pv: Vec<Option<Vote>>, pc: Vec<Option<Vote>>, own: [Option<Vote>; 3],
-    rx_positions: Vec<(usize, usize)>, rx_weights: Vec<u64>, selected: Vec<Option<usize>>,
-    outer_ok: bool, group_ok: Vec<bool>, staged: Vec<Vote>,
+    rx_positions: Vec<(usize, usize)>, rx_refused: Vec<bool>, rx_weights: Vec<u64>,
+    selected: Vec<Option<usize>>, outer_ok: bool, group_ok: Vec<bool>, staged: Vec<Vote>, key: Keys,
 }
 impl Engine {
     fn c(&self) -> &Config { &self.config }
     fn d(&self) -> &Descriptor { &self.descriptor }
+    fn refused(&self, _: &Vote) -> bool { false }
     fn own_current(&self, k: VoteKind) -> Option<&Vote> {
         self.own[k as usize].as_ref().filter(|v| v.content.round == self.d().round)
     }
@@ -76,7 +92,7 @@ impl Engine {
     @JUMP@
 }
 fn vote(signer: usize, round: Round, kind: VoteKind, id: Option<Id>) -> Vote {
-    Vote { content: VoteContent { height: 7, round, kind, id, signer: signer as u32 }, authenticated: true }
+    Vote { content: VoteContent { height: BftHeight64(7), round, kind, id, signer: signer as u32 }, authenticated: true, cosig: None }
 }
 fn independent_group(c: &Config, g: Group<'_>) -> bool {
     let vs: Vec<_> = g.votes.iter().collect();
@@ -85,7 +101,7 @@ fn independent_group(c: &Config, g: Group<'_>) -> bool {
     let mut weight = 0;
     for v in vs {
         let x = v.content;
-        if x.height != 7 || !v.verify(c) || seen[x.signer as usize] { return false; }
+        if x.height != BftHeight64(7) || !v.verify(c) || seen[x.signer as usize] { return false; }
         seen[x.signer as usize] = true;
         let shape = match g.kind {
             CertKind::Polka { round, id } => (x.round, x.kind, x.id) == (round, VoteKind::Prevote, Some(id)),
@@ -105,13 +121,13 @@ fn independent_group(c: &Config, g: Group<'_>) -> bool {
 }
 fn flatten(c: &Config, f: Frame<'_>) -> Vec<Vote> {
     let mut out = Vec::new();
-    if let Some(v) = f.outer.filter(|v| v.content.height == 7 && v.verify(c)) { out.push(*v); }
+    if let Some(v) = f.outer.filter(|v| v.content.height == BftHeight64(7) && v.verify(c)) { out.push(*v); }
     for g in f.groups {
         if independent_group(c, *g) { out.extend(g.votes.iter().copied()); }
     }
     out
 }
-// Set-based specification corresponding to d28.qnt tupleSigners and jumpRound.
+// Set-based specification corresponding to engine.qnt tupleSigners and jumpRound.
 fn tuple_weight(c: &Config, accepted: &[Vote], v: VoteContent) -> u64 {
     (0..c.members.len()).filter(|s| accepted.iter().any(|x|
         x.content.signer as usize == *s && (x.content.round, x.content.kind, x.content.id) == (v.round, v.kind, v.id)))
@@ -138,10 +154,11 @@ fn check_case(weights: [u64; 4], signed: bool, packet: &[Vote], shape: usize) ->
     assert!(usize::from(outer.is_some()) + groups.iter().map(|g| g.votes.len()).sum::<usize>() <= 5);
     let own = vote(0, 1, VoteKind::Prevote, None);
     let mut e = Engine {
-        config: c.clone(), descriptor: Descriptor { height: 7, round: 1 }, me: 0,
+        config: c.clone(), descriptor: Descriptor { height: BftHeight64(7), round: 1 }, me: 0,
         pv: vec![Some(vote(0, 1, VoteKind::Prevote, None)), Some(vote(1, 1, VoteKind::Prevote, Some(2))), None, None],
-        pc: vec![None; 4], own: [None; 3], rx_positions: Vec::new(), rx_weights: Vec::new(),
+        pc: vec![None; 4], own: [None; 3], rx_positions: Vec::new(), rx_refused: Vec::new(), rx_weights: Vec::new(),
         selected: vec![None; 4], outer_ok: false, group_ok: vec![false; 5], staged: Vec::new(),
+        key: Keys { watch: KeyWatch },
     };
     if signed { e.own[1] = Some(own); }
     let expected = flatten(&c, f);
@@ -186,11 +203,11 @@ fn check_case(weights: [u64; 4], signed: bool, packet: &[Vote], shape: usize) ->
     let rejected_group = groups.iter().any(|g| !g.votes.is_empty() && !independent_group(&c, *g));
     let jumped = target > 1;
     e.clear_rx();
-    assert!(e.rx_positions.is_empty() && e.rx_weights.is_empty());
+    assert!(e.rx_positions.is_empty() && e.rx_refused.is_empty() && e.rx_weights.is_empty());
     (rejected_group, jumped)
 }
 // This tests the timeout evidence selector, NOT receive_inner's drive/timeout
-// interleaving. In particular it does not close d28.qnt's missing RX-union step.
+// interleaving. In particular it does not close engine.qnt's missing RX-union step.
 fn timeout_matches(e: &mut Engine, f: Frame<'_>, accepted: &[Vote]) {
     e.index_timeout(f);
     let expected: Vec<_> = (0..4).map(|signer| e.pc[signer].or_else(|| accepted.iter()
@@ -227,12 +244,13 @@ fn check_timeout_selection() -> usize {
         let f = Frame { outer: Some(&vs[0]), groups: &groups };
         let c = Config { total: 8, members: [3, 3, 1, 1].into_iter().map(|weight| Member { weight }).collect() };
         let mut e = Engine {
-            config: c.clone(), descriptor: Descriptor { height: 7, round }, me: 0,
+            config: c.clone(), descriptor: Descriptor { height: BftHeight64(7), round }, me: 0,
             pv: vec![None; 4],
             pc: (0..4).map(|s| (retained & (1 << s) != 0)
                 .then_some(vote(s, round, VoteKind::Precommit, Some(2)))).collect(),
-            own: [None; 3], rx_positions: Vec::new(), rx_weights: Vec::new(),
+            own: [None; 3], rx_positions: Vec::new(), rx_refused: Vec::new(), rx_weights: Vec::new(),
             selected: vec![None; 4], outer_ok: false, group_ok: vec![false; 5], staged: Vec::new(),
+            key: Keys { watch: KeyWatch },
         };
         e.index_frame(f);
         timeout_matches(&mut e, f, &flatten(&c, f));

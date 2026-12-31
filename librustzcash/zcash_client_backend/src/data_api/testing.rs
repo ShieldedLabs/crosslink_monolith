@@ -1,20 +1,27 @@
 //! Utilities for testing wallets based upon the [`crate::data_api`] traits.
 
 use std::{
+    cell::Cell,
     collections::{BTreeMap, HashMap, HashSet},
     convert::Infallible,
     fmt,
     hash::Hash,
     num::NonZeroU32,
+    ops::Range,
+    time::Duration,
 };
+
+#[cfg(all(test, feature = "transparent-inputs"))]
+use {std::cell::RefCell, zcash_primitives::transaction::TxVersion};
 
 #[cfg(feature = "pczt")]
 use super::wallet::{create_pczt_from_proposal, extract_and_store_transaction_from_pczt};
 use assert_matches::assert_matches;
 use group::ff::Field;
-use incrementalmerkletree::{Marking, Retention};
+use incrementalmerkletree::{Marking, Position, Retention};
 use nonempty::NonEmpty;
-use rand::{CryptoRng, Rng, RngCore, SeedableRng};
+use proptest::prelude::*;
+use rand::{CryptoRng, Rng, RngExt, SeedableRng};
 use rand_chacha::ChaChaRng;
 use secrecy::{ExposeSecret, Secret, SecretVec};
 use shardtree::{
@@ -26,22 +33,33 @@ use subtle::ConditionallySelectable;
 #[cfg(feature = "transparent-inputs")]
 use {
     super::{
-        CoinbaseFilter, TransactionsInvolvingAddress, TransparentBalances,
+        CoinbaseFilter, PqReceiverRequest, TransactionExpiry, TransactionsInvolvingAddress,
+        TransparentBalances,
         wallet::{
             input_selection::ShieldingSelector, propose_shielding, propose_shielding_coinbase,
-            shield_transparent_funds,
+            propose_shielding_to_pool, shield_transparent_funds,
         },
     },
-    crate::wallet::TransparentAddressMetadata,
-    ::transparent::address::TransparentAddress,
-    zcash_keys::keys::transparent::gap_limits::GapLimits,
+    crate::{data_api::locking::LockRequest, fees::zip317, wallet::TransparentAddressMetadata},
+    ::transparent::{
+        address::{Script, TransparentAddress},
+        bundle::OutPoint,
+    },
+    zcash_address::unified::PqP2shReceiver,
+    zcash_keys::{
+        address::TransparentReceiver,
+        keys::transparent::{TransparentKeyScope, gap_limits::GapLimits, pq::PqKeyIndex},
+    },
+    zcash_protocol::value::BalanceError,
 };
 
 use ::sapling::{
+    Rseed,
     note_encryption::{SaplingDomain, sapling_note_encryption},
     prover::mock::{MockOutputProver, MockSpendProver},
     util::generate_random_rseed,
-    zip32::DiversifiableFullViewingKey,
+    value::NoteValue as SaplingNoteValue,
+    zip32::{DiversifiableFullViewingKey, ExtendedSpendingKey},
 };
 use zcash_address::ZcashAddress;
 use zcash_keys::{
@@ -57,35 +75,40 @@ use zcash_primitives::{
 use zcash_proofs::prover::LocalTxProver;
 use zcash_protocol::{
     ShieldedPool,
-    consensus::{self, BlockHeight, Network, NetworkUpgrade, Parameters as _},
+    consensus::{
+        self, BlockHeight, H0, Network, NetworkUpgrade, Parameters as _, testing::arb_block_height,
+    },
     local_consensus::LocalNetwork,
     memo::{Memo, MemoBytes},
     value::{ZatBalance, Zatoshis},
 };
 #[cfg(feature = "transparent-key-import")]
 use zcash_script::script;
-use zip32::DiversifierIndex;
+use zip32::{DiversifierIndex, Scope};
 use zip321::Payment;
 #[cfg(feature = "orchard")]
 use {
     super::ORCHARD_SHARD_HEIGHT,
     crate::proto::compact_formats::CompactOrchardAction,
     ::orchard::{
+        keys::{FullViewingKey as OrchardFullViewingKey, SpendingKey as OrchardSpendingKey},
         note::{ExtractedNoteCommitment, Note as OrchardNote, NoteVersion, RandomSeed, Rho},
         note_encryption::{IronwoodDomain, IronwoodNoteEncryption},
         tree::MerkleHashOrchard,
+        value::NoteValue as OrchardNoteValue,
     },
     group::ff::PrimeField,
     pasta_curves::pallas,
     zcash_note_encryption::ShieldedOutput,
+    zcash_protocol::consensus::NetworkConstants,
 };
 
 use super::{
     Account, AccountBalance, AccountBirthday, AccountMeta, AccountPurpose, AccountSource,
-    AddressInfo, BlockMetadata, DecryptedTransaction, InputSource, NoteFilter, NullifierQuery,
-    ReceivedNotes, ReceivedTransactionOutput, SAPLING_SHARD_HEIGHT, ScannedBlock, SeedRelevance,
-    SentTransaction, TransactionDataRequest, TransactionStatus, WalletCommitmentTrees, WalletRead,
-    WalletSummary, WalletTest, WalletWrite, Zip32Derivation,
+    AddressInfo, BlockMetadata, ChangeReceivers, DecryptedTransaction, InputSource, NoteFilter,
+    NullifierQuery, ReceivedNotes, ReceivedTransactionOutput, SAPLING_SHARD_HEIGHT, ScannedBlock,
+    SeedRelevance, SentTransaction, TransactionDataRequest, TransactionStatus,
+    WalletCommitmentTrees, WalletRead, WalletSummary, WalletTest, WalletWrite, Zip32Derivation,
     anchor_retention::AnchorRetentionInterval,
     chain::{BlockSource, ChainState, CommitmentTreeRoot, ScanSummary, scan_cached_blocks},
     error::Error,
@@ -108,7 +131,7 @@ fn real_test_prover() -> &'static LocalTxProver {
 }
 use crate::{
     data_api::{
-        MaxSpendMode, OutputLockStore, TargetValue,
+        MaxSpendMode, OutputLockStore, PutBlocksError, TargetValue,
         error::{LockError, RewindError},
         wallet::TargetHeight,
     },
@@ -120,10 +143,14 @@ use crate::{
     proto::compact_formats::{
         self, CompactBlock, CompactSaplingOutput, CompactSaplingSpend, CompactTx,
     },
+    util::testing::FixedClock,
     wallet::{
         LockOwner, Note, NoteId, OutputRef, OvkPolicy, ReceivedNote, WalletTransparentOutput,
     },
 };
+
+#[cfg(feature = "zip-48")]
+use zcash_keys::keys::transparent::{NonHardenedChildIndex, zip48};
 
 pub mod pool;
 pub mod sapling;
@@ -132,6 +159,27 @@ pub mod sapling;
 pub mod orchard;
 #[cfg(feature = "transparent-inputs")]
 pub mod transparent;
+
+/// Returns a strategy for the expiry height field of a transaction.
+///
+/// Preconditions: None.
+///
+/// Inputs: None.
+///
+/// Outputs: the strategy. It generates zero, which [ZIP 203] specifies as a transaction that
+/// never expires, and the greatest height, each with a weight comparable to that of an
+/// arbitrary height.
+///
+/// Side effects: None.
+///
+/// [ZIP 203]: https://zips.z.cash/zip-0203
+pub fn arb_expiry_height_field() -> impl Strategy<Value = BlockHeight> {
+    prop_oneof![
+        Just(H0),
+        arb_block_height(),
+        Just(BlockHeight::from(u32::MAX)),
+    ]
+}
 
 /// Information about a transaction that the wallet is interested in.
 #[derive(Debug)]
@@ -540,6 +588,10 @@ pub trait Reset: WalletTest + Sized {
 }
 
 /// The state for a `zcash_client_backend` test.
+/// The fixed instant (2025-02-25T00:00:00Z) at which a [`TestState`]'s clock starts,
+/// as an offset from the Unix epoch.
+const TEST_CLOCK_EPOCH_OFFSET: Duration = Duration::from_secs(1740441600);
+
 pub struct TestState<Cache, DataStore: WalletTest, Network> {
     cache: Cache,
     cached_blocks: BTreeMap<BlockHeight, CachedBlock>,
@@ -548,9 +600,15 @@ pub struct TestState<Cache, DataStore: WalletTest, Network> {
     network: Network,
     test_account: Option<(SecretVec<u8>, TestAccount<DataStore::Account>)>,
     rng: ChaChaRng,
+    clock: FixedClock,
 }
 
 impl<Cache, DataStore: WalletTest, Network> TestState<Cache, DataStore, Network> {
+    /// Exposes the fixed clock that this test state passes to wallet operations.
+    pub fn clock(&self) -> &FixedClock {
+        &self.clock
+    }
+
     /// Exposes an immutable reference to the test's `DataStore`.
     pub fn wallet(&self) -> &DataStore {
         &self.wallet_data
@@ -733,6 +791,72 @@ where
         );
 
         (height, res, nfs)
+    }
+
+    /// Adds a block at the next height containing a single transparent-only transaction that
+    /// spends `vin` and creates an output of each `(address, value)` in `vout`, and inserts it
+    /// into the cache.
+    ///
+    /// The transaction is placed at index 1 within the block, behind a placeholder occupying the
+    /// coinbase position, so that the outputs it creates are not subject to the coinbase maturity
+    /// rule. Returns the height of the block and the id of the transparent transaction.
+    #[cfg(feature = "transparent-inputs")]
+    pub fn generate_next_block_transparent(
+        &mut self,
+        vin: &[OutPoint],
+        vout: &[(TransparentAddress, Zatoshis)],
+    ) -> (BlockHeight, Cache::InsertResult, TxId) {
+        let pre_activation_block = CachedBlock::none(self.sapling_activation_height() - 1);
+        let prior_cached_block = self
+            .latest_cached_block()
+            .unwrap_or(&pre_activation_block)
+            .clone();
+        let height = prior_cached_block.height() + 1;
+
+        let mut coinbase = fake_compact_tx(&mut self.rng);
+        coinbase.index = 0;
+
+        let mut ctx = fake_compact_tx(&mut self.rng);
+        ctx.index = 1;
+        ctx.vin = vin
+            .iter()
+            .map(|outpoint| compact_formats::CompactTxIn {
+                prevout_txid: outpoint.hash().to_vec(),
+                prevout_index: outpoint.n(),
+            })
+            .collect();
+        ctx.vout = vout
+            .iter()
+            .map(|(addr, value)| compact_formats::TxOut {
+                value: value.into_u64(),
+                script_pub_key: Script::from(addr.script()).0.0,
+            })
+            .collect();
+        let txid = TxId::from_bytes(ctx.txid[..].try_into().expect("txid is 32 bytes"));
+
+        let mut cb = CompactBlock {
+            hash: {
+                let mut hash = vec![0; 32];
+                self.rng.fill_bytes(&mut hash);
+                hash
+            },
+            height: height.into(),
+            ..Default::default()
+        };
+        cb.prev_hash
+            .extend_from_slice(&prior_cached_block.chain_state.block_hash().0);
+        cb.vtx.push(coinbase);
+        cb.vtx.push(ctx);
+        cb.chain_metadata = Some(compact_formats::ChainMetadata {
+            sapling_commitment_tree_size: prior_cached_block.sapling_end_size,
+            orchard_commitment_tree_size: prior_cached_block.orchard_end_size,
+            ironwood_commitment_tree_size: prior_cached_block.ironwood_end_size,
+        });
+
+        let res = self.cache_block(&prior_cached_block, cb);
+        self.latest_block_height = Some(height);
+
+        (height, res, txid)
     }
 
     /// Adds an empty block to the cache, advancing the simulated chain height.
@@ -980,6 +1104,17 @@ where
         self.wallet_mut().truncate_to_height(height).unwrap();
         self.latest_block_height = Some(height);
     }
+
+    /// Truncates the block cache to the specified height without touching the wallet, so
+    /// that subsequent `generate_next_block_*` calls extend a divergent chain from that
+    /// height. This is useful for simulating a reorg after rewinding the wallet via
+    /// [`WalletWrite::rewind_to_chain_state`], which performs its own (deeper) truncation
+    /// of wallet data.
+    pub fn truncate_cache_to_height(&mut self, height: BlockHeight) {
+        self.cache.truncate_to_height(height);
+        self.cached_blocks.split_off(&(height + 1));
+        self.latest_block_height = Some(height);
+    }
 }
 
 impl<Cache, DbT, ParamsT> TestState<Cache, DbT, ParamsT>
@@ -1193,9 +1328,12 @@ where
             None,
         )?;
 
+        let clock = self.clock.clone();
         create_proposed_transactions(
-            self.wallet_mut(),
+            &mut self.wallet_data,
             &network,
+            &clock,
+            &mut self.rng,
             &MockSpendProver,
             &MockOutputProver,
             &SpendingKeys::from_unified_spending_key(usk.clone()),
@@ -1394,6 +1532,54 @@ where
         )
     }
 
+    /// Invokes [`propose_shielding_to_pool`] with the given arguments.
+    ///
+    /// [`propose_shielding_to_pool`]: crate::data_api::wallet::propose_shielding_to_pool
+    #[cfg(feature = "transparent-inputs")]
+    #[allow(clippy::type_complexity)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn propose_shielding_to_pool<FeeRuleT>(
+        &mut self,
+        input_selector: &GreedyInputSelector<DbT>,
+        fee_rule: &FeeRuleT,
+        shielding_threshold: Zatoshis,
+        from_addrs: &[TransparentAddress],
+        account: <DbT as InputSource>::AccountId,
+        to_pool: ShieldedPool,
+        mode: MaxSpendMode,
+        confirmations_policy: ConfirmationsPolicy,
+        output_filter: CoinbaseFilter,
+        lock_inputs: Option<LockRequest>,
+    ) -> Result<
+        Proposal<FeeRuleT, Infallible>,
+        super::wallet::ProposeShieldingErrT<
+            DbT,
+            Infallible,
+            GreedyInputSelector<DbT>,
+            zip317::SingleOutputChangeStrategy<FeeRuleT, DbT>,
+        >,
+    >
+    where
+        FeeRuleT: zip317::Zip317FeeRule + Clone,
+        <FeeRuleT as FeeRule>::Error: From<BalanceError>,
+    {
+        let network = self.network().clone();
+        propose_shielding_to_pool::<_, _, _, Infallible>(
+            self.wallet_mut(),
+            &network,
+            input_selector,
+            fee_rule,
+            shielding_threshold,
+            from_addrs,
+            account,
+            to_pool,
+            mode,
+            confirmations_policy,
+            output_filter,
+            lock_inputs,
+        )
+    }
+
     /// Invokes [`propose_shielding_coinbase`] with the given arguments.
     ///
     /// [`propose_shielding_coinbase`]: crate::data_api::wallet::propose_shielding_coinbase
@@ -1445,9 +1631,12 @@ where
         FeeRuleT: FeeRule,
     {
         let network = self.network().clone();
+        let clock = self.clock.clone();
         create_proposed_transactions(
-            self.wallet_mut(),
+            &mut self.wallet_data,
             &network,
+            &clock,
+            &mut self.rng,
             &MockSpendProver,
             &MockOutputProver,
             &SpendingKeys::from_unified_spending_key(usk.clone()),
@@ -1479,9 +1668,12 @@ where
     {
         let network = self.network().clone();
 
+        let clock = self.clock.clone();
         create_pczt_from_proposal(
-            self.wallet_mut(),
+            &mut self.wallet_data,
             &network,
+            &clock,
+            &mut self.rng,
             spend_from_account,
             ovk_policy,
             proposal,
@@ -1505,8 +1697,11 @@ where
         let prover = real_test_prover();
         let (spend_vk, output_vk) = prover.verifying_keys();
 
+        let clock = self.clock.clone();
         extract_and_store_transaction_from_pczt(
-            self.wallet_mut(),
+            &mut self.wallet_data,
+            &clock,
+            &mut self.rng,
             pczt,
             Some((&spend_vk, &output_vk)),
             None,
@@ -1534,9 +1729,12 @@ where
         ChangeT: ChangeStrategy<MetaSource = DbT>,
     {
         let network = self.network().clone();
+        let clock = self.clock.clone();
         shield_transparent_funds(
-            self.wallet_mut(),
+            &mut self.wallet_data,
             &network,
+            &clock,
+            &mut self.rng,
             &MockSpendProver,
             &MockOutputProver,
             input_selector,
@@ -1767,19 +1965,13 @@ impl TestBuilder<(), ()> {
     ///
     /// This is a fake network where Sapling through NU5 activate at the same height. We
     /// pick height 100,000 to be large enough to handle any hard-coded test offsets.
-    pub const DEFAULT_NETWORK: LocalNetwork = LocalNetwork {
-        overwinter: Some(BlockHeight::from_u32(1)),
-        sapling: Some(BlockHeight::from_u32(100_000)),
-        blossom: Some(BlockHeight::from_u32(100_000)),
-        heartwood: Some(BlockHeight::from_u32(100_000)),
-        canopy: Some(BlockHeight::from_u32(100_000)),
-        nu5: Some(BlockHeight::from_u32(100_000)),
-        nu6: None,
-        nu6_1: None,
-        nu6_2: None,
-        nu6_3: None,
-        #[cfg(zcash_unstable = "nu7")]
-        nu7: None,
+    pub const DEFAULT_NETWORK: LocalNetwork = match LocalNetwork::new(&[
+        (NetworkUpgrade::Overwinter, BlockHeight::from_u32(1)),
+        (NetworkUpgrade::Nu5, BlockHeight::from_u32(100_000)),
+    ]) {
+        Ok(network) => network,
+        // Evaluated at compile time, so this cannot be reached at run time.
+        Err(_) => panic!("the default network's upgrades activate in order"),
     };
 
     /// Constructs a new test environment builder.
@@ -2144,6 +2336,7 @@ impl<Cache, DsFactory: DataStoreFactory> TestBuilder<Cache, DsFactory> {
             network: self.network,
             test_account,
             rng: self.rng,
+            clock: FixedClock::new(std::time::UNIX_EPOCH + TEST_CLOCK_EPOCH_OFFSET),
         }
     }
 }
@@ -2166,12 +2359,7 @@ pub trait TestFvk: Clone {
 
     /// Adds a single spend to the given [`CompactTx`] of a note previously received by
     /// this full viewing key.
-    fn add_spend<R: RngCore + CryptoRng>(
-        &self,
-        ctx: &mut CompactTx,
-        nf: Self::Nullifier,
-        rng: &mut R,
-    );
+    fn add_spend<R: Rng + CryptoRng>(&self, ctx: &mut CompactTx, nf: Self::Nullifier, rng: &mut R);
 
     /// Adds a single output to the given [`CompactTx`], where the output will be discovered when
     /// scanning with an incoming viewing key corresponding to this FVK. Its outputs will also be
@@ -2183,7 +2371,7 @@ pub trait TestFvk: Clone {
     /// Returns the nullifier of the newly created note, so that tests can readily have it on hand
     /// for the purpose of spending that note.
     #[allow(clippy::too_many_arguments)]
-    fn add_output<P: consensus::Parameters, R: RngCore + CryptoRng>(
+    fn add_output<P: consensus::Parameters, R: Rng + CryptoRng>(
         &self,
         ctx: &mut CompactTx,
         params: &P,
@@ -2211,7 +2399,7 @@ pub trait TestFvk: Clone {
     /// Returns the nullifier full the newly created note which will need to be revealed when that
     /// note is later spent.
     #[allow(clippy::too_many_arguments)]
-    fn add_logical_action<P: consensus::Parameters, R: RngCore + CryptoRng>(
+    fn add_logical_action<P: consensus::Parameters, R: Rng + CryptoRng>(
         &self,
         ctx: &mut CompactTx,
         params: &P,
@@ -2239,16 +2427,11 @@ impl<A: TestFvk> TestFvk for &A {
         (*self).ovk_bytes(scope)
     }
 
-    fn add_spend<R: RngCore + CryptoRng>(
-        &self,
-        ctx: &mut CompactTx,
-        nf: Self::Nullifier,
-        rng: &mut R,
-    ) {
+    fn add_spend<R: Rng + CryptoRng>(&self, ctx: &mut CompactTx, nf: Self::Nullifier, rng: &mut R) {
         (*self).add_spend(ctx, nf, rng)
     }
 
-    fn add_output<P: consensus::Parameters, R: RngCore + CryptoRng>(
+    fn add_output<P: consensus::Parameters, R: Rng + CryptoRng>(
         &self,
         ctx: &mut CompactTx,
         params: &P,
@@ -2273,7 +2456,7 @@ impl<A: TestFvk> TestFvk for &A {
         )
     }
 
-    fn add_logical_action<P: consensus::Parameters, R: RngCore + CryptoRng>(
+    fn add_logical_action<P: consensus::Parameters, R: Rng + CryptoRng>(
         &self,
         ctx: &mut CompactTx,
         params: &P,
@@ -2313,17 +2496,12 @@ impl TestFvk for DiversifiableFullViewingKey {
         self.to_ovk(scope).0
     }
 
-    fn add_spend<R: RngCore + CryptoRng>(
-        &self,
-        ctx: &mut CompactTx,
-        nf: Self::Nullifier,
-        _: &mut R,
-    ) {
+    fn add_spend<R: Rng + CryptoRng>(&self, ctx: &mut CompactTx, nf: Self::Nullifier, _: &mut R) {
         let cspend = CompactSaplingSpend { nf: nf.to_vec() };
         ctx.spends.push(cspend);
     }
 
-    fn add_output<P: consensus::Parameters, R: RngCore + CryptoRng>(
+    fn add_output<P: consensus::Parameters, R: Rng + CryptoRng>(
         &self,
         ctx: &mut CompactTx,
         params: &P,
@@ -2346,11 +2524,11 @@ impl TestFvk for DiversifiableFullViewingKey {
             compact_sapling_output(params, height, recipient, value, sender_ovk.copied(), rng);
         ctx.outputs.push(cout);
 
-        note.nf(&self.fvk().vk.nk, u64::from(position))
+        note.nf(self.fvk().vk.nk(), u64::from(position))
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn add_logical_action<P: consensus::Parameters, R: RngCore + CryptoRng>(
+    fn add_logical_action<P: consensus::Parameters, R: Rng + CryptoRng>(
         &self,
         ctx: &mut CompactTx,
         params: &P,
@@ -2389,7 +2567,7 @@ impl TestFvk for ::orchard::keys::FullViewingKey {
         *self.to_ovk(scope).as_ref()
     }
 
-    fn add_spend<R: RngCore + CryptoRng>(
+    fn add_spend<R: Rng + CryptoRng>(
         &self,
         ctx: &mut CompactTx,
         nullifier_to_reveal: Self::Nullifier,
@@ -2412,7 +2590,7 @@ impl TestFvk for ::orchard::keys::FullViewingKey {
         ctx.actions.push(cact);
     }
 
-    fn add_output<P: consensus::Parameters, R: RngCore + CryptoRng>(
+    fn add_output<P: consensus::Parameters, R: Rng + CryptoRng>(
         &self,
         ctx: &mut CompactTx,
         _: &P,
@@ -2446,7 +2624,7 @@ impl TestFvk for ::orchard::keys::FullViewingKey {
         note.nullifier(self)
     }
 
-    fn add_logical_action<P: consensus::Parameters, R: RngCore + CryptoRng>(
+    fn add_logical_action<P: consensus::Parameters, R: Rng + CryptoRng>(
         &self,
         ctx: &mut CompactTx,
         _: &P,
@@ -2499,7 +2677,7 @@ impl TestFvk for IronwoodFvk {
         *self.0.to_ovk(scope).as_ref()
     }
 
-    fn add_spend<R: RngCore + CryptoRng>(
+    fn add_spend<R: Rng + CryptoRng>(
         &self,
         ctx: &mut CompactTx,
         nullifier_to_reveal: Self::Nullifier,
@@ -2522,7 +2700,7 @@ impl TestFvk for IronwoodFvk {
         ctx.ironwood_actions.push(cact);
     }
 
-    fn add_output<P: consensus::Parameters, R: RngCore + CryptoRng>(
+    fn add_output<P: consensus::Parameters, R: Rng + CryptoRng>(
         &self,
         ctx: &mut CompactTx,
         _: &P,
@@ -2556,7 +2734,7 @@ impl TestFvk for IronwoodFvk {
         note.nullifier(&self.0)
     }
 
-    fn add_logical_action<P: consensus::Parameters, R: RngCore + CryptoRng>(
+    fn add_logical_action<P: consensus::Parameters, R: Rng + CryptoRng>(
         &self,
         ctx: &mut CompactTx,
         _: &P,
@@ -2609,7 +2787,7 @@ pub enum AddressType {
 /// Creates a `CompactSaplingOutput` at the given height paying the given recipient.
 ///
 /// Returns the `CompactSaplingOutput` and the new note.
-fn compact_sapling_output<P: consensus::Parameters, R: RngCore + CryptoRng>(
+fn compact_sapling_output<P: consensus::Parameters, R: Rng + CryptoRng>(
     params: &P,
     height: BlockHeight,
     recipient: ::sapling::PaymentAddress,
@@ -2637,7 +2815,7 @@ fn compact_sapling_output<P: consensus::Parameters, R: RngCore + CryptoRng>(
         CompactSaplingOutput {
             cmu,
             ephemeral_key,
-            ciphertext: enc_ciphertext[..52].to_vec(),
+            ciphertext: enc_ciphertext.0[..::sapling::note_encryption::COMPACT_NOTE_SIZE].to_vec(),
         },
         note,
     )
@@ -2647,7 +2825,7 @@ fn compact_sapling_output<P: consensus::Parameters, R: RngCore + CryptoRng>(
 ///
 /// Returns the `CompactOrchardAction` and the new note.
 #[cfg(feature = "orchard")]
-fn compact_orchard_action<R: RngCore + CryptoRng>(
+fn compact_orchard_action<R: Rng + CryptoRng>(
     nf_old: ::orchard::note::Nullifier,
     recipient: ::orchard::Address,
     value: Zatoshis,
@@ -2667,16 +2845,17 @@ fn compact_orchard_action<R: RngCore + CryptoRng>(
             nullifier: compact_action.nullifier().to_bytes().to_vec(),
             cmx: compact_action.cmx().to_bytes().to_vec(),
             ephemeral_key:
-                ShieldedOutput::<::orchard::note_encryption::OrchardDomain, 52>::ephemeral_key(
+                ShieldedOutput::<::orchard::note_encryption::OrchardDomain>::ephemeral_key(
                     &compact_action,
                 )
                 .0
                 .to_vec(),
             ciphertext:
-                ShieldedOutput::<::orchard::note_encryption::OrchardDomain, 52>::enc_ciphertext(
+                ShieldedOutput::<::orchard::note_encryption::OrchardDomain>::enc_ciphertext_compact(
                     &compact_action,
-                )[..52]
-                    .to_vec(),
+                )
+                .0
+                .to_vec(),
         },
         note,
     )
@@ -2687,7 +2866,7 @@ fn compact_orchard_action<R: RngCore + CryptoRng>(
 /// `CompactOrchardAction` and the note. This mirrors [`compact_orchard_action`], but constructs the
 /// action directly because the orchard crate's `fake_compact_action` only produces version 2 notes.
 #[cfg(feature = "orchard")]
-fn compact_ironwood_action<R: RngCore + CryptoRng>(
+fn compact_ironwood_action<R: Rng + CryptoRng>(
     nf_old: ::orchard::note::Nullifier,
     recipient: ::orchard::Address,
     value: Zatoshis,
@@ -2723,14 +2902,14 @@ fn compact_ironwood_action<R: RngCore + CryptoRng>(
             nullifier: nf_old.to_bytes().to_vec(),
             cmx: cmx.to_bytes().to_vec(),
             ephemeral_key: ephemeral_key.0.to_vec(),
-            ciphertext: enc_ciphertext[..52].to_vec(),
+            ciphertext: enc_ciphertext.0[..::orchard::note_encryption::COMPACT_NOTE_SIZE].to_vec(),
         },
         note,
     )
 }
 
 /// Creates a fake `CompactTx` with a random transaction ID and no spends or outputs.
-fn fake_compact_tx<R: RngCore + CryptoRng>(rng: &mut R) -> CompactTx {
+fn fake_compact_tx<R: Rng + CryptoRng>(rng: &mut R) -> CompactTx {
     let mut ctx = CompactTx::default();
     let mut txid = vec![0; 32];
     rng.fill_bytes(&mut txid);
@@ -2763,11 +2942,11 @@ impl<Fvk> FakeCompactOutput<Fvk> {
 
     /// Constructs a new random fake external output to the given FVK with a value in the range
     /// 10000..1000000 ZAT.
-    pub fn random<R: RngCore>(rng: &mut R, recipient_fvk: Fvk) -> Self {
+    pub fn random<R: Rng>(rng: &mut R, recipient_fvk: Fvk) -> Self {
         Self {
             recipient_fvk,
             recipient_address_type: AddressType::DefaultExternal,
-            value: Zatoshis::const_from_u64(rng.gen_range(10000..1000000)),
+            value: Zatoshis::const_from_u64(rng.random_range(10000..1000000)),
         }
     }
 }
@@ -2786,7 +2965,7 @@ fn fake_compact_block<P: consensus::Parameters, Fvk: TestFvk>(
     initial_sapling_tree_size: u32,
     initial_orchard_tree_size: u32,
     initial_ironwood_tree_size: u32,
-    mut rng: impl RngCore + CryptoRng,
+    mut rng: impl CryptoRng,
 ) -> (CompactBlock, Vec<Fvk::Nullifier>) {
     // Create a fake CompactBlock containing the note
     let mut ctx = fake_compact_tx(&mut rng);
@@ -2828,7 +3007,7 @@ fn fake_compact_block_from_tx(
     initial_sapling_tree_size: u32,
     initial_orchard_tree_size: u32,
     initial_ironwood_tree_size: u32,
-    rng: impl RngCore,
+    rng: impl Rng,
 ) -> CompactBlock {
     // Create a fake CompactTx containing the transaction.
     let mut ctx = CompactTx {
@@ -2885,7 +3064,7 @@ fn fake_compact_block_spending<P: consensus::Parameters, Fvk: TestFvk>(
     initial_sapling_tree_size: u32,
     initial_orchard_tree_size: u32,
     initial_ironwood_tree_size: u32,
-    mut rng: impl RngCore + CryptoRng,
+    mut rng: impl CryptoRng,
 ) -> CompactBlock {
     let mut ctx = fake_compact_tx(&mut rng);
 
@@ -2909,7 +3088,7 @@ fn fake_compact_block_spending<P: consensus::Parameters, Fvk: TestFvk>(
             compact_sapling_output(
                 params,
                 height,
-                recipient,
+                *recipient,
                 value,
                 Some(::sapling::keys::OutgoingViewingKey(ovk_bytes)),
                 &mut rng,
@@ -2983,7 +3162,7 @@ fn fake_compact_block_from_compact_tx(
     initial_sapling_tree_size: u32,
     initial_orchard_tree_size: u32,
     initial_ironwood_tree_size: u32,
-    mut rng: impl RngCore,
+    mut rng: impl Rng,
 ) -> CompactBlock {
     let mut cb = CompactBlock {
         hash: {
@@ -3098,6 +3277,8 @@ pub struct MockWalletDb {
     account_ids: Vec<u32>,
     addresses_by_account: HashMap<u32, Vec<AddressInfo>>,
     ufvks_by_account: HashMap<u32, UnifiedFullViewingKey>,
+    #[cfg(all(test, feature = "transparent-inputs"))]
+    transparent_metadata: HashMap<(u32, TransparentReceiver), TransparentAddressMetadata>,
 }
 
 impl MockWalletDb {
@@ -3111,6 +3292,8 @@ impl MockWalletDb {
             account_ids: vec![],
             addresses_by_account: HashMap::new(),
             ufvks_by_account: HashMap::new(),
+            #[cfg(all(test, feature = "transparent-inputs"))]
+            transparent_metadata: HashMap::new(),
         }
     }
 
@@ -3140,6 +3323,17 @@ impl MockWalletDb {
         }
         wallet.account_ids.sort_unstable();
         wallet
+    }
+
+    #[cfg(all(test, feature = "transparent-inputs"))]
+    pub(crate) fn add_transparent_metadata(
+        &mut self,
+        account: u32,
+        receiver: TransparentReceiver,
+        metadata: TransparentAddressMetadata,
+    ) {
+        self.transparent_metadata
+            .insert((account, receiver), metadata);
     }
 }
 
@@ -3208,6 +3402,13 @@ impl InputSource for MockWalletDb {
         Err(())
     }
 
+    fn get_change_receivers(&self, account: Self::AccountId) -> Result<ChangeReceivers, ()> {
+        self.ufvks_by_account
+            .get(&account)
+            .map(|ufvk| ChangeReceivers::from_uivk(&ufvk.to_unified_incoming_viewing_key()))
+            .ok_or(())
+    }
+
     fn get_account_metadata(
         &self,
         _account: Self::AccountId,
@@ -3266,6 +3467,14 @@ impl WalletRead for MockWalletDb {
         &self,
         _ufvk: &UnifiedFullViewingKey,
     ) -> Result<Option<Self::Account>, Self::Error> {
+        Ok(None)
+    }
+
+    #[cfg(feature = "zip-48")]
+    fn get_zip48_full_viewing_key(
+        &self,
+        _account: Self::AccountId,
+    ) -> Result<Option<zip48::FullViewingKey>, Self::Error> {
         Ok(None)
     }
 
@@ -3397,12 +3606,29 @@ impl WalletRead for MockWalletDb {
     }
 
     #[cfg(feature = "transparent-inputs")]
+    fn get_unspent_transparent_outpoints(
+        &self,
+    ) -> Result<HashMap<OutPoint, Self::AccountId>, Self::Error> {
+        Ok(HashMap::new())
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn get_transparent_receiver_accounts(
+        &self,
+    ) -> Result<
+        HashMap<TransparentReceiver, (Self::AccountId, Option<TransparentKeyScope>)>,
+        Self::Error,
+    > {
+        Ok(HashMap::new())
+    }
+
+    #[cfg(feature = "transparent-inputs")]
     fn get_transparent_receivers(
         &self,
         _account: Self::AccountId,
         _include_change: bool,
         _include_standalone: bool,
-    ) -> Result<HashMap<TransparentAddress, TransparentAddressMetadata>, Self::Error> {
+    ) -> Result<HashMap<TransparentReceiver, TransparentAddressMetadata>, Self::Error> {
         Ok(HashMap::new())
     }
 
@@ -3420,14 +3646,47 @@ impl WalletRead for MockWalletDb {
     fn get_transparent_address_metadata(
         &self,
         _account: Self::AccountId,
-        _address: &TransparentAddress,
+        _address: &TransparentReceiver,
     ) -> Result<Option<TransparentAddressMetadata>, Self::Error> {
-        Ok(None)
+        #[cfg(test)]
+        let metadata = self
+            .transparent_metadata
+            .get(&(_account, *_address))
+            .cloned();
+        #[cfg(not(test))]
+        let metadata = None;
+        Ok(metadata)
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn get_transparent_addresses_metadata(
+        &self,
+        _account: Self::AccountId,
+        addresses: &[TransparentReceiver],
+    ) -> Result<Vec<Option<TransparentAddressMetadata>>, Self::Error> {
+        Ok(vec![None; addresses.len()])
+    }
+
+    #[cfg(feature = "zip-48")]
+    fn recognize_internal_addresses(
+        &self,
+        _account: Self::AccountId,
+        addresses: &[TransparentAddress],
+    ) -> Result<Vec<Option<NonHardenedChildIndex>>, Self::Error> {
+        Ok(vec![None; addresses.len()])
     }
 
     #[cfg(feature = "transparent-inputs")]
     fn utxo_query_height(&self, _account: Self::AccountId) -> Result<BlockHeight, Self::Error> {
         Ok(BlockHeight::from(0u32))
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn pq_p2sh_receiver_request(
+        &self,
+        _account_id: Self::AccountId,
+    ) -> Result<Option<PqReceiverRequest<Self::AccountId>>, Self::Error> {
+        Ok(None)
     }
 
     fn transaction_data_requests(&self) -> Result<Vec<TransactionDataRequest>, Self::Error> {
@@ -3513,9 +3772,29 @@ impl WalletWrite for MockWalletDb {
         todo!()
     }
 
+    #[cfg(feature = "zip-48")]
+    fn import_account_zip48(
+        &mut self,
+        _account_name: &str,
+        _fvk: &zip48::FullViewingKey,
+        _birthday: &AccountBirthday,
+        _key_source: Option<&str>,
+    ) -> Result<Self::Account, <Self as WalletRead>::Error> {
+        // The mock wallet stores no accounts.
+        Err(())
+    }
+
     fn delete_account(
         &mut self,
         _account: <Self as WalletRead>::AccountId,
+    ) -> Result<(), <Self as WalletRead>::Error> {
+        todo!()
+    }
+
+    fn set_account_name(
+        &mut self,
+        _account: <Self as WalletRead>::AccountId,
+        _name: &str,
     ) -> Result<(), <Self as WalletRead>::Error> {
         todo!()
     }
@@ -3560,7 +3839,7 @@ impl WalletWrite for MockWalletDb {
         &mut self,
         _from_state: &ChainState,
         _blocks: Vec<ScannedBlock<<Self as WalletRead>::AccountId>>,
-    ) -> Result<(), <Self as WalletRead>::Error> {
+    ) -> Result<(), PutBlocksError<<Self as WalletRead>::Error>> {
         Ok(())
     }
 
@@ -3577,6 +3856,13 @@ impl WalletWrite for MockWalletDb {
         _retain_with_priority: Option<ScanPriority>,
     ) -> Result<u64, <Self as WalletRead>::Error> {
         Ok(0)
+    }
+
+    fn queue_rescan(
+        &mut self,
+        _range: Range<BlockHeight>,
+    ) -> Result<(), <Self as WalletRead>::Error> {
+        Ok(())
     }
 
     fn store_decrypted_tx(
@@ -3636,6 +3922,7 @@ impl WalletWrite for MockWalletDb {
         &mut self,
         _account_id: <Self as WalletRead>::AccountId,
         _n: usize,
+        _expiry: TransactionExpiry,
     ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, <Self as WalletRead>::Error>
     {
         Err(())
@@ -3646,9 +3933,30 @@ impl WalletWrite for MockWalletDb {
         &mut self,
         _account_id: <Self as WalletRead>::AccountId,
         _n: usize,
+        _expiry: TransactionExpiry,
     ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, <Self as WalletRead>::Error>
     {
         Err(())
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn store_pq_p2sh_receivers(
+        &mut self,
+        _account_id: <Self as WalletRead>::AccountId,
+        _start: PqKeyIndex,
+        _receivers: &[PqP2shReceiver],
+    ) -> Result<(), <Self as WalletRead>::Error> {
+        Ok(())
+    }
+
+    #[cfg(feature = "zip-48")]
+    fn expose_internal_addresses(
+        &mut self,
+        _account_id: <Self as WalletRead>::AccountId,
+        addresses: &[TransparentAddress],
+        _expiry: TransactionExpiry,
+    ) -> Result<Vec<Option<NonHardenedChildIndex>>, <Self as WalletRead>::Error> {
+        Ok(vec![None; addresses.len()])
     }
 
     fn set_transaction_status(
@@ -3782,5 +4090,429 @@ impl WalletCommitmentTrees for MockWalletDb {
                     }),
             )
         })
+    }
+}
+
+/// How [`FixedNotes`] treats a filter argument (`sources` or `exclude`) of the selection
+/// methods of [`InputSource`].
+#[derive(Clone, Copy)]
+enum FilterHandling {
+    /// The filter is applied, as [`InputSource`] requires.
+    Honored,
+    /// The filter is ignored, breaking the contract of [`InputSource`], for tests of what input
+    /// selection does against such a source.
+    Ignored,
+}
+
+/// Errors of [`FixedNotes`].
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum FixedNotesError {
+    /// More selections were made than [`FixedNotes::with_selection_limit`] allows.
+    SelectionLimitReached,
+    /// The fixture does not implement the operation.
+    Unsupported,
+}
+
+impl fmt::Display for FixedNotesError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SelectionLimitReached => {
+                write!(f, "the fixture's selection limit was reached")
+            }
+            Self::Unsupported => write!(f, "the fixture does not implement the operation"),
+        }
+    }
+}
+
+impl std::error::Error for FixedNotesError {}
+
+/// A Sapling note of `value` to the default address of the master key of the empty seed.
+fn fixed_sapling_note(value: Zatoshis) -> ::sapling::Note {
+    let (_, recipient) = ExtendedSpendingKey::master(&[])
+        .expect("the master key of the empty seed is valid")
+        .default_address();
+    ::sapling::Note::from_parts(
+        recipient,
+        SaplingNoteValue::from_raw(value.into_u64()),
+        Rseed::AfterZip212([0; 32]),
+    )
+}
+
+/// An Orchard-protocol note of `value` and `version` to the default address of the account
+/// derived from the all-zero seed.
+#[cfg(feature = "orchard")]
+fn fixed_orchard_note(value: Zatoshis, version: NoteVersion) -> OrchardNote {
+    let sk = OrchardSpendingKey::from_zip32_seed(
+        &[0; 32],
+        NetworkConstants::coin_type(&Network::TestNetwork),
+        zip32::AccountId::ZERO,
+    )
+    .expect("the all-zero seed derives a valid Orchard spending key");
+    let recipient = OrchardFullViewingKey::from(&sk).address_at(0u32, Scope::External);
+    let rho = Option::from(Rho::from_bytes(&[0; 32])).expect("zero is a canonical rho");
+    let mut rng = ChaChaRng::from_seed([0; 32]);
+    let rseed = loop {
+        if let Some(rseed) = Option::from(RandomSeed::from_bytes(rng.random(), &rho)) {
+            break rseed;
+        }
+    };
+    Option::from(OrchardNote::from_parts(
+        recipient,
+        OrchardNoteValue::from_raw(value.into_u64()),
+        rho,
+        rseed,
+        version,
+    ))
+    .expect("the parts form a valid Orchard note")
+}
+
+/// A note held by [`FixedNotes`].
+enum FixedNote {
+    Sapling(ReceivedNote<u32, ::sapling::Note>),
+    #[cfg(feature = "orchard")]
+    Orchard(ReceivedNote<u32, OrchardNote>),
+    #[cfg(feature = "orchard")]
+    Ironwood(ReceivedNote<u32, OrchardNote>),
+}
+
+impl FixedNote {
+    /// Builds a note of `value` in `pool`, received at `output_index` of the all-zero txid.
+    fn new(pool: ShieldedPool, id: u32, value: Zatoshis, output_index: u16) -> Self {
+        fn received<NoteT>(id: u32, output_index: u16, note: NoteT) -> ReceivedNote<u32, NoteT> {
+            ReceivedNote::from_parts(
+                id,
+                TxId::from_bytes([0; 32]),
+                output_index,
+                note,
+                Scope::External,
+                Position::from(u64::from(output_index)),
+                None,
+                None,
+            )
+        }
+        match pool {
+            ShieldedPool::Sapling => {
+                Self::Sapling(received(id, output_index, fixed_sapling_note(value)))
+            }
+            #[cfg(feature = "orchard")]
+            ShieldedPool::Orchard => Self::Orchard(received(
+                id,
+                output_index,
+                fixed_orchard_note(value, NoteVersion::V2),
+            )),
+            #[cfg(feature = "orchard")]
+            ShieldedPool::Ironwood => Self::Ironwood(received(
+                id,
+                output_index,
+                fixed_orchard_note(value, NoteVersion::V3),
+            )),
+            #[cfg(not(feature = "orchard"))]
+            ShieldedPool::Orchard | ShieldedPool::Ironwood => {
+                panic!("Orchard and Ironwood notes need the `orchard` feature")
+            }
+        }
+    }
+
+    fn pool(&self) -> ShieldedPool {
+        match self {
+            Self::Sapling(_) => ShieldedPool::Sapling,
+            #[cfg(feature = "orchard")]
+            Self::Orchard(_) => ShieldedPool::Orchard,
+            #[cfg(feature = "orchard")]
+            Self::Ironwood(_) => ShieldedPool::Ironwood,
+        }
+    }
+
+    fn id(&self) -> u32 {
+        match self {
+            Self::Sapling(note) => *note.internal_note_id(),
+            #[cfg(feature = "orchard")]
+            Self::Orchard(note) | Self::Ironwood(note) => *note.internal_note_id(),
+        }
+    }
+
+    fn value(&self) -> Zatoshis {
+        match self {
+            Self::Sapling(note) => note.note_value(),
+            #[cfg(feature = "orchard")]
+            Self::Orchard(note) | Self::Ironwood(note) => note.note_value(),
+        }
+        .expect("the note was built from a valid value")
+    }
+}
+
+/// An [`InputSource`] holding a fixed list of shielded notes, for tests that drive input
+/// selection without a wallet database.
+///
+/// Selection takes the notes in the order given, within the pools asked for, until the target
+/// value is reached. Unlike `zcash_client_sqlite`, it does not withhold notes at or below the
+/// marginal fee. Every note is spendable by any account, and every account can receive change
+/// in every shielded pool and has no transparent receiver. The selection methods,
+/// [`InputSource::select_unspent_notes`] and [`InputSource::get_change_receivers`] are
+/// implemented; every other operation returns [`FixedNotesError::Unsupported`].
+pub struct FixedNotes {
+    notes: Vec<FixedNote>,
+    sources_handling: FilterHandling,
+    exclude_handling: FilterHandling,
+    selection_limit: Option<usize>,
+    selections: Cell<usize>,
+    #[cfg(all(test, feature = "transparent-inputs"))]
+    transparent: Option<FixedTransparentOutputs>,
+}
+
+#[cfg(all(test, feature = "transparent-inputs"))]
+struct FixedTransparentOutputs {
+    outputs: Vec<WalletTransparentOutput<u32>>,
+    gathers: RefCell<Vec<Option<Vec<TransparentReceiver>>>>,
+}
+
+impl FixedNotes {
+    /// Holds one note per entry, given as its pool, identifier and value in selection order.
+    /// Each note is received at its own output index of a single transaction.
+    ///
+    /// # Panics
+    ///
+    /// When the notes' total value exceeds the monetary range, when there are more notes than
+    /// a `u16` output index can number, and without the `orchard` feature on an Orchard or
+    /// Ironwood entry.
+    pub fn new(notes: &[(ShieldedPool, u32, Zatoshis)]) -> Self {
+        let notes: Vec<FixedNote> = notes
+            .iter()
+            .zip(0u16..)
+            .map(|((pool, id, value), output_index)| {
+                FixedNote::new(*pool, *id, *value, output_index)
+            })
+            .collect();
+        notes
+            .iter()
+            .map(FixedNote::value)
+            .sum::<Option<Zatoshis>>()
+            .expect("the notes' total value fits the monetary range");
+        Self {
+            notes,
+            sources_handling: FilterHandling::Honored,
+            exclude_handling: FilterHandling::Honored,
+            selection_limit: None,
+            selections: Cell::new(0),
+            #[cfg(all(test, feature = "transparent-inputs"))]
+            transparent: None,
+        }
+    }
+
+    #[cfg(all(test, feature = "transparent-inputs"))]
+    pub(crate) fn with_transparent_outputs(
+        mut self,
+        outputs: Vec<WalletTransparentOutput<u32>>,
+    ) -> Self {
+        self.transparent = Some(FixedTransparentOutputs {
+            outputs,
+            gathers: RefCell::default(),
+        });
+        self
+    }
+
+    #[cfg(all(test, feature = "transparent-inputs"))]
+    pub(crate) fn transparent_gathers(&self) -> Vec<Option<Vec<TransparentReceiver>>> {
+        self.transparent.as_ref().unwrap().gathers.borrow().clone()
+    }
+
+    /// Returns the source with the `sources` argument of the selection methods ignored, so
+    /// that it returns notes from pools it was not asked for, breaking the contract of
+    /// [`InputSource`].
+    pub fn ignoring_sources(self) -> Self {
+        Self {
+            sources_handling: FilterHandling::Ignored,
+            ..self
+        }
+    }
+
+    /// Returns the source with the `exclude` argument of the selection methods ignored, so
+    /// that it returns excluded notes, breaking the contract of [`InputSource`].
+    pub fn ignoring_exclude(self) -> Self {
+        Self {
+            exclude_handling: FilterHandling::Ignored,
+            ..self
+        }
+    }
+
+    /// Returns the source failing with [`FixedNotesError::SelectionLimitReached`] past `limit`
+    /// calls to [`InputSource::select_spendable_notes`], so that a test of input selection's
+    /// termination fails instead of hanging.
+    pub fn with_selection_limit(self, limit: usize) -> Self {
+        Self {
+            selection_limit: Some(limit),
+            ..self
+        }
+    }
+
+    /// Returns the notes in `sources` not excluded, in order, until their value reaches
+    /// `target`, or all of them when `target` is `None`.
+    fn select(
+        &self,
+        sources: &[ShieldedPool],
+        exclude: &[u32],
+        target: Option<Zatoshis>,
+    ) -> ReceivedNotes<u32> {
+        let in_sources = |pool: ShieldedPool| match self.sources_handling {
+            FilterHandling::Honored => sources.contains(&pool),
+            FilterHandling::Ignored => true,
+        };
+        let excluded = |id: u32| match self.exclude_handling {
+            FilterHandling::Honored => exclude.contains(&id),
+            FilterHandling::Ignored => false,
+        };
+        let mut selected_value = Zatoshis::ZERO;
+        let mut sapling = vec![];
+        #[cfg(feature = "orchard")]
+        let mut orchard = vec![];
+        #[cfg(feature = "orchard")]
+        let mut ironwood = vec![];
+        for note in &self.notes {
+            if target.is_some_and(|target| selected_value >= target) {
+                break;
+            }
+            if !in_sources(note.pool()) || excluded(note.id()) {
+                continue;
+            }
+            selected_value = (selected_value + note.value())
+                .expect("a partial sum of a total in the monetary range is in it too");
+            match note {
+                FixedNote::Sapling(note) => sapling.push(note.clone()),
+                #[cfg(feature = "orchard")]
+                FixedNote::Orchard(note) => orchard.push(note.clone()),
+                #[cfg(feature = "orchard")]
+                FixedNote::Ironwood(note) => ironwood.push(note.clone()),
+            }
+        }
+        ReceivedNotes::new(
+            sapling,
+            #[cfg(feature = "orchard")]
+            orchard,
+            #[cfg(feature = "orchard")]
+            ironwood,
+        )
+    }
+}
+
+impl InputSource for FixedNotes {
+    type Error = FixedNotesError;
+    type AccountId = u32;
+    type NoteRef = u32;
+
+    #[cfg(all(test, feature = "transparent-inputs"))]
+    fn select_spendable_transparent_outputs(
+        &self,
+        account: Self::AccountId,
+        _target_height: TargetHeight,
+        _tx_version: TxVersion,
+        _confirmations_policy: ConfirmationsPolicy,
+        _output_filter: CoinbaseFilter,
+        address_allow_list: Option<&[TransparentReceiver]>,
+        target_value: TargetValue,
+        max_inputs: usize,
+        _fee_rule: &StandardFeeRule,
+        _lock_filter: LockFilter<'_>,
+    ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
+        let transparent = self
+            .transparent
+            .as_ref()
+            .ok_or(FixedNotesError::Unsupported)?;
+        transparent
+            .gathers
+            .borrow_mut()
+            .push(address_allow_list.map(<[_]>::to_vec));
+        let mut selected = vec![];
+        let mut total = Zatoshis::ZERO;
+        for output in &transparent.outputs {
+            if selected.len() == max_inputs
+                || matches!(target_value, TargetValue::AtLeast(target) if total >= target)
+            {
+                break;
+            }
+            if output.recipient_account() == Some(&account)
+                && address_allow_list.is_none_or(|allowed| allowed.contains(&output.recipient()))
+            {
+                // This gather ignores fees: the proposal loop must retry with a higher target.
+                total = (total + output.value()).unwrap();
+                selected.push(output.clone());
+            }
+        }
+        Ok(selected)
+    }
+
+    fn get_spendable_note(
+        &self,
+        _txid: &TxId,
+        _protocol: ShieldedPool,
+        _index: u32,
+        _target_height: TargetHeight,
+        _lock_filter: LockFilter<'_>,
+    ) -> Result<Option<ReceivedNote<Self::NoteRef, Note>>, Self::Error> {
+        Err(FixedNotesError::Unsupported)
+    }
+
+    fn anchor_computable(
+        &self,
+        _protocol: ShieldedPool,
+        _height: BlockHeight,
+    ) -> Result<bool, Self::Error> {
+        Err(FixedNotesError::Unsupported)
+    }
+
+    fn select_spendable_notes(
+        &self,
+        _account: Self::AccountId,
+        target_value: TargetValue,
+        sources: &[ShieldedPool],
+        _target_height: TargetHeight,
+        _confirmations_policy: ConfirmationsPolicy,
+        exclude: &[Self::NoteRef],
+        _lock_filter: LockFilter<'_>,
+    ) -> Result<ReceivedNotes<Self::NoteRef>, Self::Error> {
+        let selections = self.selections.get() + 1;
+        if self.selection_limit.is_some_and(|limit| selections > limit) {
+            return Err(FixedNotesError::SelectionLimitReached);
+        }
+        self.selections.set(selections);
+        let target = match target_value {
+            TargetValue::AtLeast(target) => Some(target),
+            TargetValue::AllFunds(_) => None,
+        };
+        Ok(self.select(sources, exclude, target))
+    }
+
+    fn select_unspent_notes(
+        &self,
+        _account: Self::AccountId,
+        sources: &[ShieldedPool],
+        _target_height: TargetHeight,
+        exclude: &[Self::NoteRef],
+        _lock_filter: LockFilter<'_>,
+    ) -> Result<ReceivedNotes<Self::NoteRef>, Self::Error> {
+        Ok(self.select(sources, exclude, None))
+    }
+
+    fn get_change_receivers(
+        &self,
+        _account: Self::AccountId,
+    ) -> Result<ChangeReceivers, Self::Error> {
+        Ok(ChangeReceivers::new(
+            true,
+            true,
+            #[cfg(feature = "transparent-inputs")]
+            None,
+        ))
+    }
+
+    fn get_account_metadata(
+        &self,
+        _account: Self::AccountId,
+        _selector: &NoteFilter,
+        _target_height: TargetHeight,
+        _exclude: &[Self::NoteRef],
+        _lock_filter: LockFilter<'_>,
+    ) -> Result<AccountMeta, Self::Error> {
+        Err(FixedNotesError::Unsupported)
     }
 }

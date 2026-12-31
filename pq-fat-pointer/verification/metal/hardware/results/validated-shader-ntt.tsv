@@ -1,0 +1,6 @@
+# device Apple M4 Max seed 20261223 cases 6000 kernel ntt
+kernel	executed	refused	fallback	failed	skipped
+ntt_pass1	1915	101	57	0	1113
+ntt_pass2	1445	78	27	0	1113
+ntt_pass3	2468	133	72	0	1113
+note	ntt: cases also checked by direct polynomial evaluation	1214

@@ -56,11 +56,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "crosslink-compact"
+version = "0.1.0"
+
+[[package]]
 name = "crosslink-proof-hash"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "crosslink-compact",
+ "crosslink-sme",
 ]
+
+[[package]]
+name = "crosslink-sme"
+version = "0.1.0"
 
 [[package]]
 name = "find-msvc-tools"

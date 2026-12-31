@@ -9,15 +9,10 @@
 #![allow(unknown_lints)]
 #![allow(semicolon_in_expressions_from_macros)]
 #![allow(semicolon_in_expressions_from_non_local_macros)]
+#![allow(deprecated)]
 
 use uint::construct_uint;
 
 construct_uint! {
     pub struct U256(4);
-}
-
-construct_uint! {
-    /// Only for accumulators that must not overflow a [`U256`]; see
-    /// [`ExpandedDifficulty::mean`](crate::work::difficulty::ExpandedDifficulty::mean).
-    pub struct U512(8);
 }

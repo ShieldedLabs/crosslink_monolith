@@ -3,3 +3,4 @@
 /sync-crosslink-book.bat text eol=crlf
 /crosslink-wallet/gui.sh text eol=lf
 /crosslink-wallet/scripts/*.gui text eol=lf
+/librustzcash/zcash_primitives/src/bft/testdata/*.json text eol=lf

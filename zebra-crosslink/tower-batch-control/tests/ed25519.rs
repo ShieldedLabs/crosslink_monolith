@@ -14,7 +14,6 @@ use ed25519_zebra::{batch, Error, Signature, SigningKey, VerificationKeyBytes};
 use futures::stream::{FuturesOrdered, StreamExt};
 use futures::FutureExt;
 use futures_core::Future;
-use rand::thread_rng;
 use tokio::sync::{oneshot::error::RecvError, watch};
 use tower::{Service, ServiceExt};
 use tower_batch_control::{Batch, BatchControl, RequestWeight};
@@ -89,7 +88,7 @@ impl Verifier {
     /// Synchronously process the batch, and send the result using the channel sender.
     /// This function blocks until the batch is completed.
     fn verify(batch: BatchVerifier, tx: Sender) {
-        let result = batch.verify(thread_rng());
+        let result = batch.verify(rand::rng());
         let _ = tx.send(Some(result));
     }
 
@@ -108,7 +107,7 @@ impl Verifier {
     /// This function returns a future that becomes ready when the batch is completed.
     async fn flush_spawning(batch: BatchVerifier, tx: Sender) {
         // Correctness: Do CPU-intensive work on a dedicated thread, to avoid blocking other futures.
-        let _ = tx.send(spawn_fifo(move || batch.verify(thread_rng())).await.ok());
+        let _ = tx.send(spawn_fifo(move || batch.verify(rand::rng())).await.ok());
     }
 }
 
@@ -198,7 +197,7 @@ where
     let mut results = FuturesOrdered::new();
     for i in 0..n {
         let span = tracing::trace_span!("sig", i);
-        let sk = SigningKey::new(thread_rng());
+        let sk = SigningKey::new(rand::rng());
         let vk_bytes = VerificationKeyBytes::from(&sk);
         let msg = b"BatchVerifyTest";
         let sig = if Some(i) == bad_index {
@@ -232,7 +231,13 @@ async fn batch_flushes_on_max_items_weight() -> Result<(), Report> {
     // flushing is happening based on hitting max_items.
     //
     // Create our own verifier, so we don't shut down a shared verifier used by other tests.
-    let verifier = Batch::new(Verifier::default(), 10, 5, Duration::from_secs(1000));
+    let verifier = Batch::new(
+        Verifier::default(),
+        10,
+        5,
+        Duration::from_secs(1000),
+        Duration::from_secs(1000),
+    );
     timeout(Duration::from_secs(1), sign_and_verify(verifier, 100, None))
         .await
         .map_err(|e| eyre!(e))?
@@ -250,7 +255,13 @@ async fn batch_flushes_on_max_latency() -> Result<(), Report> {
     // flushing is happening based on hitting max_latency.
     //
     // Create our own verifier, so we don't shut down a shared verifier used by other tests.
-    let verifier = Batch::new(Verifier::default(), 100, 10, Duration::from_millis(500));
+    let verifier = Batch::new(
+        Verifier::default(),
+        100,
+        10,
+        Duration::from_millis(500),
+        Duration::from_millis(500),
+    );
     timeout(Duration::from_secs(1), sign_and_verify(verifier, 10, None))
         .await
         .map_err(|e| eyre!(e))?
@@ -265,7 +276,13 @@ async fn fallback_verification() -> Result<(), Report> {
 
     // Create our own verifier, so we don't shut down a shared verifier used by other tests.
     let verifier = Fallback::new(
-        Batch::new(Verifier::default(), 10, 1, Duration::from_millis(100)),
+        Batch::new(
+            Verifier::default(),
+            10,
+            1,
+            Duration::from_millis(100),
+            Duration::from_millis(5),
+        ),
         tower::service_fn(|item: Item| async move { item.verify_single() }),
     );
 

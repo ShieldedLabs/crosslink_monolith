@@ -11,18 +11,17 @@ whatever its own best chain.
 
 ## When a TFC is valid
 
-A TFC is valid, beside the rules of bounded Tendermint, when
+A TFC is valid, beside the rules of Tenderlink, when
 
 - its BFT height is one more than its parent's, and it names a valid fat pointer for the parent;
-- its version is not below its parent's, and no rotation appears before the version that defines
-  rotations;
+- its version is not below its parent's;
 - it carries $\sigma$ consecutive proof-of-work headers, each with valid proof of work and the
   difficulty and time its position requires, the deepest naming its snapshot as parent (the Tail
   Confirmation rule);
 - its snapshot is strictly later on one proof-of-work chain than its parent's snapshot (the
   Linearity rule); and
-- its key rotations are valid, its slash forks are the ones the network's schedule gives for its
-  height, and its encoding is canonical.
+- its slash forks are the ones the network's schedule gives for its height, and its encoding is
+  canonical.
 
 The validator must hold the snapshot to judge a TFC. Until it does, the TFC is [not yet
 determinable](two-chains.md#not-yet-determinable).
@@ -33,7 +32,7 @@ whose headers fork from a much earlier block, where the difficulty could have be
 to no chain the validator holds and is dropped.
 
 Linearity is strict. A TFC that repeated its parent's snapshot would finalize nothing, so the next
-snapshot is always beyond the previous one. This costs bounded Tendermint no liveness: its nodes
+snapshot is always beyond the previous one. This costs Tenderlink no liveness: its nodes
 can wait while none of them holds a valid proposal, and proof of work does not stop, so the wait
 ends with the next block on a chain that contains the parent's snapshot. Strict Linearity also
 limits the BFT chain to one TFC per snapshot. The first TFC after the genesis TFC may repeat the
@@ -45,7 +44,7 @@ context of any particular child, because the rule has to hold whichever descenda
 
 Beside Zcash's rules, a block $H$ with parent $P$ is valid when
 
-- if its height is at most the activation height $h_2$, its fat pointer is null (the Activation
+- if its height is at most $h_2$, the height at which the BFT chain starts, its fat pointer is null (the Activation
   rule);
 - if its fat pointer is not null, the pointer is valid for a decided TFC (the Valid Context rule);
 - the TFC it names is at least as late in the BFT chain as the one $P$ names, with the null
@@ -76,7 +75,7 @@ The rules give safety by two independent routes.
   one BFT chain, Linearity puts their snapshots on one proof-of-work chain, and every local finality
   lies at or below one of those snapshots. Assured Finality then follows with nothing assumed of
   proof of work. This holds while fewer than one third of the voting power is ever cast
-  non-honestly, the bound that bounded Tendermint needs. The bound counts every ballot of the whole
+  non-honestly, the bound that Tenderlink needs. The bound counts every ballot of the whole
   execution, so a finalizer keeps its voting keys secret for good and deletes a key when it retires
   it.
 - **Last Final Snapshot, with the $\sigma$ carried headers.** Together with the way a node
@@ -116,9 +115,9 @@ proposer's best chain, so honest proposal is behaviour and not a rule.
 An honest finalizer votes for a proposal only if it is a valid TFC and its snapshot lies on the
 finalizer's own best chain at least $\sigma$ blocks below the tip (the voting rule). The headers
 above the snapshot need not lie on the finalizer's chain, since the chain may fork after the
-snapshot. The finalizer asks the question before every prevote and precommit for the proposal and
-before it adopts the proposal as its valid value. A finalizer for which the answer is no withholds
-its vote, and bounded Tendermint proceeds as if the message had not arrived: the timeout votes nil,
+snapshot. The finalizer asks the question before every prevote and precommit for the proposal,
+before it adopts the proposal as its valid value, and before it proposes that value again. A finalizer for which the answer is no withholds
+its vote, and Tenderlink proceeds as if the message had not arrived: the timeout votes nil,
 and a later evaluation that finds the condition true still votes if the step has not ended. The
 question is not asked of a decision. A node accepts a decided TFC on its fat pointer wherever its
 snapshot lies.
@@ -151,21 +150,18 @@ case.
 
 ## Finalizer keys
 
-A finalizer is identified by a long-lived cold key under a hash-based signature scheme, which
-survives a break of the voting schemes and signs only key rotations. It votes with a hot key, a pair
-of an Ed25519 key and an ML-DSA-44 key whose signature is valid only if both parts are, so a break
-of one scheme alone forges no vote.
+A finalizer is identified by a long-lived cold key, which signs only hot-key certificates and can be
+kept offline. It votes with a hot key. Both are keys of BLINCS, a signature scheme that rests on
+hash functions alone.
 
-A key rotation replaces the hot key. A finalizer signs it with its cold key and makes it available
-to proposers, which carry it in a TFC. It is in force from the next BFT height. A rotation in force
-at the height that carries it would make the key that signs a vote depend on which proposal the
-vote names, and a thief of the old key would still hold a valid key for every proposal that leaves
-the rotation out. Each rotation carries a key number exactly one greater than the last, which limits
-a thief of the cold key to the rotations it has already got signed. A finalizer with no hot key in
-force has no seat on the roster: otherwise stake retargeted to a new cold key could leave too little
-stake able to vote to decide the TFC that carries the key's first rotation, and the BFT chain would
-stop for good. A retired hot key keeps its force at every height at which it was in force, so a
-second vote signed with it is evidence of equivocation.
+A key rotation replaces the hot key. A finalizer signs a certificate of a higher key version with
+its cold key and publishes it in a proof-of-work transaction, so a roster stays a function of its
+proof-of-work snapshot alone. The new key takes effect at the first roster whose snapshot holds the
+certificate, and until then a thief of the old key can still sign valid votes. A finalizer with no
+hot key in force has no seat on the roster: otherwise stake redelegated to a new cold key could
+leave too little stake able to vote, and the BFT chain would stop for good. A retired hot key keeps
+its force at every height at which it was in force, so a second vote signed with it is evidence of
+equivocation.
 
 The ZIP defines keys and rotations in [Finalizer keys and
 signatures](../../zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).

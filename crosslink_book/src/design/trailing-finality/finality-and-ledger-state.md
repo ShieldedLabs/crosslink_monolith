@@ -59,7 +59,7 @@ A node offers wallets these views:
 |---|---|---|
 | Best tip | The tip of the best chain. | The result of fork choice. |
 | Confirmed | A block of the best chain at a stated depth. | Proof-of-work confirmation only. |
-| Final | Local finality. | No value before activation. |
+| Final | Local finality. | No value before the BFT chain starts. |
 | Block status | Local finality and the best chain together. | Final if at or below local finality; in the best chain, with its confirmations, if above it; otherwise not in the best chain, which includes unknown blocks. |
 | Transaction status | The status of its block. | A mempool transaction has no block status. |
 | Notification | A change of local finality. | Sent after local finality is stored. |

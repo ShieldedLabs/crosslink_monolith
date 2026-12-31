@@ -1,4 +1,4 @@
-# Independent challenge of the D28 host findings
+# Independent challenge of the tenderlink host findings
 
 ## Verdict and scope
 
@@ -6,7 +6,7 @@
 mechanism is supported. It is a host precondition failure, **not a reproduced
 consensus fork or conflicting signature**. In particular, obtaining an admissible certified next
 decision in the stale interval remains an explicit condition, not an observed
-execution. The fixed-configuration D28 theorem is not refuted.
+execution. The fixed-configuration tenderlink theorem is not refuted.
 
 This source-only review independently followed the paths described in the other
 worktree's `HOST_AUDIT.md`, read on 2026-11-29. No production changes, nodes,
@@ -52,7 +52,7 @@ Line references are to the pinned baseline, not to the other audit's prose.
    writer's current chains and finalized DB, then erases `None` with
    `unwrap_or_default`. Chain lookup requires that hash still be in that chain
    (`ZS/service/non_finalized_state/chain.rs:681–685`); DB lookup is by the exact
-   finalized hash (`ZS/service/finalized_state/zebra_db/delegation.rs:193–197`).
+   finalized hash (`ZS/service/finalized_state/zebra_db/bond.rs:193–197`).
    A side block dropped rather than finalized is not saved by this DB fallback.
 6. **The missing-versus-empty distinction matters.** Admission later takes height
    from `ReadState` and stakes from the writer (`BFT:2974–2987`). Empty stakes
@@ -70,7 +70,7 @@ Line references are to the pinned baseline, not to the other audit's prose.
 | Mandatory advance of the best chain's BFT pointer | `admit_fat_pointer` requires nonregression, minimum confirmation gap, snapshot ancestry, and strict-era certificate validity (`BFT:1181–1192,1197–1231,1267–1278`). It does not require the freshest possible pointer or impose a maximum gap. An old common-ancestor pointer is not invalid solely because PoW advances; hence a candidate at/below existing fin is not closed by this gate. |
 | Live decision revalidation / parking | Revalidation is present (`BFT:2831–2881`), and actually missing snapshots park/refuse rather than guess. But its availability check is `ReadState::known_block` (`:2602–2607`), as is the explicit held-snapshot check (`:2808–2816`). The cached side chain can hide the live-writer loss. Certificates and other admission rules still have to pass; this review does not bypass them. |
 | Single sync-thread serialization | No concurrent writer race is required. `ZS/new_network.rs:4625–4627` calls `handle_commit` directly; decision feeding occurs at `:4699`, and drain/feed occurs between blocks (`:4446–4452`). Drain dispatches requests directly (`:972–979`), including Validate/Decided (`BFT:2211–2232`). None of these operations first republishes the writer's pruned state. Sequential reads can therefore disagree in version. |
-| Runtime same-height Config fence | It compares the host-provided configurations (`tenderlink/src/d28/runtime.rs:1749–1755`); it is not an independent stake calculation for the snapshot. |
+| Runtime same-height Config fence | It compares the host-provided configurations (`tenderlink/src/engine/runtime.rs:1749–1755`); it is not an independent stake calculation for the snapshot. |
 
 **Conditional implication:** after a successful pruning commit with an incompatible
 side chain and no later republish, cached knowledge of a snapshot on that removed
@@ -105,16 +105,15 @@ The cache-directory chain suffix is applied independently of ephemeral mode
 (`zebra-crosslink/zebrad/src/config.rs:245–255`). Thus a stable cache directory /
 explicit seed preserves the identity while the state is replaced.
 
-D28's signing image is not in that database. It is the file `tenderlink_d28.img`
-with its journal `tenderlink_d28.journal`, beside the seed and `tenderlink.wal`
-under the WAL's lock (`ZS/new_network/d28_image.rs`). The same seed on a fresh or
+Tenderlink's signing image is not in that database. It is the file `tenderlink.img`
+with its journal `tenderlink.journal`, beside the seed
+under the lock of `tenderlink.lock` (`ZS/new_network/signing_image.rs`). The same seed on a fresh or
 ephemeral state finds the image, so a preserved active key keeps its signing
-history. `d28_image::exists` counts either file as signing history, whatever it
+history. `signing_image::exists` counts either file as signing history, whatever it
 holds (`BFT:2463`).
 
-D28 starts only above the old WAL's highest record and above
-`IMPORT_SIGNING_FLOOR`; below them it is held back, not refused, and `tick`
-starts it once the decided chain passes them (`BFT:3515–3540`). The default and
+Tenderlink starts only above `IMPORT_SIGNING_FLOOR`; below it, it is held back, and
+`tick` starts it once the decided chain passes that height (`BFT:3515–3540`). The default and
 the ephemeral setting are alike in this (`ZS/config.rs:355`).
 
 **Recovery guidance.** `stop_bft` tells the operator to delete `db.path()` and
@@ -126,22 +125,18 @@ rewind; no deletion/resync was performed in this review.
 
 The narrow guarantee is one ordinary host BFT task / one backend, not globally
 exclusive authority over a physical signing key. `spawn_tenderlink` consumes
-`self.launch.take()` (`BFT:3288`); the node's WAL lock covers the image beside it.
+`self.launch.take()` (`BFT:3288`); `tenderlink.lock` covers the image beside it.
 That does not lock a key across different seed directories. `AtomicBlockStore` specifies one writer **per store**
-(`tenderlink/src/d28/atomic.rs:25–49`). Runtime clones the signing key
+(`tenderlink/src/engine/atomic.rs:25–49`). Runtime clones the signing key
 (`runtime.rs:1778,1784`), and public `Vote::try_sign` signs without an authority
-store (`tenderlink/src/d28.rs:276–306`). These are API/deployment boundaries, not
+store (`tenderlink/src/engine.rs:276–306`). These are API/deployment boundaries, not
 evidence that the ordinary node launches two engines.
 
 Scope separation is likewise conditional. Host namespace is a function of the
 slashfork schedule, BFT height and strict-upgrade flag (`BFT:827–854`), not an
-explicit network-genesis/process/store identifier. D28 chain PV/PC omits full
-Config hash (`tenderlink/src/d28/chain.rs:1–7,17–34`) and uses the same namespace
-signing helper as legacy PV/PC (`tenderlink/src/lib.rs:1230–1235,2186–2197`). The
-legacy public entry point still accepts an independent key/WAL (`:3477–3505`);
-the ordinary host launches D28 and fences forward legacy WAL
-(`BFT:3301–3306,3393`). Do not infer safe concurrent legacy/D28 use, safe binary
-downgrade, or disjoint authority merely from different ports/DBs/config weights.
+explicit network-genesis/process/store identifier. Tenderlink's chain PV/PC omits the full
+Config hash (`tenderlink/src/engine/chain.rs:1–7,17–34`). Do not infer disjoint
+authority merely from different ports/DBs/config weights.
 No such deployment or cross-protocol replay was exercised.
 
 ## Minimal mitigations and observed checks

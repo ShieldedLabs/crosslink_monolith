@@ -3,7 +3,7 @@ import durability_unbounded
 /-! Independent corollaries/witnesses for the pinned one-signer durability model.
 No Rust refinement, storage implementation, quorum, or cryptography is imported.
 The author module must first be compiled from source with trust level zero. -/
-namespace D28.Durability.Review
+namespace Tenderlink.Durability.Review
 noncomputable section
 universe u
 variable {V : Type u}
@@ -129,4 +129,4 @@ theorem unfenced_expression_unreachable (x : V) :
 #print axioms signed_volatile_retirement_rollback
 #print axioms unfenced_expression_unreachable
 end
-end D28.Durability.Review
+end Tenderlink.Durability.Review

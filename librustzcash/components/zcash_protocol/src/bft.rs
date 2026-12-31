@@ -136,7 +136,7 @@ impl<'de> serde::Deserialize<'de> for PubKeyID {
     }
 }
 
-/// A delegation bond's unique public key: the key that signs every action on the bond, and the
+/// A bond's unique public key: the key that signs every action on the bond, and the
 /// bond's identity in state. Not a finalizer key and not a txid. Shown byte-reversed, as
 /// [PubKeyID] is, so a bond key reads the same wherever an RPC or the GUI shows one.
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -153,48 +153,27 @@ dependencies = [
  "allocator",
  "anyhow",
  "bincode",
+ "blake3",
  "crosslink-compact",
- "crosslink-lean",
  "crosslink-metal",
  "crosslink-proof-hash",
+ "crosslink-sme",
  "fiat_shamir_prover",
- "isa",
- "lean_vm_core",
  "native-blake3",
+ "parallel",
+ "pcs",
  "pq-blincs",
+ "pq-blincs-reference",
  "pq-statement",
  "primitives",
  "rayon",
  "tracing",
  "verifier",
- "zkdsl_compiler",
 ]
 
 [[package]]
 name = "crosslink-host-clmul"
 version = "0.1.0"
-
-[[package]]
-name = "crosslink-lean"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bincode",
- "blake3",
- "dispatch",
- "fiat_shamir_prover",
- "isa",
- "keccak256",
- "lean_vm_core",
- "native-blake3",
- "pcs",
- "pq-statement",
- "primitives",
- "serde",
- "tracing",
- "verifier",
- "zkdsl_compiler",
-]
 
 [[package]]
 name = "crosslink-metal"
@@ -208,20 +187,13 @@ name = "crosslink-proof-hash"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "crosslink-compact",
+ "crosslink-sme",
 ]
 
 [[package]]
 name = "crosslink-sme"
 version = "0.1.0"
-
-[[package]]
-name = "dispatch"
-version = "0.1.0"
-dependencies = [
- "isa",
- "lean_vm_core",
- "verifier",
-]
 
 [[package]]
 name = "either"
@@ -273,43 +245,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
-name = "isa"
-version = "0.1.0"
-dependencies = [
- "verifier",
-]
-
-[[package]]
-name = "keccak256"
-version = "0.1.0"
-
-[[package]]
-name = "keccak_gkr"
-version = "0.1.0"
-dependencies = [
- "fiat_shamir_prover",
- "parallel",
- "pcs",
- "primitives",
- "tracing",
- "verifier",
-]
-
-[[package]]
-name = "lean_vm_core"
-version = "0.1.0"
-dependencies = [
- "fiat_shamir_prover",
- "isa",
- "keccak_gkr",
- "parallel",
- "pcs",
- "primitives",
- "tracing",
- "verifier",
-]
-
-[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -353,13 +288,8 @@ dependencies = [
  "blake3",
  "crosslink-metal",
  "crosslink-sme",
- "fiat_shamir_prover",
- "keccak256",
- "packed-verifier",
- "pcs",
  "primitives",
  "rayon",
- "verifier",
 ]
 
 [[package]]
@@ -370,10 +300,6 @@ checksum = "915b1b472bc21c53464d6c8461c9d3af805ba1ef837e1cac254428f4a77177b1"
 dependencies = [
  "malloc_buf",
 ]
-
-[[package]]
-name = "packed-verifier"
-version = "0.1.0"
 
 [[package]]
 name = "parallel"
@@ -437,7 +363,6 @@ dependencies = [
 name = "primitives"
 version = "0.1.0"
 dependencies = [
- "keccak256",
  "parallel",
  "verifier",
 ]
@@ -591,15 +516,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 name = "verifier"
 version = "0.1.0"
 dependencies = [
+ "crosslink-compact",
  "crosslink-host-clmul",
  "crosslink-proof-hash",
-]
-
-[[package]]
-name = "zkdsl_compiler"
-version = "0.1.0"
-dependencies = [
- "isa",
- "keccak256",
- "verifier",
 ]

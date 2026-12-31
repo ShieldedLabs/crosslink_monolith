@@ -3,20 +3,21 @@ EXTENDS Choices
 VARIABLE x
 Next == UNCHANGED x
 
-\* Four seats. Seat numbers start at 1 in Voting. For height 6 the draft's
-\* example gives proposer positions 2,3,0,1 (zero-based) in the first four rounds.
+\* Four seats. Seat numbers start at 1 in Voting. The draft's example draws
+\* positions 2,3,0,1 (zero-based) for the first four rounds.
+Order == <<3,4,1,2>>
 Role(v, r) == [value |-> v, round |-> r]
 Intent(present, v) == [present |-> present, value |-> v]
-Init2 == x \in [round : 0..3, me : 1..4, remembered : BOOLEAN]
+Init2 == x \in [round : 0..3, me : 1..4, remembered : BOOLEAN, yes : BOOLEAN]
 TL2 ==
     LET r == x.round
         carry == x.remembered /\ r > 0
         last == Role(IF carry THEN 1 ELSE 0, 0)
-        leader == <<3,4,1,2>>[r+1]
+        leader == Order[r+1]
     IN \A v \in 0..2, fresh \in BOOLEAN, prior \in 0..1 :
           LET p == [round |-> r, signer |-> x.me, value |-> v, fresh |-> fresh, prior |-> prior]
-          IN ProposalChoice(6, r, 4, x.me, last, p) =
-             (x.me = leader /\ IF carry THEN ~fresh /\ prior = 0 /\ v = 1 ELSE fresh /\ v > 0)
+          IN ProposalChoice(Order, r, x.me, last, x.yes, p) =
+             (x.me = leader /\ IF carry /\ x.yes THEN ~fresh /\ prior = 0 /\ v = 1 ELSE fresh /\ v > 0)
 
 \* Compare all possible votes with the set of responses permitted now.
 \* An empty set means wait. The current proposal is value 1 in round 3.
@@ -87,7 +88,7 @@ Init12 ==
 TL12 ==
     LET p == [value |-> x.value, body |-> x.body, round |-> 2, valid |-> x.valid,
               signer |-> x.signer, prior |-> x.prior, fresh |-> x.fresh]
-    IN Decision(6, x.weights, p, Cert(x.phase)) =
+    IN Decision(Order, x.weights, p, Cert(x.phase)) =
        (Enough /\ x.valid /\ x.value = 1 /\ x.body = 1 /\ x.signer = 1
         /\ x.phase = "C" /\ (x.fresh \/ x.prior < 2))
 =============================================================================

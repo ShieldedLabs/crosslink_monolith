@@ -1,0 +1,13 @@
+{"type":"start","t_ns":0,"synthetic":true,"source":"hand-authored stage and reorg arithmetic example"}
+{"type":"submitted","t_ns":1000000000,"id":"toy-tx-a"}
+{"type":"block_seen","t_ns":2000000000,"id":"toy-block-a","height":10}
+{"type":"included","t_ns":3000000000,"id":"toy-tx-a"}
+{"type":"block_decided","t_ns":4000000000,"id":"toy-block-a"}
+{"type":"reorged","t_ns":5000000000,"id":"toy-tx-a"}
+{"type":"block_reorged","t_ns":5000000000,"id":"toy-block-a"}
+{"type":"block_seen","t_ns":6000000000,"id":"toy-block-b","height":10}
+{"type":"included","t_ns":7000000000,"id":"toy-tx-a"}
+{"type":"block_fin","t_ns":8000000000,"id":"toy-block-b"}
+{"type":"tip_gap","t_ns":9000000000,"node":"toy-validator","gap_blocks":2}
+{"type":"halted","t_ns":10000000000}
+{"type":"end","t_ns":12000000000}

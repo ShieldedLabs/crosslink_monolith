@@ -13,7 +13,7 @@ use bond_accel::{Dust, Policy};
 #[test]
 fn fresh_deposits_read_back_one_zat_short() {
     let opts = Options { commission_in_shares: true, total_frac_bits: 32, rescale_bits: 8, ..Options::new(40, Dust::Burn, BankRep::RosterShares) };
-    let mut m = SharePool::new(Policy::FU1, opts);
+    let mut m = SharePool::new(Policy::NODE, opts);
     // Into an empty pool a mint is exact.
     m.create(0, 1_000_003, 0);
     assert_eq!(m.value(0), 1_000_003);

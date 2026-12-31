@@ -37,7 +37,8 @@ use shielded_transport_pigeon::stp::STPAddress;
 
 /// The node's per-chain directory name, the same as zebrad's `CHAIN_DIRECTORY`; the wallet
 /// looks there for a node seed to migrate.
-pub const NODE_CHAIN_DIRECTORY: &str = "crosslink_featurenet_20261001";
+pub const NODE_CHAIN_DIRECTORY: &str = "crosslink_nightly_20270103"; // @Nightly
+// pub const NODE_CHAIN_DIRECTORY: &str = "crosslink_featurenet_20261001"; // @Featurenet
 /// Default address of the headless JSON-RPC server.
 pub const DEFAULT_RPC_LISTEN: &str = "127.0.0.1:18237";
 
@@ -141,8 +142,10 @@ pub fn parse_stp_address(text: &str) -> Result<STPAddress, String> {
     let mapped = text.strip_prefix('[')
         .and_then(|rest| rest.split_once(']'))
         .and_then(|(ip, rest)| Some(format!("[{}]{rest}", ip.parse::<std::net::Ipv4Addr>().ok()?.to_ipv6_mapped())));
-    STPAddress::parse(mapped.as_deref().unwrap_or(text)).ok_or_else(|| {
-        format!("not an STP address: {text:?} (expected [ip]:port:<b64 magic1>:<b64 key>, as the node prints it)")
+    STPAddress::parse(mapped.as_deref().unwrap_or(text))
+        .filter(|a| a.magic1 == shielded_transport_pigeon::stp::CONNECT_MAGIC1_PQ3 && a.key.len() == 32)
+        .ok_or_else(|| {
+        format!("not a pqIK3 STP address: {text:?} (expected [ip]:port:<b64 magic1>:<b64 key>, as the node prints it)")
     })
 }
 
@@ -312,10 +315,7 @@ pub enum SeedSource {
 
 /// 32 bytes from the OS's secure random source.
 pub fn new_random_seed() -> [u8; 32] {
-    use rand_core::RngCore;
-    let mut seed = [0u8; 32];
-    rand_core::OsRng.fill_bytes(&mut seed);
-    seed
+    super::os_random_bytes()
 }
 
 pub fn read_seed_file(path: &Path) -> Result<[u8; 32], String> {
@@ -364,11 +364,11 @@ mod tests {
     #[test]
     fn stp_address_with_plain_ipv4() {
         let key = "A".repeat(43);
-        let full = parse_stp_address(&format!("[::ffff:127.0.0.1]:18235:-fCmrBqp:{key}")).unwrap();
-        let plain = parse_stp_address(&format!(" [127.0.0.1]:18235:-fCmrBqp:{key}\n")).unwrap();
+        let full = parse_stp_address(&format!("[::ffff:127.0.0.1]:18235:ibsdmsFQ:{key}")).unwrap();
+        let plain = parse_stp_address(&format!(" [127.0.0.1]:18235:ibsdmsFQ:{key}\n")).unwrap();
         assert_eq!(format!("{full:?}"), format!("{plain:?}"));
-        assert!(parse_stp_address(&format!("[2001:db8::7]:18235:-fCmrBqp:{key}")).is_ok());
-        assert!(parse_stp_address(&format!("127.0.0.1:18235:-fCmrBqp:{key}")).is_err());
+        assert!(parse_stp_address(&format!("[2001:db8::7]:18235:ibsdmsFQ:{key}")).is_ok());
+        assert!(parse_stp_address(&format!("127.0.0.1:18235:ibsdmsFQ:{key}")).is_err());
     }
 
     #[test]

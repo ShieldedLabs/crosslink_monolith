@@ -13,7 +13,7 @@ When sending funds, the wallet minimizes all information leakage except those de
 - Some information disclosures are always necessary for certain transactions:
   - The amount, timing, and memo always needs to be disclosed to the recipient.
   - The recipient’s receiving address is always known to a sender.
-- Some other kinds of transactions require that some of the information is disclosed to specific parties or to the public in order to achieve certain kinds of desirable transparency. Examples include coin-voting, bridges/DEXes/L2’s, CEXes, turnstile migrations, t-addresses for backward compatibility, and staking actions such as creating, retargeting, unbonding, and withdrawing [delegation bonds](../design/staking/bonds.md).
+- Some other kinds of transactions require that some of the information is disclosed to specific parties or to the public in order to achieve certain kinds of desirable transparency. Examples include coin-voting, bridges/DEXes/L2’s, CEXes, turnstile migrations, t-addresses for backward compatibility, and staking actions such as creating, redelegating, unbonding, and withdrawing [bonds](../design/staking/bonds.md).
 - Some information “leakage” occurs even when not theoretically necessary for a given kind of transaction, especially by correlation with off-chain activity, such as:
   - The recipient will often know something about the sender’s relationship with them, may be able to learn the sender’s IP address, etc. Therefore if the recipient colludes with the attacker, encryption cannot entirely protect against censorship by itself.
 
@@ -29,7 +29,7 @@ The job of the finalizers is to ensure finality (i.e. to prevent rollback attack
 
 ## Stakers
 
-It is the job of the stakers to hold the finalizers accountable by detecting and punishing misbehavior on the part of the finalizers by retargeting their [delegation bonds](../design/staking/bonds.md) away from ill-behaved finalizers to well-behaved finalizers.
+It is the job of the stakers to hold the finalizers accountable by detecting and punishing misbehavior on the part of the finalizers by redelegating their [bonds](../design/staking/bonds.md) away from ill-behaved finalizers to well-behaved finalizers.
 
 ## Users
 
@@ -44,7 +44,7 @@ When considering these components, it is useful to consider scenarios where an a
 - A collusion that included both a majority of the miners (controlling >½ of the hashpower) and a supermajority of the finalizers (controlling >⅔ of the stake-weighted votes)...
   - ...could execute rollback and unavailability attacks.
 
-Censorship-resistance is necessary for stakers to create, retarget, unbond, and withdraw bonds, which means censorship-resistance is necessary for stakers to be able to perform their duty of holding the finalizers accountable. Therefore, if an attacker controls >½ of the hashpower (and is thereby able to censor), then the attacker can prevent the stakers from holding the finalizers accountable.
+Censorship-resistance is necessary for stakers to create, redelegate, unbond, and withdraw bonds, which means censorship-resistance is necessary for stakers to be able to perform their duty of holding the finalizers accountable. Therefore, if an attacker controls >½ of the hashpower (and is thereby able to censor), then the attacker can prevent the stakers from holding the finalizers accountable.
 
 An important and under-investigated consideration is what security properties hold when an attacker controls a minority of the hashpower. In a pure-PoW system, an attacker that controls some hashpower but ≤½ of it can not completely censor transactions, but can force them to be delayed.
 

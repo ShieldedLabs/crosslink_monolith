@@ -4,14 +4,15 @@ use std::{
     io::{self, ErrorKind},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use hex::ToHex;
 use zebra_chain::{
     amount::Amount,
     block::{self, fat_pointer_history::Leaf, Block, Height},
-    serialization::{ZcashDeserializeInto, ZcashSerialize},
+    parameters::ShieldedPoolFreezes,
+    serialization::ZcashSerialize,
 };
 
 use crate::{
@@ -34,20 +35,65 @@ const TIED_TIP: &str = "tied-tip";
 /// Looks for blocks above the finalized tip height in the backup directory (if a path was provided) and
 /// attempts to commit them to the non-finalized state.
 ///
+/// Doesn't restore a block with a component in a pool that `shielded_pool_freezes` freezes at its
+/// height, or the blocks after it in its chain. Restoring doesn't verify transactions, and the
+/// block write task can finalize the restored blocks before Zebra checks its stored chain.
+///
 /// Returns the resulting non-finalized state.
 pub(super) fn restore_backup(
     mut non_finalized_state: NonFinalizedState,
     backup_dir_path: &Path,
     finalized_state: &ZebraDb,
+    shielded_pool_freezes: &ShieldedPoolFreezes,
 ) -> NonFinalizedState {
+    let started = Instant::now();
+    let mut restored_blocks: usize = 0;
     let mut store = BTreeMap::<Height, Vec<_>>::new();
+    // The blocks with a component in a frozen pool, and the blocks after them in their chains.
+    let mut frozen_chain_blocks: HashSet<block::Hash> = HashSet::new();
+    let mut blocks_after_frozen_blocks: usize = 0;
 
     for (block, leaf) in read_non_finalized_blocks_from_backup(backup_dir_path, finalized_state) {
         store.entry(block.height).or_default().push((block, leaf));
     }
 
-    for (height, blocks) in store {
+    'restore: for (height, blocks) in store {
         for (block, leaf) in blocks {
+            // Restoring can't finalize blocks, so a backup that is over the limits, such as one
+            // written before the index entry limit, would be rebuilt in memory whole. The block
+            // write task finalizes the restored blocks, and the rest are downloaded again.
+            if non_finalized_state.should_finalize_root() {
+                tracing::warn!(
+                    ?height,
+                    "the non-finalized backup is over the non-finalized state limits: \
+                     not restoring its remaining blocks"
+                );
+                break 'restore;
+            }
+
+            // A block can't be committed without its parent, and a failed commit logs the whole
+            // block, so skip the blocks after a block in a frozen pool here. Blocks are restored
+            // in height order, so a parent is always checked before its children.
+            if frozen_chain_blocks.contains(&block.block.header.previous_block_hash) {
+                frozen_chain_blocks.insert(block.hash);
+                blocks_after_frozen_blocks += 1;
+                continue;
+            }
+
+            if let Some((pool, freeze)) = block.block.transactions.iter().find_map(|transaction| {
+                shielded_pool_freezes.frozen_pool_used_by(transaction, height)
+            }) {
+                tracing::warn!(
+                    ?height,
+                    hash = ?block.hash,
+                    %pool,
+                    freeze_height = ?freeze.height,
+                    "not restoring a non-finalized block from the backup directory: it has a \
+                     component in a frozen shielded pool"
+                );
+                frozen_chain_blocks.insert(block.hash);
+                continue;
+            }
             #[cfg(test)]
             let commit_result = if non_finalized_state
                 .any_chain_contains(&block.block.header.previous_block_hash)
@@ -68,6 +114,8 @@ pub(super) fn restore_backup(
                     ?height,
                     "failed to commit non-finalized block from backup directory"
                 );
+            } else {
+                restored_blocks += 1;
             }
         }
     }
@@ -84,6 +132,18 @@ pub(super) fn restore_backup(
             }
         }
     }
+    if blocks_after_frozen_blocks > 0 {
+        tracing::warn!(
+            blocks_after_frozen_blocks,
+            "not restoring the non-finalized blocks in the backup directory that come after a \
+             block with a component in a frozen shielded pool"
+        );
+    }
+
+    // A restore holds far fewer blocks than f64 represents exactly.
+    metrics::gauge!("state.memory.backup.restored.block.count").set(restored_blocks as f64);
+    metrics::gauge!("state.memory.backup.restore.duration_seconds")
+        .set(started.elapsed().as_secs_f64());
 
     non_finalized_state
 }
@@ -107,8 +167,7 @@ pub(super) fn update_non_finalized_state_backup(
     for block in non_finalized_state
         .chain_iter()
         .flat_map(|chain| chain.blocks.values())
-        // Chains hold every block below where they fork, so a block is met once per chain: the
-        // first meeting takes it out of `backup_blocks`, and a later one would write it again.
+        // Chains share the blocks below their fork point, so only check each block once.
         .filter(|block| seen.insert(block.hash))
         // Remove blocks from `backup_blocks` that are present in the non-finalized state
         .filter(|block| backup_blocks.remove(&block.hash).is_none())
@@ -253,22 +312,19 @@ impl From<&ContextuallyVerifiedBlock> for NonFinalizedBlockBackup {
 impl NonFinalizedBlockBackup {
     /// Encodes a [`NonFinalizedBlockBackup`] as a vector of bytes.
     fn as_bytes(&self) -> Vec<u8> {
-        let block_bytes = self
-            .block
-            .zcash_serialize_to_vec()
-            .expect("verified block header version should be valid");
+        let block_bytes = if self.block.holds_signatures() {
+            self.block.zcash_serialize_with_signatures()
+        } else {
+            self.block.zcash_serialize_to_vec()
+        }
+        .expect("verified block header version should be valid");
 
         let deferred_pool_balance_change_bytes =
             self.deferred_pool_balance_change.as_bytes().to_vec();
 
-        // The existing 0/1 prefix stays byte-identical for older and null citations.
-        // Bit 1 adds a bitmap plus the digest of the exact pointer including signer keys.
+        // Bit 1 is set for a block with a citation, which its pointer's history leaf is made of.
         let mut bytes = deferred_pool_balance_change_bytes;
         bytes.push(u8::from(self.pos_payout) | (u8::from(self.leaf.is_some()) << 1));
-        if let Some(leaf) = &self.leaf {
-            bytes.extend_from_slice(&leaf.bitmap());
-            bytes.extend_from_slice(&block::fat_pointer_commitment(&self.block.fat_pointer_to_tfc));
-        }
         bytes.extend_from_slice(&block_bytes);
         bytes
     }
@@ -286,28 +342,16 @@ impl NonFinalizedBlockBackup {
         // A file written before `pos_payout` was added has block bytes where this byte is, so it
         // fails to deserialize below and the block is simply re-downloaded.
         let invalid = || io::Error::new(ErrorKind::InvalidData, "invalid cached block or citation");
-        let (&flags, rest) = rest.split_first().ok_or_else(invalid)?;
+        let (&flags, block_bytes) = rest.split_first().ok_or_else(invalid)?;
         if flags & !3 != 0 {
             return Err(invalid());
         }
-        let (witness, mut block_bytes) = rest
-            .split_at_checked(if flags & 2 == 0 { 0 } else { 64 })
-            .ok_or_else(invalid)?;
-        let block: Block = (&mut block_bytes)
-            .zcash_deserialize_into()
+        let block = Block::zcash_deserialize_with_signatures(block_bytes)
             .map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
-        if !block_bytes.is_empty() {
-            return Err(invalid());
-        }
-        let leaf = if witness.is_empty() {
+        let leaf = if flags & 2 == 0 {
             None
         } else {
-            let pointer = &block.fat_pointer_to_tfc;
-            if witness[32..] != block::fat_pointer_commitment(pointer) {
-                return Err(invalid());
-            }
-            let bitmap = witness[..32].try_into().map_err(|_| invalid())?;
-            Some(Leaf::from_cached_bitmap(pointer, bitmap).ok_or_else(invalid)?)
+            Some(Leaf::from_pointer(&block.fat_pointer_to_tfc).ok_or_else(invalid)?)
         };
 
         Ok(Self {
@@ -495,13 +539,13 @@ mod atomic_backup_tests {
     use std::sync::Arc;
     use zebra_chain::{
         amount::Amount,
-        block::{Block, FatPointerSignature, PubKeyID},
+        block::Block,
         serialization::ZcashDeserializeInto,
     };
-    use zcash_primitives::bft::{BftHeight64, FatPointerToTFC, TFCHash};
+    use zcash_primitives::bft::{scheme::TaggedSignature, BftHeight64, Certificate, FatPointerToTFC, TFCHash};
 
     #[test]
-    fn backup_witness_binds_the_exact_pointer_and_rejects_corruption() {
+    fn a_backup_round_trips_with_its_citation_and_rejects_other_lengths_and_flags() {
         let mut block: Block = zebra_test::vectors::BLOCK_MAINNET_434873_BYTES
             .zcash_deserialize_into()
             .unwrap();
@@ -513,29 +557,19 @@ mod atomic_backup_tests {
             TFCHash([7; 32]),
             BftHeight64(1),
             0,
-            &[FatPointerSignature {
-                pub_key: PubKeyID([3; 32]),
-                vote_signature: [9; 64],
-            }],
+            Certificate::from_signers([(0, TaggedSignature::ed25519([9; 64]))]).unwrap(),
         );
         block.fat_pointer_to_tfc = pointer.clone();
-        let mut bitmap = [0; 32];
-        bitmap[0] = 1;
-        let leaf = Leaf::from_cached_bitmap(&pointer, bitmap).unwrap();
+        let leaf = Leaf::from_pointer(&pointer).unwrap();
         let backup = NonFinalizedBlockBackup {
             block: Arc::new(block),
             deferred_pool_balance_change: Amount::zero(),
             pos_payout: true,
-            leaf: Some(leaf.clone()),
+            leaf: Some(leaf),
         };
         let encoded = backup.as_bytes();
         assert_eq!(encoded[8], 3);
         assert_eq!(NonFinalizedBlockBackup::from_bytes(encoded.clone()).unwrap(), backup);
-        for offset in [9, 41] {
-            let mut damaged = encoded.clone();
-            damaged[offset] ^= 1;
-            assert!(NonFinalizedBlockBackup::from_bytes(damaged).is_err(), "offset {offset}");
-        }
         let mut invalid_flags = encoded.clone();
         invalid_flags[8] |= 4;
         assert!(NonFinalizedBlockBackup::from_bytes(invalid_flags).is_err());
@@ -543,6 +577,13 @@ mod atomic_backup_tests {
         let mut trailing = encoded;
         trailing.push(0);
         assert!(NonFinalizedBlockBackup::from_bytes(trailing).is_err());
+
+        let mut without = backup;
+        let block = Arc::make_mut(&mut without.block);
+        block.fat_pointer_to_tfc = FatPointerToTFC::from_vote_and_signers(&pointer.vote_and_signers());
+        let encoded = without.as_bytes();
+        assert_eq!(encoded[8], 3);
+        assert_eq!(NonFinalizedBlockBackup::from_bytes(encoded).unwrap(), without);
     }
 
     #[test]

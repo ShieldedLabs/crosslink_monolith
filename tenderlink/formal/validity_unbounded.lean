@@ -7,7 +7,7 @@ means signer n obtained a Valid judgment for that exact semantic value at round 
 The original Step guards are unchanged; this wrapper only restricts nonnil PCs.
 No completeness, common verdict, delivery, or termination premise is imposed.
 -/
-namespace D28.Validity
+namespace Tenderlink.Validity
 noncomputable section
 universe u v
 variable {Node : Type u} {Value : Type v}
@@ -136,7 +136,7 @@ theorem weighted_certificate_valid (C : Network Node)
 theorem checked_agreement {Q : Quorums Node} {judges : Node → Nat → Value → Prop}
     {S : State Node Value} (h : CheckedReachable Q judges S) {r s : Nat} {v u : Value}
     (hv : S.decision Q r v) (hu : S.decision Q s u) : v = u :=
-  D28.agreement h.kernelReachable hv hu
+  Tenderlink.agreement h.kernelReachable hv hu
 
 /-- All finite positions of a possibly infinite checked behavior are included.
     There is no fairness or judgment-termination assumption. -/
@@ -226,25 +226,25 @@ theorem agreement_without_validity (r : Nat) :
   obtain ⟨S, hs, cert, _⟩ := arbitrary_round_valid_certificate (fun _ : Bool => True) r false True.intro
   refine ⟨S, hs, hs.kernelReachable, cert, Bool.noConfusion, ?_, ?_⟩
   · intro s t v u hv hu
-    exact D28.agreement hs.kernelReachable hv hu
+    exact Tenderlink.agreement hs.kernelReachable hv hu
   · intro sound
     exact Bool.noConfusion (sound r false True.intro)
 end Tests
 
-#print axioms D28.Validity.CheckedStep.kernelStep
-#print axioms D28.Validity.CheckedReachable.kernelReachable
-#print axioms D28.Validity.provenance_step
-#print axioms D28.Validity.pc_provenance
-#print axioms D28.Validity.sound_pc_valid
-#print axioms D28.Validity.certificate_valid_of_sound_witness
-#print axioms D28.Validity.certificate_valid
-#print axioms D28.Validity.weighted_certificate_valid
-#print axioms D28.Validity.checked_agreement
-#print axioms D28.Validity.behavior_reachable
-#print axioms D28.Validity.Tests.solo_correct
-#print axioms D28.Validity.Tests.solo_quorum
-#print axioms D28.Validity.Tests.arbitrary_round_valid_certificate
-#print axioms D28.Validity.Tests.valid_certificate_at_every_round
-#print axioms D28.Validity.Tests.agreement_without_validity
+#print axioms Tenderlink.Validity.CheckedStep.kernelStep
+#print axioms Tenderlink.Validity.CheckedReachable.kernelReachable
+#print axioms Tenderlink.Validity.provenance_step
+#print axioms Tenderlink.Validity.pc_provenance
+#print axioms Tenderlink.Validity.sound_pc_valid
+#print axioms Tenderlink.Validity.certificate_valid_of_sound_witness
+#print axioms Tenderlink.Validity.certificate_valid
+#print axioms Tenderlink.Validity.weighted_certificate_valid
+#print axioms Tenderlink.Validity.checked_agreement
+#print axioms Tenderlink.Validity.behavior_reachable
+#print axioms Tenderlink.Validity.Tests.solo_correct
+#print axioms Tenderlink.Validity.Tests.solo_quorum
+#print axioms Tenderlink.Validity.Tests.arbitrary_round_valid_certificate
+#print axioms Tenderlink.Validity.Tests.valid_certificate_at_every_round
+#print axioms Tenderlink.Validity.Tests.agreement_without_validity
 end
-end D28.Validity
+end Tenderlink.Validity

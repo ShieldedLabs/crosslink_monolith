@@ -1,0 +1,122 @@
+{
+  "handwritten": {
+    "RustEntry/FunsExternal.lean": "d9e95d7577a074fd14ac1b3aca80987b56ca7bd121efc929b86d0925784464a6",
+    "RustEntry/TypesExternal.lean": "3f6df5c3aac819dd1d4955d5b9a1a5e7ec4ac9a9a32a50d41a2b8f23a95db6be"
+  },
+  "link": {
+    "package": "crosslink-compact",
+    "path": "compact"
+  },
+  "model": {
+    "RustEntry/Funs.lean": "fe320e6986be4657349d9cfc160b747cf8526fd062c604609141ee1cd96c491a",
+    "RustEntry/Types.lean": "fac3b0c67bca8507e415fd4ac647f219aeecf42fffa54d0577b72d76f02916a2"
+  },
+  "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
+  "projector_sha256": "a5ffea292fb704f369fc92d67d9f28bc6f49db781f071a36702293b6073b844f",
+  "scope": "Pinned v5 public verifiers with explicit imported methods",
+  "translation": {
+    "aeneas": [
+      "-backend",
+      "lean",
+      "-namespace",
+      "RustEntry",
+      "-loops-to-rec",
+      "-warnings-as-errors",
+      "-abort-on-error",
+      "-no-progress-bar",
+      "-split-files",
+      "-all-computable"
+    ],
+    "archive": "f11c6690645bd7979931a9da6f9994948f5ee1f09929e2bde8533441e9194733",
+    "charon": [
+      "--sysroot",
+      "default",
+      "--preset=aeneas",
+      "--start-from",
+      "crate::v5",
+      "--opaque",
+      "crate::typed"
+    ],
+    "compact": "cc3f3773ddf0b4f572c9a6a19d8348014558f4d3dc227690dff0fe3311a31578",
+    "dependency": [
+      "--crate-type",
+      "lib",
+      "--edition",
+      "2024",
+      "--target",
+      "x86_64-unknown-linux-gnu",
+      "-C",
+      "opt-level=3",
+      "-C",
+      "overflow-checks=yes",
+      "--crate-name",
+      "rust_roster",
+      "compact.rs",
+      "--remap-path-prefix",
+      "<projection>=."
+    ],
+    "llbc": "1c45fe008291c008fe7c5684c6ed18dd3411531312bc930d3ecc85c05a39d29f",
+    "prelude": "5b9810535b083ef0ee41966ab291f4e1c99e03b534e3d7003cf4cddd9cc16820",
+    "projection": "69c549435ae84803f568af745e07839c9cef8b2442fa3dc8d06bad394de359e8",
+    "raw": {
+      "Funs.lean": "e81bd611c93b8f543385721ae9e724db19336c806b69269612c2ab5b3bdfe32e",
+      "FunsExternal_Template.lean": "6b3300b9baa5c18853c69e007a61c6c10030af3b57a4f5720ca44660dce44039",
+      "Types.lean": "fac3b0c67bca8507e415fd4ac647f219aeecf42fffa54d0577b72d76f02916a2",
+      "TypesExternal_Template.lean": "6fb21163132fc289c78b31c37384b4a7cb476d992353ad71a4196769d8bf71e2"
+    },
+    "retained": [
+      [
+        5,
+        6
+      ],
+      [
+        32,
+        32
+      ],
+      [
+        177,
+        180
+      ],
+      [
+        198,
+        202
+      ],
+      [
+        232,
+        234
+      ]
+    ],
+    "rust": [
+      "--crate-type",
+      "lib",
+      "--edition",
+      "2024",
+      "--target",
+      "x86_64-unknown-linux-gnu",
+      "-C",
+      "opt-level=3",
+      "-C",
+      "overflow-checks=yes",
+      "--crate-name",
+      "rust_entry",
+      "--extern",
+      "compact=librust_roster.rlib",
+      "lib.rs"
+    ],
+    "trait": [
+      [
+        236,
+        239
+      ],
+      [
+        241,
+        243
+      ],
+      [
+        245,
+        246
+      ]
+    ],
+    "v5": "60fd3b1352356ad2b169c293a70e5034db857353c2957426f041845ed65fe7bf"
+  }
+}

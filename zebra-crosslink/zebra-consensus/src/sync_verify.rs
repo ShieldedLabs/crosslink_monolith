@@ -34,17 +34,16 @@
 //!        matters for the mempool, so there is no fallback path here.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use chrono::{DateTime, Utc};
-use rand::thread_rng;
 
 use zebra_state::new_network::{BlockVerifyError, CheapBlockChecks};
 
 use zebra_chain::{
     amount::{Amount, NonNegative},
     block::{self, Block, Height},
-    parameters::{Network, NetworkUpgrade},
+    parameters::{Network, NetworkUpgrade, ShieldedPoolFreezes},
     transparent,
 };
 use zebra_script::CachedFfiTransaction;
@@ -52,10 +51,22 @@ use zebra_script::CachedFfiTransaction;
 use crate::{
     block::{check, VerifyBlockError, MAX_BLOCK_SIGOPS},
     error::{BlockError, TransactionError},
-    primitives::{halo2, sapling::SAPLING},
+    primitives::{
+        halo2::{self, QueueBatchVerify},
+        sapling::SAPLING,
+    },
     transaction as tx,
 };
 
+/// The shielded pool freeze heights this node applies, or empty for the built-in ones. Callers
+/// reach these functions through plain function pointers, which carry no configuration.
+static SHIELDED_POOL_FREEZES: OnceLock<ShieldedPoolFreezes> = OnceLock::new();
+
+/// Applies `freezes` instead of the built-in shielded pool freeze heights. Only the first call has
+/// an effect, so it must come before any block is verified.
+pub fn set_shielded_pool_freezes(freezes: ShieldedPoolFreezes) {
+    let _ = SHIELDED_POOL_FREEZES.set(freezes);
+}
 
 /// Bridge from the consensus error types to the shared, crate-agnostic one.
 ///
@@ -120,7 +131,32 @@ pub fn block_check_header(
     Ok(())
 }
 
-/// The body checks: bind the transactions to the header, then the block-level subsidy rules.
+/// Whether this copy of a block can be the one its header was made for, as far as the copy alone
+/// shows: the certificate names only seats the active roster has, and the header commits to
+/// `height`, which the coinbase names, and to the transactions.
+///
+/// [`block_check_body`] runs the same checks, so no valid block fails here. This is for a node that
+/// was just served the block and may have to wait for its parent. It costs hashing the transactions,
+/// so check the header's proof of work first.
+pub fn block_check_copy(block: &Block, network: &Network, height: Height) -> Result<(), BlockVerifyError> {
+    let check = || {
+        check::fat_pointer_fits_active_roster(block, network, &block.hash())?;
+        check::coinbase_height_is_committed(block, height)?;
+        let transaction_hashes: Vec<_> = block.transactions.iter().map(|t| t.hash()).collect();
+        check::transactions_match_merkle_root(block, &transaction_hashes)
+    };
+    check().map_err(|err| {
+        // The error for a transaction does not say what is wrong with it.
+        let msg = match &err {
+            BlockError::Transaction(err) => err.to_string(),
+            err => err.to_string(),
+        };
+        BlockVerifyError { msg, ..VerifyBlockError::from(err).into() }
+    })
+}
+
+/// The body checks: the certificate's signature count, then bind the transactions to the header,
+/// then the block-level subsidy rules.
 ///
 /// The merkle check here is what makes the rest of the block trustworthy — until it passes,
 /// the transactions (and therefore `coinbase_height()`) are not committed to by the PoW'd
@@ -134,12 +170,17 @@ pub fn block_check_body(
     header_height: Height,
 ) -> Result<CheapBlockChecks, BlockVerifyError> {
     let hash = block.hash();
+    // First: the certificate follows the header, and bounding its signatures needs nothing else.
     check::fat_pointer_fits_active_roster(block, network, &hash).map_err(VerifyBlockError::from)?;
 
     let height = block
         .coinbase_height()
         .ok_or(BlockError::MissingHeight(hash))
         .map_err(VerifyBlockError::from)?;
+
+    // The height picks the network upgrade the checks below use, so check that the header commits
+    // to it before anything reads it. See `SemanticBlockVerifier`.
+    check::coinbase_height_is_committed(block, height).map_err(VerifyBlockError::from)?;
 
     // Computed once here and handed back: the merkle check needs them now, sighashing needs
     // them later, and re-deriving them means re-hashing every transaction in the block.
@@ -158,14 +199,28 @@ pub fn block_check_body(
         });
     }
 
+    // Bounds the shielded work of the checks after it.
+    check::shielded_action_limits_are_valid(block, network, height, hash)
+        .map_err(VerifyBlockError::from)?;
+
     let coinbase_tx = check::coinbase_is_first(block).map_err(VerifyBlockError::from)?;
 
-    let expected_block_subsidy = zebra_chain::parameters::subsidy::block_subsidy(height, network)
-        .map_err(|e| VerifyBlockError::from(BlockError::from(e)))?;
+    // From the NSM reissuance height, the subsidy depends on the pools after the parent block,
+    // which these checks don't have, so the state checks it in contextual validation.
+    let expected_subsidy_and_deferred_pool_balance_change =
+        if zebra_chain::parameters::subsidy::nsm_reissuance_is_active(height, network) {
+            None
+        } else {
+            let expected_block_subsidy =
+                zebra_chain::parameters::subsidy::block_subsidy(height, network)
+                    .map_err(|e| VerifyBlockError::from(BlockError::from(e)))?;
 
-    let deferred_pool_balance_change =
-        check::subsidy_is_valid(block, network, expected_block_subsidy)
-            .map_err(VerifyBlockError::from)?;
+            let deferred_pool_balance_change =
+                check::subsidy_is_valid(block, network, expected_block_subsidy)
+                    .map_err(VerifyBlockError::from)?;
+
+            Some((expected_block_subsidy, deferred_pool_balance_change))
+        };
 
     tx::check::coinbase_outputs_are_decryptable(&coinbase_tx, network, height)
         .map_err(VerifyBlockError::Transaction)?;
@@ -175,8 +230,7 @@ pub fn block_check_body(
         height,
         transaction_hashes,
         coinbase_tx,
-        expected_block_subsidy,
-        deferred_pool_balance_change,
+        expected_subsidy_and_deferred_pool_balance_change,
     })
 }
 
@@ -263,49 +317,75 @@ fn block_verify_expensive_with_shutdown(
     let transaction_error = |err: TransactionError| BlockVerifyError::from(VerifyBlockError::Transaction(err));
 
     let nu = NetworkUpgrade::current(network, cheap.height);
+    let block_context = tx::BlockContext {
+        height: cheap.height,
+        time: block.header.time,
+        network_upgrade: nu,
+    };
+    let freezes = SHIELDED_POOL_FREEZES
+        .get()
+        .copied()
+        .unwrap_or_else(|| ShieldedPoolFreezes::builtin(network));
 
     // Outputs created by earlier transactions in this same block. Spends of these can never be
     // resolved by the caller — they are not in any committed chain yet.
     let known_utxos = transparent::new_ordered_outputs(block, &cheap.transaction_hashes);
 
-    let mut sapling_bundles = Vec::new();
+    let mut sapling_items = Vec::new();
     let mut orchard_batches: Vec<(&'static halo2::ItemVerifyingKey, orchard::bundle::BatchValidator)> = Vec::new();
 
     let mut block_sigops: u32 = 0;
     let mut block_miner_fees = Amount::<NonNegative>::zero();
 
-    for tx in block.transactions.iter() {
+    let load_utxo = |outpoint: transparent::OutPoint| {
+        known_utxos
+            .get(&outpoint)
+            .map(|ordered| ordered.utxo.clone())
+            .or_else(|| lookup_utxo(&outpoint))
+            .ok_or_else(|| BlockVerifyError {
+                msg: format!("could not load the output spent by transparent input {outpoint:?}"),
+                misbehavior_score: 0,
+            })
+    };
+
+    for (tx, &transaction_hash) in block.transactions.iter().zip(cheap.transaction_hashes.iter()) {
         check_shutdown()?;
-        tx::check_block_transaction(tx, cheap.height, block.header.time, network).map_err(transaction_error)?;
+        tx::check_block_context_rules(tx, &block_context, network, &freezes).map_err(transaction_error)?;
 
         // Resolve the outputs this transaction spends. Coinbase inputs have a null prevout and
-        // spend nothing, so they contribute no entries.
+        // spend nothing, so they contribute no entries. A legacy input spends only a legacy coin,
+        // and a post-quantum (PQ) input only a PQ coin.
         let mut spent_utxos = HashMap::new();
-        let mut spent_outputs = Vec::with_capacity(tx.inputs().len());
-        for input in tx.inputs() {
-            let outpoint = match input {
-                transparent::Input::PrevOut { outpoint, .. } => outpoint,
-                transparent::Input::Coinbase { .. } => continue,
+        let mut spent_outputs = Vec::new();
+        for (input_index, input) in tx.inputs().iter().enumerate() {
+            let transparent::Input::PrevOut { outpoint, .. } = input else {
+                continue;
             };
-
-            let utxo = known_utxos
-                .get(outpoint)
-                .map(|ordered| ordered.utxo.clone())
-                .or_else(|| lookup_utxo(outpoint))
-                .ok_or_else(|| BlockVerifyError {
-                    msg: format!("could not load the output spent by transparent input {outpoint:?}"),
-                    misbehavior_score: 0,
-                })?;
-
+            let utxo = load_utxo(*outpoint)?;
+            if utxo.is_pq() {
+                return Err(transaction_error(TransactionError::LegacyInputSpendsPqCoin { input_index }));
+            }
             spent_outputs.push(utxo.output.clone());
             spent_utxos.insert(*outpoint, utxo);
         }
 
+        let mut pq_spent_outputs = Vec::new();
+        for (pq_input_index, outpoint) in tx.pq_spent_outpoints().enumerate() {
+            let utxo = load_utxo(outpoint)?;
+            let pq_output = utxo
+                .pq_output()
+                .ok_or_else(|| transaction_error(TransactionError::PqInputSpendsLegacyCoin { pq_input_index }))?;
+            pq_spent_outputs.push((outpoint, pq_output));
+            spent_utxos.insert(outpoint, utxo);
+        }
+
+        tx::check::transparent_delta_matches_spent_coins(tx, &spent_utxos).map_err(transaction_error)?;
+
         // The sighash for v5+ binds the spent outputs (ZIP-244), so this has to be built even
         // for a shielded-only transaction.
         let cached = Arc::new(
-            CachedFfiTransaction::new(tx.clone(), Arc::new(spent_outputs), nu)
-                .map_err(|_| transaction_error(TransactionError::UnsupportedByNetworkUpgrade(tx.version(), nu)))?,
+            CachedFfiTransaction::new(tx.clone(), Arc::new(spent_outputs), Arc::new(pq_spent_outputs), nu)
+                .map_err(|error| transaction_error(tx::sighasher_error(error, tx.version(), nu)))?,
         );
 
         let (miner_fee, sigops) =
@@ -325,16 +405,15 @@ fn block_verify_expensive_with_shutdown(
             })?;
         }
 
-        let items = tx::transaction_crypto_items(tx, nu, cached).map_err(transaction_error)?;
+        let tx_id = tx::unmined_id(tx, transaction_hash);
+        let items = tx::transaction_crypto_items(tx, nu, cached, tx_id).map_err(transaction_error)?;
 
         check_shutdown()?;
         items.verify_unbatched().map_err(transaction_error)?;
 
-        if let Some(bundle) = items.sapling_bundle {
-            sapling_bundles.push((bundle, items.sighash));
-        }
+        sapling_items.extend(items.sapling);
 
-        for (bundle, circuit) in items.orchard_bundles {
+        for (item, circuit) in items.orchard {
             check_shutdown()?;
             let key = circuit.verifying_key();
             check_shutdown()?;
@@ -346,10 +425,10 @@ fn block_verify_expensive_with_shutdown(
                 }
             };
 
-            // `add_bundle` rejects a bundle whose cross-address restriction is not supported by
-            // this circuit's verifying key. Ignoring that would accept an invalid bundle.
+            // `queue` rejects a bundle whose cross-address restriction is not supported by this
+            // circuit's verifying key. Ignoring that would accept an invalid bundle.
             batch
-                .add_bundle(&bundle, items.sighash.0)
+                .queue(item)
                 .map_err(|_| transaction_error(TransactionError::Halo2VerificationFailed))?;
         }
     }
@@ -364,40 +443,44 @@ fn block_verify_expensive_with_shutdown(
         .into());
     }
 
-    check::miner_fees_are_valid(
-        &cheap.coinbase_tx,
-        cheap.height,
-        block_miner_fees,
-        cheap.expected_block_subsidy,
-        cheap.deferred_pool_balance_change,
-        network,
-    )
-    .map_err(VerifyBlockError::from)?;
+    if let Some((expected_block_subsidy, deferred_pool_balance_change)) =
+        cheap.expected_subsidy_and_deferred_pool_balance_change
+    {
+        check::miner_fees_are_valid(
+            &cheap.coinbase_tx,
+            cheap.height,
+            block_miner_fees,
+            expected_block_subsidy,
+            deferred_pool_balance_change,
+            network,
+        )
+        .map_err(VerifyBlockError::from)?;
+    }
 
     // A crypto batch itself is indivisible: finish it, then observe cancellation.
     // No state write has started, and the writer must still check before committing.
     check_shutdown()?;
-    if !sapling_bundles.is_empty() {
+    if !sapling_items.is_empty() {
         let mut validator = sapling_crypto::BatchValidator::new();
 
-        for (bundle, sighash) in sapling_bundles {
+        for item in sapling_items {
             check_shutdown()?;
-            // check_bundle does the structural/queueing half and can reject immediately.
-            if !validator.check_bundle(bundle, sighash.into()) {
+            // `queue` does the structural half and can reject immediately.
+            if !item.queue(&mut validator) {
                 return Err(transaction_error(TransactionError::SaplingVerificationFailed));
             }
         }
 
         let (spend_vk, output_vk) = SAPLING.verifying_keys();
         check_shutdown()?;
-        if !validator.validate(&spend_vk, &output_vk, thread_rng()) {
+        if !validator.validate(&spend_vk, &output_vk, rand::rng()) {
             return Err(transaction_error(TransactionError::SaplingVerificationFailed));
         }
     }
 
     for (_key, validator) in orchard_batches {
         check_shutdown()?;
-        if !validator.validate(thread_rng()) {
+        if !validator.validate(rand::rng()) {
             return Err(transaction_error(TransactionError::Halo2VerificationFailed));
         }
     }
@@ -410,6 +493,53 @@ fn block_verify_expensive_with_shutdown(
 mod tests {
     use super::*;
     use zebra_chain::serialization::ZcashDeserialize;
+
+    /// What [`block_check_copy`] says to a valid block with a version 5 coinbase after `forge`. The
+    /// block hash stays the block's own. [`block_check_body`] has to agree, or a node would drop
+    /// peers for blocks it finds valid.
+    fn check_v5_copy(forge: impl FnOnce(&mut Block)) -> Result<(), String> {
+        let network = Network::Mainnet;
+        let block = zebra_test::vectors::MAINNET_BLOCKS.values()
+            .map(|bytes| Block::zcash_deserialize(&bytes[..]).unwrap())
+            .find(|block| block.transactions[0].version() == 5)
+            .expect("a vector has a version 5 coinbase");
+        let mut copy = block.clone();
+        forge(&mut copy);
+        assert_eq!(copy.hash(), block.hash());
+        let height = copy.coinbase_height().unwrap();
+        let of_copy = block_check_copy(&copy, &network, height).map_err(|err| err.msg);
+        let of_body = block_check_body(&copy, &network, height).map(|_| ()).map_err(|err| err.msg);
+        assert_eq!(of_copy.is_ok(), of_body.is_ok(), "{of_copy:?}, {of_body:?}");
+        of_copy
+    }
+
+    /// Names another height in the coinbase, which leaves the merkle root as it is.
+    fn name_height(copy: &mut Block, height: u32) {
+        let mut inputs = copy.transactions[0].inputs();
+        let transparent::Input::Coinbase { height: in_script, .. } = &mut inputs[0] else {
+            panic!("a coinbase has a coinbase input");
+        };
+        *in_script = Height(height);
+        copy.transactions[0] = Arc::new(copy.transactions[0].as_ref().clone().with_transparent_inputs(inputs));
+        assert_eq!(copy.coinbase_height(), Some(Height(height)));
+    }
+
+    #[test]
+    fn a_copy_its_header_does_not_commit_to_is_refused() {
+        let heights: [fn(&Block) -> u32; 2] = [|_| 1, |copy| copy.coinbase_height().unwrap().0 + 1];
+        for height_of in heights {
+            let refusal = check_v5_copy(|copy| name_height(copy, height_of(copy))).unwrap_err();
+            assert!(refusal.contains("coinbase expiry"), "{refusal}");
+        }
+        let refusal = check_v5_copy(|copy| copy.transactions.push(copy.transactions[0].clone())).unwrap_err();
+        assert!(refusal.contains("merkle root"), "{refusal}");
+    }
+
+    /// As `a_copy_its_header_does_not_commit_to_is_refused`, with the block's own bytes.
+    #[test]
+    fn a_copy_its_header_does_not_commit_to_is_refused_control() {
+        assert_eq!(check_v5_copy(|copy| name_height(copy, copy.coinbase_height().unwrap().0)), Ok(()));
+    }
 
     #[test]
     fn shutdown_cancels_before_utxo_lookup_or_crypto() {

@@ -102,8 +102,6 @@
 //!
 //! ### Experimental
 //!
-//! * `elasticsearch`: save block data into elasticsearch database. Read the [elasticsearch](https://zebra.zfnd.org/user/elasticsearch.html)
-//!   section of the book for more details.
 //! * `internal-miner`: enable experimental support for mining inside Zebra, without an external
 //!   mining pool. This feature is only supported on testnet. Use a GPU or ASIC on mainnet for
 //!   efficient mining.
@@ -148,6 +146,7 @@ extern crate tracing;
 pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
 pub mod application;
+pub mod certificate_proofs;
 pub mod commands;
 pub mod components;
 pub mod config;

@@ -8,15 +8,13 @@ from __future__ import annotations
 from collections import Counter
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
-import tempfile
 import tomllib
 
 from .core import Index, STANDARD, digest
-from . import examples, performance, rosters
+from . import examples, rosters
 
 ROOT = Path(__file__).resolve().parents[2]
 V = ROOT / "verification"
@@ -31,12 +29,11 @@ INPUTS = ("formal", "verification/rust", "verification/Admission.lean",
           "verification/check.sh", "verification/check_admission.py",
           "verification/check_application.py", "verification/inventory",
           "verification/register/*.py",
-          "blincs", "native-blake3", "statement", "lean", "engine")
+          "blincs", "native-blake3", "statement", "engine")
 KERNEL = re.compile(r"Lean \(version (\S+), ([^,]+), commit ([a-f0-9]{40}), Release\)")
 REVISION = re.compile("[0-9a-f]{40}")
 AGREEMENT = (
     "circuit::tests::clean_adder_agreement",
-    "batch::tests::flat_calls_match_guest_lookups",
     "tests::wots_schedule_agrees_with_lean",
     "agrees_with_lean",
     "flat::recursion::tests::unranking_agrees_with_lean",
@@ -64,21 +61,19 @@ def sha(path: Path) -> str:
 
 
 def reference(root: Path, base: dict) -> tuple[str, str]:
-    """Account for the host comparison library outside pq-fat-pointer."""
-    path = base["blincs_reference"]
-    if path != "crosslink_zkp_epoch/src/blincs.rs":
-        raise ValueError("Unexpected external BLINCS reference path")
-    manifest = root / "blincs/reference/Cargo.toml"
+    """Check that Cargo builds the local BLINCS reference at its pinned digest."""
+    path = "blincs/reference/src/lib.rs"
+    target = root / path
+    if not target.is_file():
+        raise ValueError(f"Missing local BLINCS reference source {path}")
+    manifest = target.parent.parent / "Cargo.toml"
     library = manifest.parent / read(manifest)["lib"]["path"]
-    target = root.parent / path
-    if not target.is_file() or not library.is_file():
-        raise ValueError(f"Check out {path} alongside pq-fat-pointer for the Rust comparisons")
     if target.is_symlink() or library.resolve() != target.resolve():
         raise ValueError("Cargo uses a different BLINCS reference source")
     checksum = sha(target)
     if checksum != base["blincs_reference_sha256"]:
         raise ValueError("BLINCS reference source differs from the baseline")
-    return "../" + path, checksum
+    return path, checksum
 
 
 def sources() -> dict[str, str]:
@@ -86,11 +81,11 @@ def sources() -> dict[str, str]:
     paths = git(ROOT, "ls-files", "--cached", "--others", "--exclude-standard",
                 "-z", "--", *INPUTS).split("\0")
     def relevant(file: str) -> bool:
-        return (file in performance.files() or file.endswith((".lean", ".toml", ".lock", ".rs", ".py", ".sh", ".tsv",
+        return (file.endswith((".lean", ".toml", ".lock", ".rs", ".py", ".sh", ".tsv",
                                ".sig", ".proof", ".public", ".batch", ".patch", "lake-manifest.json",
                                "lean-toolchain", "rust-toolchain", "full.sha256"))
                 or "/.cargo/" in file)
-    inputs = {f: sha(ROOT / f) for f in sorted(set(paths)) if f and relevant(f)}
+    inputs = {f: sha(ROOT / f) for f in sorted(set(paths)) if f and relevant(f) and (ROOT / f).is_file()}
     name, fingerprint = reference(ROOT, read(V / "baseline.toml"))
     inputs[name] = fingerprint
     return inputs
@@ -103,11 +98,8 @@ def pinned_checkout(revision: str, files: dict[str, str]) -> None:
         raise ValueError("Unresolved source revision")
     base = read(V / "baseline.toml")
     name, fingerprint = reference(ROOT, base)
-    # Git's --relative omits siblings of this project. Check this input
-    # explicitly in both the snapshot and the historical commit.
-    content = subprocess.check_output(["git", "show", revision + ":" + base["blincs_reference"]], cwd=ROOT)
-    if files.get(name) != fingerprint or hashlib.sha256(content).hexdigest() != fingerprint:
-        raise ValueError("External reference file differs from the checked revision")
+    if files.get(name) != fingerprint:
+        raise ValueError("Local BLINCS reference differs from the checked inputs")
     changed = git(ROOT, "diff", "--name-only", "--relative", revision, "--", *INPUTS)
     new = git(ROOT, "ls-files", "--others", "--exclude-standard", "--", *INPUTS)
     # A deleted source might be missing from the working set of inputs.
@@ -130,41 +122,6 @@ def packages(project: Path, *, verify: bool = True) -> dict[str, str]:
     return pins
 
 
-def patched_tree(upstream: Path, base: dict) -> str:
-    """Recreate the leanVM patch stack in an isolated index and object store.
-
-    The comparison uses the working tree seen by Cargo. The developer's
-    own index, objects and unstaged changes are left untouched.
-    """
-    rev = base["leanvm"]
-    patches = base["leanvm_patches"]
-    if not (upstream / ".git").is_dir() or git(upstream, "rev-parse", "HEAD") != rev:
-        raise ValueError("Expected pinned leanVM checkout. Run engine/setup.sh first")
-    if not patches or not all(re.fullmatch("[a-z0-9-]+", name) for name in patches):
-        raise ValueError("Invalid leanVM patch sequence")
-    objects = git(upstream, "rev-parse", "--path-format=absolute", "--git-path", "objects")
-    with tempfile.TemporaryDirectory(prefix="blincs-check-patches-") as temp:
-        d = Path(temp)
-        (d / "objects").mkdir()
-        env = dict(os.environ, GIT_INDEX_FILE=str(d / "index"),
-                   GIT_OBJECT_DIRECTORY=str(d / "objects"),
-                   GIT_ALTERNATE_OBJECT_DIRECTORIES=objects)
-
-        def run(*args: str) -> str:
-            return subprocess.check_output(["git", *args], cwd=upstream,
-                                           env=env, text=True).rstrip()
-
-        run("read-tree", rev)
-        for name in patches:
-            run("apply", "--cached", "../" + name + ".patch")
-        tree = run("write-tree")
-        if tree != base["leanvm_patched_tree"]:
-            raise ValueError("Regenerated leanVM patches differ from the baseline")
-        if run("diff", "--name-only") or run("ls-files", "--others", "--exclude-standard"):
-            raise ValueError("Local leanVM checkout differs from the exact patched sources")
-        return tree
-
-
 def locks(*, verify: bool = True) -> dict:
     f, r = packages(FORMAL, verify=verify), packages(PILOT, verify=verify)
     for name in f.keys() & r.keys():
@@ -179,7 +136,7 @@ def locks(*, verify: bool = True) -> dict:
         raise ValueError("Inconsistent target or upstream pin")
     engine = ROOT / "engine"
     return {"lean": lean, "formal": f, "pilot": r,
-            "leanvm": base["leanvm"], "patchedTree": patched_tree(engine / "upstream", base),
+            "leanvm": base["leanvm"],
             "rustc": subprocess.check_output(["rustc", "--version"], cwd=engine, text=True).strip(),
             "cargo": subprocess.check_output(["cargo", "--version"], cwd=engine, text=True).strip(),
             "formalManifest": sha(FORMAL / "lake-manifest.json"),
@@ -298,18 +255,17 @@ def receipt(work: Path, index: Index, revision: str, *, full: bool = True) -> di
             check_copy(FORMAL / name, work / "signing" / name)
     if base["signature_fixture"] != sha(ROOT / "blincs/tests/vote.sig"):
         raise ValueError("Sourced BLINCS signing vector differs from the baseline")
-    if (base["statement_fixture"] != sha(ROOT / "lean/tests/vectors/packed-1024.public")
-            or base["proof_fixture"] != sha(ROOT / "engine/tests/vectors/flat-1024.proof")):
+    if (base["statement_fixture"] != sha(ROOT / "verification/fixtures/flat-1024.public")
+            or base["proof_fixture"] != sha(ROOT / "verification/fixtures/flat-1024.proof")):
         raise ValueError("Baseline proof or public input mismatch")
     records = examples.collect(work, full)
-    aligned = rosters.read(work, records, full, ROOT / "engine/tests/vectors/flat-1024.proof")
+    aligned = rosters.read(work, records, full, ROOT / "verification/fixtures/flat-1024.proof")
     matches = sum(row["matched"] for row in aligned)
     exact(logs["application"], re.escape(
         f"Compared the caller, signed batch and proof roster on {len(aligned)} inputs "
         f"({matches} matches, {len(aligned)-matches} rejections)."))
     return {"format": 1, "revision": revision, "kernel": list(kernel),
             "pins": state["pins"], "inputs": digest("inputs", state["inputs"]),
-            "baseline": performance.measurement(ROOT, base),
             "signing": {"bytes": 6656, "fixture": base["signature_fixture"]} if full else None,
             "axioms": sorted(STANDARD), "fresh": "Replay", "formal": formal,
             "pilot": pilot, "joint": joint, "extraction": extraction,

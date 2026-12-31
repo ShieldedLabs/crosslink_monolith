@@ -188,6 +188,6 @@ Each extra pair of input paths produces another output line.
 
 ```sh
 target/release/examples/roster \
-  ../../lean/tests/vectors/packed-1024.public \
-  ../../engine/tests/vectors/flat-1024.proof
+  ../../verification/fixtures/flat-1024.public \
+  ../../verification/fixtures/flat-1024.proof
 ```

@@ -11,6 +11,7 @@ from urllib.parse import quote
 import webbrowser
 
 import verify
+import human_review
 
 
 class Sources:
@@ -165,8 +166,7 @@ def catalogue(report=None, all_reports=False):
         item = entries[data["property"]["id"]]
         if all_reports and path.stem != item["id"]:
             raise ValueError(f"Unexpected property in {path}")
-        # A commit of the exact checked files does not invalidate the run.
-        # The fingerprint covers all consensus sources used by these suites.
+        # Match checked input bytes across commits, including uncommitted changes.
         data["matches"] = data["stable"] and data["digest"] == digest
         item["report"] = {key: data[key] for key in
                           ("started", "head", "dirty", "tier", "passed", "matches", "checks")}
@@ -194,7 +194,9 @@ def catalogue(report=None, all_reports=False):
     review_links(entries)
     guides = tomllib.loads((verify.ROOT / "formal/explainers.toml").read_text(encoding="utf-8"))
     attach_explainers(entries, sources, guides)
-    return dict(head=head, entries=list(entries.values()), order=order)
+    return dict(head=head, entries=list(entries.values()), order=order,
+                human_reviews=human_review.review_summary(root=verify.ROOT),
+                human_review_history=human_review.load_reviews(root=verify.ROOT))
 
 
 def render(data):

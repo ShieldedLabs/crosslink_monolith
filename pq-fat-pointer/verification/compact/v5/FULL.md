@@ -1,53 +1,43 @@
 # Full verification of two flat certificates
 
-The parent proves the complete v5 verifier twice. A relay receives two public flat proofs and their ordered statements. It never needs raw signatures or signing history. The final verifier takes **one parent proof**, **two ordered public statements** and the expected configuration. Each statement is 238 bytes. Report the full parent certificate length and the 476 bytes of public input separately. An externally supplied roster commitment is part of each statement.
+A relay receives two flat v5 certificates and their ordered public
+statements. A recipient checks one parent against those same statements
+and the expected configuration. Each child must pass its own strict quorum.
+The parent conveys neither child packet to the recipient.
 
 ## What the circuit must enforce
 
-1. Check each flat frame and public statement independently, including the enabled profile, lengths, bounds and full consumption. Each private input includes the explicit roster and all hints. No private input reference flag is needed.
-2. For each child, check every key, weight, signer bit, strict quorum and roster digest. Repeating a vote remains permitted, with no pooling of stake. Each TFC and signer set must correspond to the same ordered public statement the caller checked.
-3. Recompute all transcript operations, including the input digest, all challenges and grinding checks. Enforce BLAKE3 compression, chaining, domain separation, byte and field conversions, all commitment queries, authentication paths, repetitions and zero padding.
-4. Enforce the standalone algebra, including gates, signature wiring, packing, row checks and terminal equalities. A host acceptance flag never satisfies a constraint by itself. All obligations must bind to the same two private inputs.
-5. Verify the parent with no child reductions, proofs, rosters, hints, raw signatures or child replay. Check its own frame, public binding, commitment, transcript, constraints and final opening. Record a failed generation attempt even if retrying succeeds.
+For each child, bind the exact statement to the roster, signer selection,
+hints and proof suffix. Enforce standalone framing, transcript and equations,
+including authentication of sampled rows and exact input consumption. The
+parent binds the two checks in order and verifies its own final opening.
 
 ## Reusable verifier relation
 
-[FullPair.lean](FullPair.lean) separates the public ordered pair from two private flat proofs. [The translated Rust entry point](RustRoster.lean) is a relay-side reference for the relation. It checks both children on their original bytes. It is never used as evidence of a constraint being enforced by the parent.
+[FullPair.lean](FullPair.lean) defines `Child`, `Relation` and `Claim`.
+Review `claim_iff` for the equivalence with normalized private witnesses and
+`translated` for the conditional correspondence of the extracted relay
+reference. The [named-roster audit](named-roster/README.md) gives the current
+standalone verifier correspondence and its execution assumptions.
 
-| Statement | What to review |
-| --- | --- |
-| [`Child`, `Relation` and `Claim`](declarations.txt#L292) | Each independent standalone verification under the same expected configuration. No child proof is needed to express the final public claim. |
-| `ordered`, `lengths`, `both_admitted` | Injectivity of raw concatenation for equal-length statements, exact child caps and separate ordered admissions against caller-selected chain contexts. Digest binding is a separate requirement. |
-| `child_opening`, `Opening.serializable`, `claim_iff` | Equivalence to normalized witnesses, including serialization, full transcript consumption, both sets of equations and size bounds. This establishes the target for a circuit implementation. |
-| `translated` and `mixed` | Equivalence to the extracted Rust pair checker, conditional on the [transcript and algebra contracts](declarations.txt#L114). The executable Lean backend satisfies both. Their native Rust proofs are still open. |
+## Proof transport
 
-Read the [complete statements](declarations.txt#L278) and [proofs](FullPair.lean) together. The existence of an opening is insufficient by itself to establish aggregate unforgeability.
+[TapeCursor.lean](TapeCursor.lean) relates the single unread window to the
+reference split cursor under the trace's front-budget premise. The
+[transcript audit](NONCE.md) locates the proofs for truncation, ordered reads
+and the use of the original suffix in both native passes.
 
-## Roster hash in the relay
+## Native observation records
 
-The [portable verifier](../../../engine/compact/src/lib.rs) computes the commitment itself before reading the transcript. [The compression proof](StandardMix.lean) covers the low eight output words for arbitrary block words, key, length, counter and flags. [Byte conversion and derive-key](StandardBlock.lean) cover each single-block call. [The two roster domains](StandardRoster.lean) bind the exact row bytes or ordered pair of child digests. Together these [discharge the roster hash assumptions](declarations.txt#L471) of the [tree traversal](RosterTree.lean). Every input reaching that step has already passed the admission checks.
-
-This result covers the translated Rust implementation used by the flat verifier. Correspondence of the parent circuit’s hash constraints and the native transcript has to be established independently.
+The [storage diagnostic](cases/storage.sh) compares complete observation
+records from both native passes and an independent Lean reader. The
+[expected records](cases/storage.sha256) are test evidence.
 
 ## Recipient checks
 
-[FullParent.lean](FullParent.lean) checks the actual [portable parent interface](../../../engine/compact/src/lib.rs) translated by Charon and Aeneas. The [native verifier](../../../engine/src/flat/full/mod.rs) supplies the cryptographic body callback. The independent Lean envelope accepts exactly two 238-byte statements, the expected `CLBFULL6` profile and a nonempty body within the 1 MiB total limit. The child packets never cross this interface.
-
-| Declarations | What is checked |
-| --- | --- |
-| [`profile`, `Accepts`, `Law`](declarations.txt#L351) | The marker, complete suffix, size bounds and the precise remaining body premise. |
-| `translated_payload`, `translated` | Every representable input either fails framing or passes the entire body with the statements in the original order. Only the body contract can establish cryptographic acceptance and exact internal consumption. |
-| `translated_for`, `pinned_children` | Each expected context and optional bitmap restriction is enforced independently. If the two-child claim holds, each child then meets its own standalone caller policy. This conditional theorem does not derive the claim from the parent body. |
-| `lengths` | Every accepted parent supplies exactly 476 bytes of public statements, in addition to its bounded packet. |
-
-[Framing tests](../../../engine/tests/parent_frame.rs) check the marker, length boundaries and both signer policies. A test backend panics if invalid framing reaches it. The [full integration run](../../recursion/full/check.sh) checks the native implementation separately against three expected parent files, including two independently signed 1,024-signer votes.
-
-## Evidence boundaries
-
-The [v3](../../recursion/README.md) and [v5](README.md) partial WHIR merges are intermediate baselines. Both expose reductions and require child checks at the recipient. Their size figures do not measure full recursion. A circuit witness is private to the computation in the sense that the recipient need not supply it. The protocol has no zero-knowledge requirement.
-
-[REC-01 through REC-14](../../recursion/REVIEW.md) track requirements and pending audits. Full recursion inherits the flat completeness and security requirements. Statement validity, honest attribution, soundness of the commitment and proof system, security against classical and quantum adversaries, and correct compiler and hardware execution are separate questions. Extraction is optional as a proof technique.
-
-## Deferred design bookmark
-
-How should full recursion verify an arbitrary number of fat pointers? This question is deferred. No future tree shape, fan-in, public-input encoding or recursive child format has been chosen. Keep the single-child relation reusable. The current work covers exactly two flat proofs.
+[FullParent.lean](FullParent.lean) relates the portable parent frame and
+caller policies to the reference envelope. Review `translated_for` and
+`pinned_children` for the ordered statements and per-child bitmap policies.
+The theorem assumes the body verification contract. The
+[full-parent review](../../recursion/full/REVIEW.md) tracks correspondence
+of that body to the circuit.

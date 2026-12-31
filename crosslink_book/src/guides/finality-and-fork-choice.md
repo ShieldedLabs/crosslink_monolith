@@ -75,7 +75,7 @@ graph TD
 
 Starting from `H = P10`:
 
-1. The fat pointer of `P10` cites `S6`. Bounded Tendermint decides each BFT block on its own, and the fat pointer carries the signatures of that decision, so the cited block is decided and `LF(P10) = S6`.
+1. The fat pointer of `P10` cites `S6`. Tenderlink decides each BFT block on its own, and the fat pointer carries the signatures of that decision, so the cited block is decided and `LF(P10) = S6`.
 2. `S6.headers = [P6, P7, P8]`, deepest first. Its snapshot is the parent of `headers[0]`: `snapshot(S6) = parent(P6) = P5`.
 3. `prune_sigma(P10)` drops the newest `sigma` blocks: `P7` when `sigma = 3`.
 4. The candidate is the last common ancestor of those two blocks:

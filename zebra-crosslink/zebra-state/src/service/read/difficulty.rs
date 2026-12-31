@@ -5,7 +5,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 
 use zebra_chain::{
-    block::{self, Block, Hash, Height},
+    block::{self, Hash, Height},
     history_tree::HistoryTree,
     parameters::{Network, NetworkUpgrade},
     serialization::{DateTime32, Duration32},
@@ -14,13 +14,13 @@ use zebra_chain::{
 
 use crate::{
     service::{
-        any_ancestor_blocks,
         block_iter::any_chain_ancestor_iter,
         check::{
+            self, block_commitment_is_valid_for_chain_history,
             difficulty::{
-                BLOCK_MAX_TIME_SINCE_MEDIAN, POW_ADJUSTMENT_BLOCK_SPAN, POW_MEDIAN_BLOCK_SPAN,
+                pow_adjustment_block_span, BLOCK_MAX_TIME_SINCE_MEDIAN, POW_MEDIAN_BLOCK_SPAN,
             },
-            AdjustedDifficulty,
+            difficulty_threshold_and_time_are_valid, AdjustedDifficulty,
         },
         finalized_state::ZebraDb,
         read::{
@@ -43,7 +43,7 @@ pub fn get_block_template_chain_info(
     network: &Network,
 ) -> Result<GetBlockTemplateChainInfo, BoxError> {
     let mut best_relevant_chain_and_history_tree_result =
-        best_relevant_chain_and_history_tree(non_finalized_state, db);
+        best_relevant_chain_and_history_tree(non_finalized_state, db, network);
 
     // Retry the finalized state query if it was interrupted by a finalizing block.
     //
@@ -54,19 +54,35 @@ pub fn get_block_template_chain_info(
         }
 
         best_relevant_chain_and_history_tree_result =
-            best_relevant_chain_and_history_tree(non_finalized_state, db);
+            best_relevant_chain_and_history_tree(non_finalized_state, db, network);
     }
 
     let (best_tip_height, best_tip_hash, best_relevant_chain, best_tip_history_tree) =
         best_relevant_chain_and_history_tree_result?;
 
-    Ok(difficulty_time_and_history_tree(
+    let chain_value_pools = {
+        let (_, tip_hash, chain_value_pools) =
+            read::find::tip_with_value_balance(non_finalized_state.best_chain(), db)?
+                .ok_or("Zebra's state is empty, wait until it syncs to the chain tip")?;
+
+        if tip_hash != best_tip_hash {
+            return Err("Zebra is committing too many blocks to the state, \
+                        wait until it syncs to the chain tip"
+                .into());
+        }
+
+        chain_value_pools
+    };
+
+    difficulty_time_and_history_tree(
         best_relevant_chain,
         best_tip_height,
         best_tip_hash,
         network,
         best_tip_history_tree,
-    ))
+        chain_value_pools,
+        DateTime32::now_dilated(),
+    )
 }
 
 /// Accepts a `non_finalized_state`, [`ZebraDb`], `num_blocks`, and a block hash to start at.
@@ -138,7 +154,7 @@ pub fn solution_rate(
 /// Do a consistency check by checking the finalized tip before and after all other database
 /// queries.
 ///
-/// Returns the best chain tip, recent blocks in reverse height order from the tip,
+/// Returns the best chain tip, recent header difficulties and times in reverse height order,
 /// and the tip history tree.
 /// Returns an error if the tip obtained before and after is not the same.
 ///
@@ -148,17 +164,33 @@ pub fn solution_rate(
 fn best_relevant_chain_and_history_tree(
     non_finalized_state: &NonFinalizedState,
     db: &ZebraDb,
-) -> Result<(Height, block::Hash, Vec<Arc<Block>>, Arc<HistoryTree>), BoxError> {
+    network: &Network,
+) -> Result<
+    (
+        Height,
+        block::Hash,
+        Vec<(CompactDifficulty, DateTime<Utc>)>,
+        Arc<HistoryTree>,
+    ),
+    BoxError,
+> {
     let state_tip_before_queries = read::best_tip(non_finalized_state, db).ok_or_else(|| {
         BoxError::from("Zebra's state is empty, wait until it syncs to the chain tip")
     })?;
 
-    let best_relevant_chain =
-        any_ancestor_blocks(non_finalized_state, db, state_tip_before_queries.1);
-    let best_relevant_chain: Vec<_> = best_relevant_chain
-        .into_iter()
-        .take(POW_ADJUSTMENT_BLOCK_SPAN)
-        .collect();
+    // The candidate block is the one after the tip, and ZIP 218 makes the span depend on its
+    // height, so only fetch as many headers as that height actually needs.
+    let candidate_height = state_tip_before_queries.0.next()?;
+    let block_span = pow_adjustment_block_span(network, candidate_height);
+
+    let best_relevant_chain = any_chain_ancestor_iter::<block::Header>(
+        non_finalized_state,
+        db,
+        state_tip_before_queries.1,
+    )
+    .take(block_span)
+    .map(|header| (header.difficulty_threshold, header.time))
+    .collect::<Vec<_>>();
 
     if best_relevant_chain.is_empty() {
         return Err("missing genesis block, wait until it is committed".into());
@@ -188,70 +220,148 @@ fn best_relevant_chain_and_history_tree(
     ))
 }
 
-/// Returns the [`GetBlockTemplateChainInfo`] for the supplied `relevant_chain`, tip, `network`,
-/// and `history_tree`.
+/// Checks that `header` at `height` is a direct child of the best tip, and that its difficulty
+/// threshold and time are valid in that context.
 ///
-/// The `relevant_chain` has recent blocks in reverse height order from the tip.
+/// Returns the history tree of the best tip, which is the parent of the candidate block.
+/// This does not check the header's proof of work.
+pub fn check_best_tip_header(
+    non_finalized_state: &NonFinalizedState,
+    db: &ZebraDb,
+    network: &Network,
+    header: &block::Header,
+    height: Height,
+) -> Result<Arc<HistoryTree>, BoxError> {
+    let extends_tip = |tip_height: Height, tip_hash: block::Hash| {
+        header.previous_block_hash == tip_hash && tip_height.next().ok() == Some(height)
+    };
+
+    // Reject a header that doesn't extend the best tip before loading the blocks for the
+    // difficulty adjustment and the history tree. Peers send these headers, and most stale ones
+    // stop here.
+    if read::best_tip(non_finalized_state, db)
+        .is_some_and(|(tip_height, tip_hash)| !extends_tip(tip_height, tip_hash))
+    {
+        return Err("header does not extend the committed best tip".into());
+    }
+
+    // The finalized tip can change between the two reads, so check the loaded tip as well.
+    let (tip_height, tip_hash, relevant_data, history_tree) =
+        best_relevant_chain_and_history_tree(non_finalized_state, db, network)?;
+
+    if !extends_tip(tip_height, tip_hash) {
+        return Err("header does not extend the committed best tip".into());
+    }
+
+    // The difficulty adjustment needs a representable time, and its work calculation needs a
+    // valid threshold. Peers control both fields.
+    if header.difficulty_threshold.to_work().is_none() || DateTime32::try_from(header.time).is_err()
+    {
+        return Err("header has an invalid difficulty threshold or time".into());
+    }
+
+    difficulty_threshold_and_time_are_valid(
+        header.difficulty_threshold,
+        AdjustedDifficulty::new_from_header_time(header.time, tip_height, network, relevant_data),
+    )?;
+
+    Ok(history_tree)
+}
+
+/// Checks that `block` is an NU5 or later direct child of the best tip, and that its header commits
+/// to the best tip's chain history and to the block's own authorizing data.
+///
+/// This does not check the block's proof of work, Merkle root, or transactions.
+pub fn check_best_tip_block_commitments(
+    non_finalized_state: &NonFinalizedState,
+    db: &ZebraDb,
+    network: &Network,
+    block: Arc<block::Block>,
+) -> Result<(), BoxError> {
+    let height = block
+        .coinbase_height()
+        .ok_or("block has no coinbase height")?;
+
+    // Earlier blocks do not commit to their transactions' authorizing data.
+    if NetworkUpgrade::current(network, height) < NetworkUpgrade::Nu5 {
+        return Err("block is before the NU5 block commitments".into());
+    }
+
+    let history_tree =
+        check_best_tip_header(non_finalized_state, db, network, &block.header, height)?;
+
+    check::fat_pointer_is_null_where_unbindable(&block, network)?;
+    // The header also commits to the certificate citation that follows it, so the check needs the
+    // PoW certificate history up to this block.
+    let parent_hash = block.header.previous_block_hash;
+    let parent = non_finalized_state
+        .chain_iter()
+        .find_map(|chain| chain.block(parent_hash.into()));
+    let pointer_history = check::pow_history(
+        db,
+        parent,
+        parent_hash,
+        &block.fat_pointer_to_tfc,
+        check::PointerSource::Live(&crate::new_network::bft::bft_chain().read().unwrap()),
+    )?;
+
+    block_commitment_is_valid_for_chain_history(block, network, &history_tree, &pointer_history)?;
+
+    Ok(())
+}
+
+/// Returns the [`GetBlockTemplateChainInfo`] for the supplied `relevant_data`, tip, `network`,
+/// `history_tree`, and captured local time `now`, or an error if no valid timestamp is available.
+///
+/// The `relevant_data` has header difficulties and times in reverse height order from the tip.
 ///
 /// See [`get_block_template_chain_info()`] for details.
 fn difficulty_time_and_history_tree(
-    relevant_chain: Vec<Arc<Block>>,
+    relevant_data: Vec<(CompactDifficulty, DateTime<Utc>)>,
     tip_height: Height,
     tip_hash: block::Hash,
     network: &Network,
     history_tree: Arc<HistoryTree>,
-) -> GetBlockTemplateChainInfo {
-    let relevant_data: Vec<(CompactDifficulty, DateTime<Utc>)> = relevant_chain
-        .iter()
-        .map(|block| (block.header.difficulty_threshold, block.header.time))
-        .collect();
-
-    let cur_time = DateTime32::now_dilated();
-
+    chain_value_pools: zebra_chain::value_balance::ValueBalance<zebra_chain::amount::NonNegative>,
+    now: DateTime32,
+) -> Result<GetBlockTemplateChainInfo, BoxError> {
     // > For each block other than the genesis block , nTime MUST be strictly greater than
     // > the median-time-past of that block.
     // https://zips.z.cash/protocol/protocol.pdf#blockheader
     let median_time_past = calculate_median_time_past(
-        relevant_chain
+        relevant_data
             .iter()
             .take(POW_MEDIAN_BLOCK_SPAN)
-            .cloned()
+            .map(|(_, time)| *time)
             .collect(),
     );
 
     let min_time = median_time_past
         .checked_add(Duration32::from_seconds(1))
-        .expect("a valid block time plus a small constant is in-range");
+        .ok_or("median-time-past leaves no representable block timestamp")?;
 
-    // > For each block at block height 2 or greater on Mainnet, or block height 653606 or greater on Testnet, nTime
-    // > MUST be less than or equal to the median-time-past of that block plus 90 * 60 seconds.
-    //
-    // We ignore the height as we are checkpointing on Canopy or higher in Mainnet and Testnet.
-    let max_time = median_time_past
-        .checked_add(Duration32::from_seconds(BLOCK_MAX_TIME_SINCE_MEDIAN))
-        .expect("a valid block time plus a small constant is in-range");
-
-    // The max block time rule is only enforced on Testnet at height >= 653_606.
-    // For a fresh testnet starting from an old genesis block, clamping to max_time
-    // would trap timestamps in the past (advancing only 90 min per block).
-    let next_block_height = Height(tip_height.0 + 1);
-    let max_time = if network.is_max_block_time_enforced(next_block_height) {
-        max_time
+    // The context-free local-clock bound applies independently of the network's MTP rule.
+    let max_time = now.saturating_add(Duration32::from_hours(2));
+    let candidate_height = (tip_height + 1).ok_or("next block height is out of range")?;
+    let max_time = if network.is_max_block_time_enforced(candidate_height) {
+        max_time.min(
+            median_time_past.saturating_add(Duration32::from_seconds(BLOCK_MAX_TIME_SINCE_MEDIAN)),
+        )
     } else {
-        max_time.max(cur_time)
+        max_time
     };
 
-    // On Regtest, real time is far ahead of the chain's median-time-past (a fresh
-    // chain starts from the 2011-era genesis), so clamping `now()` to the valid
-    // range pins every mined block to `max_time` (median-time-past + 90 minutes),
-    // making chain time race ~90 minutes per block. That quickly outruns a
-    // following zcashd sidecar's acceptable block-time window and stalls its sync.
-    // Match zcashd's regtest behaviour by advancing block time minimally instead,
-    // keeping mined timestamps tightly clustered just above the median-time-past.
+    if min_time > max_time {
+        return Err("median-time-past is too far ahead of the local clock".into());
+    }
+
+    // Match zcashd's Regtest behavior by advancing time minimally rather than jumping
+    // from the historical genesis timestamp to the wall clock. This keeps mined
+    // timestamps tightly clustered just above the median-time-past.
     let cur_time = if network.is_regtest() {
         min_time
     } else {
-        cur_time.clamp(min_time, max_time)
+        now.clamp(min_time, max_time)
     };
 
     // Now that we have a valid time, get the difficulty for that time.
@@ -263,7 +373,7 @@ fn difficulty_time_and_history_tree(
     );
     let expected_difficulty = difficulty_adjustment.expected_difficulty_threshold();
 
-    let mut result = GetBlockTemplateChainInfo {
+    Ok(GetBlockTemplateChainInfo {
         tip_hash,
         tip_height,
         chain_history_root: history_tree.hash(),
@@ -271,321 +381,6 @@ fn difficulty_time_and_history_tree(
         cur_time,
         min_time,
         max_time,
-    };
-
-    adjust_difficulty_and_time_for_testnet(&mut result, network, tip_height, relevant_data);
-
-    result
-}
-
-/// Adjust the difficulty and time for the testnet minimum difficulty rule.
-///
-/// The `relevant_data` has recent block difficulties and times in reverse order from the tip.
-fn adjust_difficulty_and_time_for_testnet(
-    result: &mut GetBlockTemplateChainInfo,
-    network: &Network,
-    previous_block_height: Height,
-    relevant_data: Vec<(CompactDifficulty, DateTime<Utc>)>,
-) {
-    if network == &Network::Mainnet {
-        return;
-    }
-
-    // On testnet, changing the block time can also change the difficulty,
-    // due to the minimum difficulty consensus rule:
-    // > if the block time of a block at height `height ≥ 299188`
-    // > is greater than 6 * PoWTargetSpacing(height) seconds after that of the preceding block,
-    // > then the block is a minimum-difficulty block.
-    //
-    // The max time is always a minimum difficulty block, because the minimum difficulty
-    // gap is 6 * PoWTargetSpacing, but the maximum gap is 90 minutes. This means that testnet
-    // blocks have two valid time ranges with different difficulties. With this fork's
-    // post-Blossom spacing of 25s the gap is 2m30s (upstream's 75s spacing gives 7m30s):
-    // * 1s - 2m30s: standard difficulty
-    // * 2m31s - 90m: minimum difficulty
-    //
-    // In rare cases, this could make some testnet miners produce invalid blocks,
-    // if they use the full 90 minute time gap in the consensus rules.
-    // (The zcashd getblocktemplate RPC reference doesn't have a max_time field,
-    // so there is no standard way of telling miners that the max_time is smaller.)
-    //
-    // So Zebra adjusts the min or max times to produce a valid time range for the difficulty.
-    // There is still a small chance that miners will produce an invalid block, if they are
-    // just below the max time, and don't check it.
-
-    // The tip is the first relevant data block, because they are in reverse order.
-    let previous_block_time = relevant_data.first().expect("has at least one block").1;
-    let previous_block_time: DateTime32 = previous_block_time
-        .try_into()
-        .expect("valid blocks have in-range times");
-
-    let Some(minimum_difficulty_spacing) =
-        NetworkUpgrade::minimum_difficulty_spacing_for_height(network, previous_block_height)
-    else {
-        // Returns early if the testnet minimum difficulty consensus rule is not active
-        return;
-    };
-
-    let minimum_difficulty_spacing: Duration32 = minimum_difficulty_spacing
-        .try_into()
-        .expect("small positive values are in-range");
-
-    // The first minimum difficulty time is strictly greater than the spacing.
-    let std_difficulty_max_time = previous_block_time
-        .checked_add(minimum_difficulty_spacing)
-        .expect("a valid block time plus a small constant is in-range");
-    let min_difficulty_min_time = std_difficulty_max_time
-        .checked_add(Duration32::from_seconds(1))
-        .expect("a valid block time plus a small constant is in-range");
-
-    // Offer a minimum-difficulty template only once `cur_time` is strictly past
-    // `previous_block_time + 6 * PoWTargetSpacing` (the latest time a standard-difficulty
-    // block may use; a minimum-difficulty block's time must be strictly greater).
-    //
-    // A minimum-difficulty block is only consensus-valid if its time is more than
-    // `6 * PoWTargetSpacing` after the previous block. Switching to a minimum-difficulty template
-    // before `cur_time` has reached that point would require clamping `cur_time` up to `min_time`,
-    // i.e. future-dating the block timestamp ahead of real time purely to obtain minimum difficulty.
-    //
-    // Zebra used to do this, switching 2 * PoWTargetSpacing early, via a former
-    // `EXTRA_TIME_TO_MINE_A_BLOCK` constant. On a chain with any sustained hashrate, that
-    // behaviour produced a stream of future-dated minimum-difficulty blocks, each of which
-    // sharply reduced the difficulty (the difficulty average is over targets and includes
-    // minimum-difficulty blocks), depressing the difficulty far below equilibrium. See
-    // <https://github.com/zcash/zips/issues/1321>.
-    //
-    // This does not change the underlying difficulty averaging: a genuine gap of more than
-    // `6 * PoWTargetSpacing` still yields a minimum-difficulty block that reduces the difficulty.
-    // It only stops Zebra from proactively generating such blocks by future-dating timestamps.
-    //
-    // `cur_time` was already clamped into `[min_time, max_time]` by the caller
-    // (`difficulty_time_and_history_tree`); we don't restore the un-clamped `now` before
-    // choosing standard vs. minimum difficulty below, because whichever way that clamp
-    // moved `cur_time`, the outcome is benign:
-    // - clamped up to `min_time`: more likely a minimum-difficulty block, which makes
-    //   mining easier;
-    // - clamped down to `max_time`: almost always a minimum-difficulty block.
-    if result.cur_time <= std_difficulty_max_time {
-        // Standard difficulty: the cur and max time need to exclude min difficulty blocks
-
-        // The maximum time can only be decreased, and only as far as min_time.
-        // The old minimum is still required by other consensus rules.
-        result.max_time = std_difficulty_max_time.clamp(result.min_time, result.max_time);
-
-        // The current time only needs to be decreased if the max_time decreased past it.
-        // Decreasing the current time can't change the difficulty.
-        result.cur_time = result.cur_time.clamp(result.min_time, result.max_time);
-    } else {
-        // Minimum difficulty: the min and cur time need to exclude std difficulty blocks
-
-        // The minimum time can only be increased, and only as far as max_time.
-        // The old maximum is still required by other consensus rules.
-        result.min_time = min_difficulty_min_time.clamp(result.min_time, result.max_time);
-
-        // The current time only needs to be increased if the min_time increased past it.
-        result.cur_time = result.cur_time.clamp(result.min_time, result.max_time);
-
-        // And then the difficulty needs to be updated for cur_time.
-        result.expected_difficulty = AdjustedDifficulty::new_from_header_time(
-            result.cur_time.into(),
-            previous_block_height,
-            network,
-            relevant_data.iter().cloned(),
-        )
-        .expected_difficulty_threshold();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    //! Unit tests for the Testnet minimum-difficulty template adjustment. They construct the
-    //! [`GetBlockTemplateChainInfo`] and block context with fixed times, exercising
-    //! `adjust_difficulty_and_time_for_testnet` deterministically without reading the real
-    //! clock (the `DateTime32::now()` call lives only in its caller).
-
-    use super::*;
-    use zebra_chain::parameters::POST_BLOSSOM_POW_TARGET_SPACING as SPACING;
-    use zebra_chain::work::difficulty::ParameterDifficulty as _;
-
-    // A Testnet height at which the minimum-difficulty rule is active (>= 299188) and the
-    // target spacing is the post-Blossom one, so the minimum-difficulty gap is 6 * SPACING
-    // (150s at this fork's 25s spacing). Derived from the constant rather than written out,
-    // so lowering the block time again can't leave these tests asserting the wrong boundary.
-    const ACTIVE_HEIGHT: Height = Height(2_000_000);
-    const PREV: u32 = 1_600_000_000;
-    const GAP: u32 = 6 * SPACING;
-
-    /// Stock Testnet, with FeaturenetUpgrade2 moved above every other upgrade and above the
-    /// candidate block at `ACTIVE_HEIGHT + 1`, and FeaturenetUpgrade3 and FeaturenetUpgrade4, which must follow it,
-    /// unscheduled. Stock Testnet schedules FeaturenetUpgrade2 below the minimum-difficulty
-    /// start height, and no block is exempt from then on, so the rule under test never applies
-    /// there.
-    fn testnet_with_minimum_difficulty() -> Network {
-        use zebra_chain::parameters::testnet;
-
-        let stock = Network::new_default_testnet();
-        let Network::Testnet(stock_params) = &stock else {
-            unreachable!("the default testnet is a Testnet");
-        };
-        let mut heights = testnet::ConfiguredActivationHeights::from(stock_params.activation_heights());
-        let last_scheduled = stock_params.activation_heights().keys().last().expect("Testnet has upgrades").0;
-        heights.featurenet_upgrade_2 = Some(last_scheduled.max(ACTIVE_HEIGHT.0 + 1) + 1);
-        heights.featurenet_upgrade_3 = None;
-        heights.featurenet_upgrade_4 = None;
-        testnet::Parameters::build()
-            .with_activation_heights(heights)
-            .expect("valid activation heights")
-            .to_network()
-            .expect("valid parameters")
-    }
-
-    /// Recent block difficulties and times in reverse order from the tip, with the most
-    /// recent (first) block time equal to `PREV`. The difficulty thresholds are irrelevant
-    /// to the minimum-difficulty rule under test.
-    fn recent_block_data(network: &Network) -> Vec<(CompactDifficulty, DateTime<Utc>)> {
-        let threshold = network.target_difficulty_limit().to_compact();
-        (0..POW_ADJUSTMENT_BLOCK_SPAN)
-            .map(|i| (threshold, DateTime32::from(PREV - i as u32).into()))
-            .collect()
-    }
-
-    /// A [`GetBlockTemplateChainInfo`] with candidate time `cur_time` and a wide
-    /// `[min_time, max_time]` window around `PREV`, so the only clamping under test comes
-    /// from the minimum-difficulty adjustment. `expected_difficulty` starts at a sentinel.
-    fn chain_info(cur_time: u32) -> GetBlockTemplateChainInfo {
-        GetBlockTemplateChainInfo {
-            tip_hash: Hash([0; 32]),
-            tip_height: Height(0),
-            chain_history_root: None,
-            expected_difficulty: CompactDifficulty::default(),
-            cur_time: DateTime32::from(cur_time),
-            min_time: DateTime32::from(PREV - 100),
-            max_time: DateTime32::from(PREV + BLOCK_MAX_TIME_SINCE_MEDIAN),
-        }
-    }
-
-    /// A candidate time inside the old "eager" window (the `2 * SPACING` before `PREV + GAP`,
-    /// which is `PREV + 100 .. PREV + 150` at 25s spacing) must stay standard-difficulty and
-    /// must not be future-dated. Zebra used to switch this to a minimum-difficulty template
-    /// with `cur_time` clamped up to `PREV + GAP + 1`.
-    #[test]
-    fn eager_window_stays_standard_difficulty_and_is_not_future_dated() {
-        let network = testnet_with_minimum_difficulty();
-        let cur = PREV + GAP - SPACING;
-        let mut result = chain_info(cur);
-
-        adjust_difficulty_and_time_for_testnet(
-            &mut result,
-            &network,
-            ACTIVE_HEIGHT,
-            recent_block_data(&network),
-        );
-
-        // Still standard difficulty: expected_difficulty left untouched (sentinel unchanged).
-        assert_eq!(result.expected_difficulty, CompactDifficulty::default());
-        // Not future-dated: cur_time unchanged, still before the consensus threshold.
-        assert_eq!(result.cur_time, DateTime32::from(cur));
-        // max_time clamped down to the standard-difficulty boundary (PREV + GAP).
-        assert_eq!(result.max_time, DateTime32::from(PREV + GAP));
-    }
-
-    /// A candidate time strictly past `PREV + GAP` switches to a minimum-difficulty template.
-    #[test]
-    fn past_the_threshold_switches_to_minimum_difficulty() {
-        let network = testnet_with_minimum_difficulty();
-        let cur = PREV + GAP + 2 * SPACING;
-        let mut result = chain_info(cur);
-
-        adjust_difficulty_and_time_for_testnet(
-            &mut result,
-            &network,
-            ACTIVE_HEIGHT,
-            recent_block_data(&network),
-        );
-
-        // Minimum difficulty: expected_difficulty recomputed to the PoWLimit.
-        assert_eq!(
-            result.expected_difficulty,
-            network.target_difficulty_limit().to_compact()
-        );
-        // min_time raised to PREV + GAP + 1; cur_time is already past it, so it is unchanged.
-        assert_eq!(result.min_time, DateTime32::from(PREV + GAP + 1));
-        assert_eq!(result.cur_time, DateTime32::from(cur));
-    }
-
-    /// The gap is a strict `>`: exactly `PREV + GAP` is standard, `PREV + GAP + 1` is minimum.
-    #[test]
-    fn threshold_is_inclusive_for_standard_difficulty() {
-        let network = testnet_with_minimum_difficulty();
-
-        let mut at_threshold = chain_info(PREV + GAP);
-        adjust_difficulty_and_time_for_testnet(
-            &mut at_threshold,
-            &network,
-            ACTIVE_HEIGHT,
-            recent_block_data(&network),
-        );
-        assert_eq!(
-            at_threshold.expected_difficulty,
-            CompactDifficulty::default()
-        );
-
-        let mut past_threshold = chain_info(PREV + GAP + 1);
-        adjust_difficulty_and_time_for_testnet(
-            &mut past_threshold,
-            &network,
-            ACTIVE_HEIGHT,
-            recent_block_data(&network),
-        );
-        assert_eq!(
-            past_threshold.expected_difficulty,
-            network.target_difficulty_limit().to_compact()
-        );
-    }
-
-    /// The adjustment only applies to test networks: on Mainnet it is a no-op.
-    #[test]
-    fn mainnet_is_a_no_op() {
-        let network = Network::Mainnet;
-        let cur = PREV + GAP - SPACING;
-        let mut result = chain_info(cur);
-
-        adjust_difficulty_and_time_for_testnet(
-            &mut result,
-            &network,
-            ACTIVE_HEIGHT,
-            recent_block_data(&network),
-        );
-
-        assert_eq!(result.expected_difficulty, CompactDifficulty::default());
-        assert_eq!(result.cur_time, DateTime32::from(cur));
-        assert_eq!(result.min_time, DateTime32::from(PREV - 100));
-        assert_eq!(
-            result.max_time,
-            DateTime32::from(PREV + BLOCK_MAX_TIME_SINCE_MEDIAN)
-        );
-    }
-
-    /// Below `TESTNET_MINIMUM_DIFFICULTY_START_HEIGHT` (299188) the rule is inactive, so the
-    /// adjustment is a no-op even on Testnet.
-    #[test]
-    fn below_start_height_is_a_no_op() {
-        let network = testnet_with_minimum_difficulty();
-        let cur = PREV + GAP - SPACING;
-        let mut result = chain_info(cur);
-
-        adjust_difficulty_and_time_for_testnet(
-            &mut result,
-            &network,
-            Height(100_000),
-            recent_block_data(&network),
-        );
-
-        assert_eq!(result.expected_difficulty, CompactDifficulty::default());
-        assert_eq!(result.cur_time, DateTime32::from(cur));
-        assert_eq!(
-            result.max_time,
-            DateTime32::from(PREV + BLOCK_MAX_TIME_SINCE_MEDIAN)
-        );
-    }
+        chain_value_pools,
+    })
 }

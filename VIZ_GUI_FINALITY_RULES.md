@@ -109,11 +109,11 @@ Deciding this decides what `LF` means in the GUI, since `LF` is
 the general case still deserves a way to be shown — a configurable lag would let one scene
 demonstrate both.
 
-### 2.3 σ is hardcoded
+### 2.3 σ is the production value
 
-`apply_viz_op` uses `const TMP_SIGMA: u64 = 3`. It happens to equal
-`PROTOTYPE_PARAMETERS.bc_confirmation_depth_sigma`, so nothing is wrong today, but the
-parameters already reach `VizResponder` and should reach the GUI.
+`apply_viz_op` reads `PROTOTYPE_PARAMETERS.bc_confirmation_depth_sigma`, which is right on Nightly and
+Featurenet. A network whose config sets its own σ is drawn with the wrong one: the parameters already
+reach `VizResponder` and should reach the GUI.
 
 ### 2.4 `fin` is missing
 

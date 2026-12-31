@@ -19,11 +19,12 @@ default-run = "crosslink-wallet"
 crosslink-visualizer-link = { path = "../crosslink-visualizer-link" }
 tracing = "0.1.41"
 zebra-logging = { path = "../zebra-crosslink/zebra-logging", version = "0.1.0" }
-secp256k1 = "0.29"
+secp256k1 = "0.33"
 bip39 = "2.2.0"
 
 ripemd = "0.1"
 sha2 = "0.10"
+hex = "0.4"
 
 zcash_primitives = { path = "../librustzcash/zcash_primitives", features = ["transparent-inputs"] }
 zcash_client_backend = { path = "../librustzcash/zcash_client_backend", features = ["lightwalletd-tonic", "sync", "transparent-inputs"] }
@@ -31,30 +32,29 @@ zcash_keys = { path = "../librustzcash/zcash_keys", features = ["transparent-inp
 zcash_address = { path = "../librustzcash/components/zcash_address" }
 zcash_protocol = { path = "../librustzcash/components/zcash_protocol" }
 zcash_transparent = { path = "../librustzcash/zcash_transparent" }
-zcash_note_encryption = "0.4.1"
+zcash_note_encryption = "0.5.1"
 zcash_proofs = { path = "../librustzcash/zcash_proofs", features = ["bundled-prover"] }
 
-zip32 = { version = "0.2.1", default-features = false }
+zip32 = { version = "0.3", default-features = false }
 
-rand = { version = "0.8", default-features = false }
-rand_core = { version = "0.6", default-features = false }
-rand_chacha = "0.3.1"
+rand = { version = "0.10", default-features = false, features = ["std", "std_rng", "sys_rng", "thread_rng"] }
+rand_chacha = "0.10"
 
 tonic = { version = "0.14", features = ["transport", "channel", "tls-ring", "tls-webpki-roots", "tls-native-roots"] }
 tokio = { version = "1.44", features = ["time", "rt-multi-thread", "macros", "tracing", "signal"] }
 tokio-rustls = { version = "0.26", default-features = false }
 
 secrecy = "0.8.0"
-# Kept in step with zebra-crosslink/Cargo.toml: librustzcash is on orchard 0.15 /
-# sapling-crypto 0.7, and wallet exchanges those types with it across the crate
+# Kept in step with zebra-crosslink/Cargo.toml: librustzcash is on orchard 0.17 /
+# sapling-crypto 0.10, and wallet exchanges those types with it across the crate
 # boundary, so a second major version in the graph would not typecheck.
-sapling-crypto = "0.7"
-orchard = "0.15.0"
-incrementalmerkletree = { version = "0.8.2", features = ["legacy-api"] }
-shardtree = "0.6.1"
+sapling-crypto = "0.10.0"
+orchard = "0.17.0"
+incrementalmerkletree = { version = "0.9", features = ["legacy-api"] }
+shardtree = "0.8.2"
 
 # The node link, config file and headless JSON-RPC of the crosslink-wallet program.
-shielded_transport_pigeon = { version = "7.0" }
+shielded_transport_pigeon = { version = "12.0.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
 toml = { version = "1" }
@@ -69,6 +69,7 @@ num_cpus = "1.17.0"
 ahash = "0.8.12"
 rustybuzz = "0.20.1"
 swash = "0.2.6"
+unicode-segmentation = "1.13"
 clay-layout = { path = "../clay-rs" }
 chrono = "0.4.44"
 
@@ -97,6 +98,8 @@ cosmo-build = { version = "9", optional = true }
 embed-resource = "3"
 
 [features]
+default = []
+
 # Off by default so headless builds skip all of this
 audio = ["dep:lewton"]
 
@@ -104,6 +107,9 @@ audio = ["dep:lewton"]
 # binary. build.rs runs the whole build twice more, once per architecture, and
 # fuses the halves with apelink; the result lands in target/cosmo/release/.
 ape = ["dep:cosmo-build"]
+
+# For a network whose nodes are built with zebrad's feature of the same name.
+expensive-signatures = ["zcash_primitives/expensive-signatures"]
 
 [target.'cfg(cosmo)'.dependencies]
 # Translates the libc entry points std calls, whose constants rustc bakes in for

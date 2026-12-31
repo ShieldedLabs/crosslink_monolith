@@ -1,0 +1,77 @@
+version = 1
+reviewer = "weijiekoh"
+started = "2026-12-24T07:50:01.447025+00:00"
+completed = "2026-12-24T07:56:10.488054+00:00"
+revision = "f8b95e947e99716025525b72568e92c1512fcc0b"
+book_tree = "54fdb50d9c09724b75516674eed21388616beab3"
+mode = "scatter"
+origin = "interactive"
+seed = 2254650619202857037
+topic = ""
+requested_aspects = ["intent"]
+session = "8af4a5ca0a3b"
+
+[[review]]
+property = "TL-S002"
+aspect = "intent"
+target = ""
+verdict = "unsure"
+fingerprint = "591cea14f32e478eed2829f14680562823e7e856e1b90bb5b606363d81e4e946"
+question_id = ""
+question_prompt = "Does this requirement describe the behaviour you want?"
+question_options = ["Agree", "I have a question", "Disagree", "Other — enter an answer", "I'm unsure", "Skip"]
+question_digest = "07f318aa4b2fb8799e99c9396a33116c5e38c5dec78f4e765424a36f5e8f95b1"
+answer = "Unsure"
+note = ""
+
+[[review]]
+property = "FC-S017"
+aspect = "intent"
+target = ""
+verdict = "unsure"
+fingerprint = "1382f941096489c5a391545ab47d23dc98aff14c7603be72670e0138a6cc2fb9"
+question_id = ""
+question_prompt = "Does this requirement describe the behaviour you want?"
+question_options = ["Agree", "I have a question", "Disagree", "Other — enter an answer", "I'm unsure", "Skip"]
+question_digest = "07f318aa4b2fb8799e99c9396a33116c5e38c5dec78f4e765424a36f5e8f95b1"
+answer = "Unsure"
+note = ""
+
+[[review]]
+property = "FC-S012"
+aspect = "intent"
+target = ""
+verdict = "agree"
+fingerprint = "8529d0669f4d95145bd3702688107f311062904144b1f88fdb96e8574203a332"
+question_id = ""
+question_prompt = "Does this requirement describe the behaviour you want?"
+question_options = ["Agree", "I have a question", "Disagree", "Other — enter an answer", "I'm unsure", "Skip"]
+question_digest = "07f318aa4b2fb8799e99c9396a33116c5e38c5dec78f4e765424a36f5e8f95b1"
+answer = "A"
+note = "Selected A: Do not propose a new TFC using the divergent best-work chain. The cited snapshot, candidate for local finality, and finalized block must stay at the common fork point or earlier, if defined."
+
+[[review]]
+property = "FC-L001"
+aspect = "intent"
+target = ""
+verdict = "unsure"
+fingerprint = "0c0085c31116c2fcf058373214493ea7c2d7dd65ac1ade9606a81e9f89551ea3"
+question_id = ""
+question_prompt = "Does this requirement describe the behaviour you want?"
+question_options = ["Agree", "I have a question", "Disagree", "Other — enter an answer", "I'm unsure", "Skip"]
+question_digest = "07f318aa4b2fb8799e99c9396a33116c5e38c5dec78f4e765424a36f5e8f95b1"
+answer = "Unsure"
+note = ""
+
+[[review]]
+property = "FC-S003"
+aspect = "intent"
+target = ""
+verdict = "unsure"
+fingerprint = "a032210fe8ec416a2396a6337fa0448a6bf04d2ad2c0eb1a1528a93874673ebb"
+question_id = ""
+question_prompt = "Does this requirement describe the behaviour you want?"
+question_options = ["Agree", "I have a question", "Disagree", "Other — enter an answer", "I'm unsure", "Skip"]
+question_digest = "07f318aa4b2fb8799e99c9396a33116c5e38c5dec78f4e765424a36f5e8f95b1"
+answer = "Unsure"
+note = ""

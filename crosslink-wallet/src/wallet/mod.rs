@@ -14,9 +14,7 @@ use zcash_client_backend::data_api::WalletCommitmentTrees;
 // note with the Orchard domain silently yields nothing. Crosslink is Ironwood-native,
 // so every trial decryption here uses `IronwoodDomain`.
 use orchard::note_encryption::{ CompactAction as OrchardCompactAction, IronwoodDomain };
-use rand_chacha::rand_core::SeedableRng;
-use rand_core::OsRng;
-use rand::{Rng, thread_rng};
+use rand::{SeedableRng, TryRng, rngs::SysRng};
 use secrecy::{ExposeSecret,SecretVec,Secret};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::convert::{identity, Infallible};
@@ -36,7 +34,7 @@ use zcash_note_encryption::{try_compact_note_decryption, try_note_decryption, tr
 pub use zcash_primitives::bft;
 pub use zcash_primitives::block::{BlockHash, BlockHeader};
 pub use bft::{FinalizerRecencyStatus, TFLRecencyStatus, PubKeyID, ScanBond};
-use bft::{BondKey, BondSalt, PubKeyIDExt, WalletSendReply, WalletStakingActionReply};
+use bft::{BondKey, BondSalt, WalletSendReply, WalletStakingActionReply};
 use zcash_primitives::transaction::builder::{self, BuildConfig, Builder as TxBuilder, BuildResult as TxBuildResult};
 use zcash_transparent::bundle::TxOut;
 use zcash_primitives::transaction::fees::{
@@ -44,25 +42,23 @@ use zcash_primitives::transaction::fees::{
     FeeRule,
     zip317,
 };
-use zcash_primitives::transaction::fees::transparent::InputSize;
-use zcash_primitives::transaction::sighash::{signature_hash, SignableInput};
-use zcash_primitives::transaction::txid::TxIdDigester;
-use zcash_primitives::transaction::{Authorized, Transaction, TransactionData, TxVersion, Unauthorized};
+use zcash_primitives::transaction::fees::transparent::{InputSize, OutputView, standard_p2pkh_input_size};
+use zcash_primitives::transaction::{Authorized, Transaction, TransactionData, TxVersion};
 pub use zcash_primitives::transaction::{RosterMember, StakingAction, StakingActionKind, StakingActionRequest, StakeTxId, TxId};
 pub use zcash_primitives::transaction::{STAKING_DAY_WINDOW, STAKING_PERIOD};
 use zcash_proofs::prover::LocalTxProver;
-use zcash_protocol::consensus::{BlockHeight as LRZBlockHeight, BranchId, MAX_BLOCK_REORG_HEIGHT};
+use zcash_protocol::consensus::{BlockHeight as LRZBlockHeight, BranchId};
 use zcash_protocol::memo::MemoBytes;
 use zcash_protocol::value::{ZatBalance, Zatoshis};
-use zcash_protocol::{PoolType, ShieldedProtocol};
+use zcash_protocol::{PoolType, ShieldedPool};
 use zcash_primitives::transaction::builder::BundlePadding;
 use zcash_primitives::ed25519_zebra::SigningKey;
 use zcash_keys::keys::BondSpendingKey;
+use zcash_keys::keys::transparent::{NonHardenedChildIndex, TransparentKeyScope};
 use zcash_transparent::{
     address::TransparentAddress,
-    builder::{SpendInfo, TransparentInputInfo, TransparentSigningSet},
+    builder::{NoPqKeys, SpendInfo, TransparentInputInfo, TransparentSigningSet},
     bundle::OutPoint,
-    keys::{IncomingViewingKey, TransparentKeyScope, NonHardenedChildIndex},
 };
 
 use rustls::client::danger::ServerCertVerified;
@@ -125,6 +121,7 @@ fn take_ready_staged_merge_notes(rpc: &WalletRpcState, merge_in_progress: bool, 
 type StakingReplyTx = tokio::sync::oneshot::Sender<Result<WalletStakingActionReply, String>>;
 type SendReplyTx = tokio::sync::oneshot::Sender<Result<WalletSendReply, String>>;
 type MergeReplyTx = tokio::sync::oneshot::Sender<Result<String, String>>;
+type PrepareConversionReplyTx = tokio::sync::oneshot::Sender<Result<(BondKey, BondSalt), String>>;
 
 /// What the wallet's JSON-RPC server and the wallet engine share: one slot per explicit action
 /// (taken by the engine when it is free to build it, answered on the oneshot), and snapshots
@@ -134,6 +131,8 @@ pub struct WalletRpcState {
     pub staking: Mutex<Option<(StakingActionRequest, StakingReplyTx)>>,
     pub basic_send: Mutex<Option<(u64, String, SendReplyTx)>>,
     pub merge_notes: Mutex<Option<MergeReplyTx>>,
+    /// The address of the finalizer whose rewards are to be converted, and the amount.
+    pub prepare_conversion: Mutex<Option<(String, u64, PrepareConversionReplyTx)>>,
     pub staking_positions: Mutex<zcash_primitives::bft::WalletStakingPositions>,
     pub spendable_funds: Mutex<Option<zcash_primitives::bft::WalletSpendableFunds>>,
     pub ufvk: Mutex<Option<String>>,
@@ -161,6 +160,9 @@ impl WalletRpcState {
     pub fn stage_merge_notes(&self, reply: MergeReplyTx) -> Result<(), MergeReplyTx> {
         Self::stage(&self.merge_notes, reply, |tx| tx.is_closed())
     }
+    pub fn stage_prepare_conversion(&self, finalizer: String, amount_zats: u64, reply: PrepareConversionReplyTx) -> Result<(), (String, u64, PrepareConversionReplyTx)> {
+        Self::stage(&self.prepare_conversion, (finalizer, amount_zats, reply), |(_, _, tx)| tx.is_closed())
+    }
 
     fn take_staking(&self) -> Option<(StakingActionRequest, StakingReplyTx)> {
         self.staking.lock().unwrap().take().filter(|(_, tx)| !tx.is_closed())
@@ -170,6 +172,9 @@ impl WalletRpcState {
     }
     fn take_merge_notes(&self) -> Option<MergeReplyTx> {
         self.merge_notes.lock().unwrap().take().filter(|tx| !tx.is_closed())
+    }
+    fn take_prepare_conversion(&self) -> Option<(String, u64, PrepareConversionReplyTx)> {
+        self.prepare_conversion.lock().unwrap().take().filter(|(_, _, tx)| !tx.is_closed())
     }
     fn publish_staking_positions(&self, positions: zcash_primitives::bft::WalletStakingPositions) {
         *self.staking_positions.lock().unwrap() = positions;
@@ -182,22 +187,30 @@ impl WalletRpcState {
     }
 }
 
-/// Authorizes converting a finalizer's reward into a delegation bond. The finalizer's signing
+/// Authorizes converting a finalizer's reward into a bond. The finalizer's signing
 /// key lives with the node; the standalone wallet asks the node over its STP link.
 pub trait FinalizerSigner: Send + Sync {
     /// The finalizer whose reward is converted.
     fn finalizer(&self) -> Result<bft::PubKeyID, String>;
-    /// The finalizer's signature over (bond key, amount), as
+    /// The finalizer's last conversion, and the signature over (chain, finalizer, bond key,
+    /// amount, last conversion) by the hot key the finalizer last published, as
     /// `bft::sign_finalizer_reward_conversion`.
-    fn sign_reward_conversion(&self, bond_key: &BondKey, amount_zats: u64) -> Result<bft::TMSig, String>;
+    fn sign_reward_conversion(&self, bond_key: &BondKey, amount_zats: u64) -> Result<(TxId, bft::scheme::TaggedSignature), String>;
+    /// The certificate the finalizer's cold key signs for its hot key of `key_version`, which
+    /// its node co-signs with once the certificate is mined (PoC shortcut S5: the cold key lives
+    /// on the node).
+    fn sign_hot_key_certificate(&self, key_version: u64) -> Result<bft::hot_key::HotKeyCertificate, String>;
 }
 
 impl FinalizerSigner for SigningKey {
     fn finalizer(&self) -> Result<bft::PubKeyID, String> {
         Ok(bft::PubKeyID(<[u8; 32]>::from(zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(self))))
     }
-    fn sign_reward_conversion(&self, bond_key: &BondKey, amount_zats: u64) -> Result<bft::TMSig, String> {
-        Ok(bft::sign_finalizer_reward_conversion(self, bond_key, amount_zats))
+    fn sign_reward_conversion(&self, _bond_key: &BondKey, _amount_zats: u64) -> Result<(TxId, bft::scheme::TaggedSignature), String> {
+        Err("A bare finalizer key holds no hot keys: its node signs reward conversions.".to_string())
+    }
+    fn sign_hot_key_certificate(&self, _key_version: u64) -> Result<bft::hot_key::HotKeyCertificate, String> {
+        Err("A bare finalizer key holds no hot keys: its node signs hot-key certificates.".to_string())
     }
 }
 
@@ -267,16 +280,27 @@ impl BlockHeight {
 pub const SPENDABLE_CONFIRMATIONS: u32 = 3;
 
 /// The most inputs a transaction spends from each pool. An Ironwood action is about 3,156 bytes,
-/// so 20 Ironwood spends plus 100 transparent inputs stay well under the 100,000-byte block limit.
+/// so 20 Ironwood spends plus 100 transparent inputs take under 100,000 bytes of a 2,000,000-byte
+/// block.
 pub const MAX_IRONWOOD_SPENDS: usize = 20;
 pub const MAX_TRANSPARENT_SPENDS: usize = 100;
 
+/// The height every fee here is priced at. The ZIP-317 marginal fee depends on the height only
+/// through an upgrade that the test network has from its first block.
+const FEE_H: LRZBlockHeight = LRZBlockHeight::from_u32(1);
+
+/// The ZIP-317 marginal fee, in zats per logical action.
+fn marginal_fee() -> u64 {
+    zip317::marginal_fee(&TEST_NETWORK, FEE_H).into_u64()
+}
+
 /// The order to try spending `values` in: largest first, so a payment uses as few inputs as it
 /// can, and without any worth no more than the ZIP-317 marginal fee. Past the two grace actions,
-/// each input adds an action costing that fee, so such an input can't pay its own way, and anyone
+/// each input adds up to an action costing that fee, so such an input can't pay its own way, and anyone
 /// can send a wallet as many of them as they like.
 pub fn spend_order(values: &[u64]) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..values.len()).filter(|&i| values[i] > zip317::MARGINAL_FEE.into_u64()).collect();
+    let fee = marginal_fee();
+    let mut order: Vec<usize> = (0..values.len()).filter(|&i| values[i] > fee).collect();
     order.sort_by(|&a, &b| values[b].cmp(&values[a]));
     order
 }
@@ -402,9 +426,10 @@ pub fn user_shield_zats(values: &[u64]) -> Option<u64> {
     let picked = most_spends(values, MAX_TRANSPARENT_SPENDS);
     let n = picked.len();
     let total: u64 = picked.iter().map(|&i| values[i]).sum();
-    // ZIP-317 charges n + 2 marginal fees here: one per input and two for the Ironwood actions.
-    // Two more spare the shield from failing if that count is off; the excess comes back as change.
-    let fee_allowance = zip317::MARGINAL_FEE.into_u64() * (n as u64 + 4);
+    // Two marginal fees over the fee itself spare the shield from failing if the fee is off; the
+    // excess comes back as change.
+    let fee = zip317_fee(std::iter::repeat(InputSize::STANDARD_P2PKH).take(n), &[], 0, 1, false).expect("bounded shield fee").into_u64();
+    let fee_allowance = fee + 2 * marginal_fee();
     total.checked_sub(fee_allowance).filter(|&zats| zats >= USER_SHIELD_MIN_ZATS)
 }
 
@@ -413,6 +438,22 @@ impl ManualWallet {
     /// it has scanned, so this trails the network tip while it catches up.
     pub fn confirmations_tip(&self) -> BlockHeight {
         self.chain_tip_h.min(self.sync_h)
+    }
+
+    /// Notes that the node has no record of `bond_key`, a bond of ours that no withdrawal the
+    /// wallet has scanned ends. The bond was burned, unless its withdrawal is in a block the
+    /// wallet has yet to scan. So it counts as burned from the second answer on, once the wallet
+    /// has scanned to the tip, which is past every block the first answer could have seen.
+    fn bond_record_missing(&mut self, bond_key: BondKey) {
+        let scanned = self.sync_h >= self.chain_tip_h;
+        match self.missing_bonds.get_mut(&bond_key) {
+            Some(burned) => *burned |= scanned,
+            None => { self.missing_bonds.insert(bond_key, false); }
+        }
+    }
+
+    fn is_burned(&self, bond_key: &BondKey) -> bool {
+        self.missing_bonds.get(bond_key) == Some(&true)
     }
 
     fn ironwood_values(&self) -> Vec<u64> {
@@ -481,11 +522,11 @@ struct Txo {
     pub is_coinbase: bool,
 }
 impl Txo {
-    pub fn txout(&self) -> TxOut {
+    pub fn txout(&self) -> TxOut<Zatoshis> {
         TxOut::new(self.value, self.t_addr.script().into())
     }
     pub fn txid(&self) -> TxId {
-        *self.id.txid()
+        TxId::from_bytes(*self.id.hash())
     }
 }
 
@@ -591,7 +632,7 @@ struct BuildPrep {
     s_keys: Vec<sapling_crypto::zip32::ExtendedSpendingKey>,
     o_keys: Vec<orchard::keys::SpendAuthorizingKey>,
 
-    t_inputs: Vec<TransparentInputInfo>,
+    t_inputs: Vec<TransparentInputInfo<Zatoshis>>,
     t_outputs: Vec<ProposedTransparentOutput>,
     o_inputs: Vec<ProposedOrchardSpend>,
     o_outputs: Vec<ProposedOrchardOutput>,
@@ -601,10 +642,21 @@ struct BuildPrep {
 }
 impl BuildPrep {
     fn fee_required(&self) -> Result<Zatoshis, builder::FeeError<zip317::FeeError>> {
+        self.fee_with_outputs(self.o_outputs.len())
+    }
+
+    /// The fee if the transaction had `o_outputs` Ironwood outputs.
+    fn fee_with_outputs(&self, o_outputs: usize) -> Result<Zatoshis, builder::FeeError<zip317::FeeError>> {
         // NOTE: we can impl these ourselves
         use zcash_primitives::transaction::fees::transparent::InputView;
-        zip317_fee(self.t_inputs.iter().map(|input| input.serialized_size()), &self.t_outputs, self.o_inputs.len(), self.o_outputs.len(), self.staking_action.is_some())
+        let staking = self.staking_action.is_some();
+        zip317_fee(self.t_inputs.iter().map(|input| input.serialized_size(tx_version(staking))), &self.t_outputs, self.o_inputs.len(), o_outputs, staking)
     }
+}
+
+/// The version the builder gives a transaction: a staking action needs version 7.
+fn tx_version(staking: bool) -> TxVersion {
+    if staking { TxVersion::V7 } else { TxVersion::V6 }
 }
 
 /// The ZIP-317 fee for a transaction of these parts, whether prepared (`BuildPrep::fee_required`),
@@ -621,7 +673,7 @@ fn zip317_fee(
 
     zip317::FeeRule::standard().fee_required(
         &TEST_NETWORK,
-        LRZBlockHeight::from_u32(0), // ZIP 317 does not depend on the height
+        FEE_H,
         t_inputs,
         // @P2SH
         // self.t_inputs.iter().map(|input| match input.kind() {
@@ -634,14 +686,13 @@ fn zip317_fee(
         //         // NOTE: serialized size treat non-P2PKH inputs as unknown, so we handle manually
         //         use zcash_script::script::Evaluable;
         //         println!("### FEE CALC: P2SH  {redeem_script:?} => {} / {}", redeem_script.0.len(), redeem_script.byte_len());
-        //         InputSize::Known(redeem_script.byte_len())
+        //         InputSize::Legacy(redeem_script.byte_len())
         //     },
         // }),
-        t_outputs.iter().map(|output| 8 + output.dst.script().0.len()), // DUP from zcash_primitives/src/transaction/fees/transparent.rs
+        t_outputs.iter().map(|output| TxOut::new(output.zats, output.dst.script().into()).serialized_size()),
         0, 0, // sapling
         0, // orchard: Crosslink builds no Orchard bundle (Ironwood-native)
-        orchard_actions,
-        usize::from(staking),
+        orchard_actions + usize::from(staking), // a staking action is one more logical action
     ).map_err(|e| builder::FeeError::FeeRule(e))
 }
 
@@ -757,10 +808,10 @@ enum WalletAction {
     MergeNotes,
     StakeToFinalizer(Zatoshis, bft::FinalizerAddress),
     UnstakeFromFinalizer(BondKey),
-    RetargetBond(BondKey, bft::FinalizerAddress),
+    RedelegateBond(BondKey, bft::FinalizerAddress),
     ClaimBond(BondKey),
     SendToAddress(UnifiedAddress, Zatoshis),
-    /// Convert this node's own finalizer commission into a bond.
+    /// Convert this node's own finalizer rewards into a bond.
     ConvertFinalizerReward(Zatoshis),
 }
 
@@ -773,9 +824,9 @@ pub enum WalletTxKind {
     Shield, // a form of SelfSend
     Stake,
     BeginUnstake,
-    Retarget,
+    Redelegate,
     ClaimUnstake,
-    /// Finalizer commission converted into a bond we own.
+    /// Finalizer rewards converted into a bond we own.
     ConvertReward,
 }
 
@@ -812,28 +863,31 @@ impl WalletTxPart {
         recv_zats: Zatoshis::ZERO,
     };
 
-    pub fn from_staking_action(staking_action: Option<StakingAction>) -> Self {
+    pub fn from_staking_action(staking_action: &Option<StakingAction>) -> Self {
         let mut b = WalletTxPart::ZERO;
 
         if let Some(staking_action) = staking_action {
             match staking_action.kind() {
                 StakingActionKind::Null => (),
 
-                StakingActionKind::CreateNewDelegationBond => {
+                StakingActionKind::Create => {
                     b.sent(Zatoshis::from_u64(staking_action.amount_zats()).expect("already converted"), true).unwrap();
                     b.recv(Zatoshis::from_u64(staking_action.amount_zats()).expect("already converted"), true).unwrap();
                 },
 
-                StakingActionKind::BeginDelegationUnbonding | StakingActionKind::RetargetDelegationBond => {},
+                StakingActionKind::Unbond | StakingActionKind::Redelegate => {},
 
-                StakingActionKind::WithdrawDelegationBond => {
+                StakingActionKind::Withdraw => {
                     b.spent(Zatoshis::from_u64(staking_action.amount_zats()).expect("already converted"), true).unwrap();
                 },
 
                 // Funded by the finalizer's bank, not by us: the bond only arrives.
-                StakingActionKind::ConvertFinalizerRewardToDelegationBond => {
+                StakingActionKind::ConvertFinalizerReward => {
                     b.recv(Zatoshis::from_u64(staking_action.amount_zats()).expect("already converted"), true).unwrap();
                 },
+
+                // A hot-key certificate moves no value.
+                StakingActionKind::PublishHotKey => {},
             }
         }
 
@@ -1034,7 +1088,7 @@ pub struct DevNoteAction {
 }
 
 // NOTE: trying to not store data that can be computed directly
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WalletTx {
     pub account_id: usize,
     pub txid: zcash_protocol::TxId,
@@ -1123,7 +1177,7 @@ impl WalletTx {
     pub fn totals(&self, include_staking: bool) -> WalletTxPart {
         let res = self.parts[0].unchecked_add(&self.parts[1]);
         if include_staking {
-            let b = WalletTxPart::from_staking_action(self.staking_action);
+            let b = WalletTxPart::from_staking_action(&self.staking_action);
             res.unchecked_add(&b)
         } else {
             res
@@ -1168,13 +1222,15 @@ impl WalletTx {
     // TODO: staking
     pub fn kind(&self) -> WalletTxKind {
         if let Some(staking_action) = &self.staking_action {
-            return match staking_action {
-                StakingAction::CreateNewDelegationBond { .. } => WalletTxKind::Stake,
-                StakingAction::BeginDelegationUnbonding { .. } => WalletTxKind::BeginUnstake,
-                StakingAction::RetargetDelegationBond { .. } => WalletTxKind::Retarget,
-                StakingAction::WithdrawDelegationBond { .. } => WalletTxKind::ClaimUnstake,
-                StakingAction::ConvertFinalizerRewardToDelegationBond { .. } => WalletTxKind::ConvertReward,
-            };
+            match staking_action {
+                StakingAction::Create { .. } => return WalletTxKind::Stake,
+                StakingAction::Unbond { .. } => return WalletTxKind::BeginUnstake,
+                StakingAction::Redelegate { .. } => return WalletTxKind::Redelegate,
+                StakingAction::Withdraw { .. } => return WalletTxKind::ClaimUnstake,
+                StakingAction::ConvertFinalizerReward { .. } => return WalletTxKind::ConvertReward,
+                // Moves no value: shown as what its fee makes it (PoC, no kind of its own).
+                StakingAction::PublishHotKey(_) => {}
+            }
         }
         let all = self.totals(true);
 
@@ -1224,12 +1280,14 @@ impl WalletTx {
 // Defined in crosslink-visualizer-link: the node sends it to the visualizer.
 pub use crosslink_visualizer_link::WalletRosterMember;
 
-fn decode_roster_bytes(bytes: &[u8]) -> std::io::Result<Vec<RosterMember>> {
+/// The roster the node sent, keeping a member's finalizer address only where it names that
+/// member's identity on the chain `chain_id` and its stamp passes there.
+fn decode_roster_bytes(bytes: &[u8], chain_id: &[u8; 32]) -> std::io::Result<Vec<RosterMember>> {
     let mut reader = std::io::Cursor::new(bytes);
     let mut roster = Vec::new();
     while reader.position() < bytes.len() as u64 {
         let mut member = RosterMember::read_from(&mut reader)?;
-        member.finalizer_address = member.finalizer_address.filter(|address| address.pub_key == member.pub_key && address.verify());
+        member.finalizer_address = member.finalizer_address.filter(|address| address.checked_identity(chain_id) == Some(member.pub_key));
         roster.push(member);
     }
     Ok(roster)
@@ -1287,6 +1345,25 @@ pub struct NodeConnection {
     pub finalizer: Option<bft::PubKeyID>,
 }
 
+/// The chain the wallet's node is on, both halves as the node names them: its network, whose
+/// text form a finalizer address takes (`zfinregtest1` on Regtest, not `zfintest1`), and its
+/// genesis block hash, the chain id an address names an identity on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeChain {
+    pub network: NetworkType,
+    pub id:      [u8; 32],
+}
+
+/// The network a node's `LightdInfo::chain_name` names, as lightwalletd names zcashd's chains.
+pub fn network_from_chain_name(chain_name: &str) -> Option<NetworkType> {
+    match chain_name {
+        "main"    => Some(NetworkType::Main),
+        "test"    => Some(NetworkType::Test),
+        "regtest" => Some(NetworkType::Regtest),
+        _         => None,
+    }
+}
+
 #[derive(Default, Debug, Clone)]
 pub struct WalletState {
     pub seed_setup: SeedSetup,
@@ -1318,6 +1395,9 @@ pub struct WalletState {
     pub miner_local_txs: [WalletTx; 3],
     pub miner_txs:     Vec<WalletTx>,
     pub roster:        Vec<WalletRosterMember>,
+    /// The node's chain, once the sync loop has asked the node for it: what a finalizer address
+    /// is written in and names an identity on ([decode_finalizer_address]).
+    pub chain: Option<NodeChain>,
 
     pub waiting_for_faucet: bool,
     pub waiting_for_stake_to_finalizer: bool,
@@ -1340,7 +1420,9 @@ pub struct WalletState {
     pub actions_in_flight: VecDeque<WalletAction>,
 
     pub stake_positions_bonded: Vec<(ScanBond, PubKeyID /* target finalizer */, u64 /* latest zats */)>,
-    pub stake_positions_unbonded: Vec<(ScanBond, u64 /* latest zats */, u32 /* unbonded height */)>, // withdrawable; no longer finalizer-targeted
+    pub stake_positions_unbonded: Vec<(ScanBond, u64 /* latest zats */, u32 /* unbonded height */)>, // waiting or withdrawable; no longer finalizer-targeted
+    /// Bonds a slash burned, each with the last value the wallet saw. In neither list above.
+    pub stake_positions_burned: Vec<(ScanBond, u64)>,
 
     pub filters: FinalizerFilters,
 }
@@ -1419,7 +1501,7 @@ impl WalletState {
         self.actions_in_flight.push_back(WalletAction::UnstakeFromFinalizer(bond_key));
     }
 
-    /// Queue a conversion of `amount` zats of this node's finalizer commission into a new
+    /// Queue a conversion of `amount` zats of this node's finalizer rewards into a new
     /// bond. Shares `waiting_for_stake_to_finalizer` with staking: both build into the
     /// same proposed-stake slot.
     pub fn convert_finalizer_reward(&mut self, amount: u64) {
@@ -1430,11 +1512,11 @@ impl WalletState {
         self.actions_in_flight.push_back(WalletAction::ConvertFinalizerReward(Zatoshis::from_u64(amount).expect("Invalid amount given to convert_finalizer_reward")));
     }
 
-    pub fn retarget_bond(&mut self, bond_key: BondKey, new_target: bft::FinalizerAddress) {
-        if self.actions_in_flight.iter().filter(|a| match a { WalletAction::RetargetBond(id, _to) if id.eq(&bond_key) => true, _ => false }).count() != 0 {
+    pub fn redelegate_bond(&mut self, bond_key: BondKey, new_target: bft::FinalizerAddress) {
+        if self.actions_in_flight.iter().filter(|a| match a { WalletAction::RedelegateBond(id, _to) if id.eq(&bond_key) => true, _ => false }).count() != 0 {
             return;
         }
-        self.actions_in_flight.push_back(WalletAction::RetargetBond(bond_key, new_target));
+        self.actions_in_flight.push_back(WalletAction::RedelegateBond(bond_key, new_target));
     }
 
     pub fn claim_bond(&mut self, bond_key: BondKey) {
@@ -1460,24 +1542,44 @@ impl WalletState {
     }
 }
 
+/// The one rule for "a finalizer address this wallet can stake to", shared by the GUI and the RPC:
+/// a zfinv2 address in the node's network's text form whose stamp passes on the node's chain
+/// ([WalletState::chain]). The reason it fails is for the GUI to show under the pasted address.
+pub fn decode_finalizer_address(text: &str, chain: &NodeChain) -> Result<bft::FinalizerAddress, String> {
+    bft::FinalizerAddress::decode(text.trim(), chain.network, &chain.id).map_err(|error| format!("Not a finalizer address: {error}."))
+}
+
+/// A hot-key certificate given as the hex of its bytes, refused unless it checks on the node's
+/// chain: publishing one that consensus refuses would only cost the fee.
+pub fn decode_hot_key_certificate(hex_text: &str, chain: &NodeChain) -> Result<bft::hot_key::HotKeyCertificate, String> {
+    let bytes = hex::decode(hex_text.trim()).map_err(|error| format!("Not a hot-key certificate: not hex ({error})."))?;
+    let certificate = bft::hot_key::HotKeyCertificate::from_bytes(&bytes).ok_or_else(|| "Not a hot-key certificate: its bytes do not parse.".to_string())?;
+    certificate.check(&chain.id).map_err(|error| format!("The hot-key certificate does not check on this chain: {error}."))?;
+    Ok(certificate)
+}
+
+/// A finalizer address's text form on the node's network, as the node writes it.
+pub fn finalizer_address_text(address: &bft::FinalizerAddress, network: NetworkType) -> String {
+    address.encode(network)
+}
+
 /// The one rule for "an address this wallet can send to", shared by the GUI and the RPC send:
 /// a unified address for the wallet's network that carries an Ironwood (Orchard) receiver.
 /// Each way of failing gets its own reason, because the GUI shows it under the pasted address.
 pub fn decode_send_address(address: &str) -> Result<UnifiedAddress, String> {
     use zcash_address::{ConversionError, ZcashAddress};
     use zcash_client_backend::address::Address;
-    use zcash_protocol::consensus::NetworkConstants;
 
     let network = TEST_NETWORK.network_type(); // @todo: the wallet loop is hard-wired to TEST_NETWORK too
 
     let zaddr = match ZcashAddress::try_from_encoded(address) {
         Ok(zaddr) => zaddr,
         Err(_) => {
-            if bft::FinalizerAddress::decode(address).is_some() {
-                return Err("This is a finalizer identity, not a payment address".to_string());
-            }
             for net in [NetworkType::Main, NetworkType::Test, NetworkType::Regtest] {
-                if address.starts_with(&format!("{}1", net.hrp_unified_address())) {
+                if address.to_ascii_lowercase().starts_with(&format!("{}1", bft::address::finalizer_address_prefix(net))) {
+                    return Err("This is a finalizer address, not a payment address".to_string());
+                }
+                if address.starts_with(&format!("{}1", zcash_address::constants::hrp_unified_address(net))) {
                     return Err("Unified address is damaged or incomplete, copy it again".to_string());
                 }
             }
@@ -1490,7 +1592,7 @@ pub fn decode_send_address(address: &str) -> Result<UnifiedAddress, String> {
             if ua.orchard().is_none() {
                 return Err("Unified address has no Ironwood receiver".to_string());
             }
-            Ok(ua)
+            Ok(*ua)
         }
         Ok(Address::Transparent(_)) => Err("Transparent addresses are not supported, use a unified address".to_string()),
         Ok(Address::Sapling(_)) => Err("Sapling addresses are not supported, use a unified address".to_string()),
@@ -1563,8 +1665,26 @@ pub enum TxPool<'a> {
     Ironwood(&'a OrchardShardTree),
 }
 
+/// 32 bytes from the OS's secure random source.
+pub(crate) fn os_random_bytes() -> [u8; 32] {
+    let mut bytes = [0u8; 32];
+    SysRng.try_fill_bytes(&mut bytes).expect("the OS random source works");
+    bytes
+}
+
+fn bond_key_of(usk: &UnifiedSpendingKey) -> Result<&BondSpendingKey, String> {
+    usk.bond().ok_or_else(|| "This wallet's spending key has no bond key.".to_string())
+}
+
+/// The key of the bond that converts `amount_zats` of `finalizer`'s rewards under `bond_salt`.
+fn conversion_bond_key(usk: &UnifiedSpendingKey, finalizer: PubKeyID, amount_zats: u64, bond_salt: &BondSalt) -> Result<(SigningKey, BondKey), String> {
+    let signing_key = bond_key_of(usk)?.derive_signing_key(&finalizer.0, amount_zats, bond_salt);
+    let bond_key = BondKey(<[u8; 32]>::from(zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
+    Ok((signing_key, bond_key))
+}
+
 fn transparent_keys_from_usk(usk: &UnifiedSpendingKey, index: u32) -> Option<(secp256k1::PublicKey, secp256k1::SecretKey)> {
-    let transparent = usk.transparent();
+    let transparent = usk.transparent()?;
     let account_pubkey = transparent.to_account_pubkey();
     let child_index = NonHardenedChildIndex::const_from_index(index);
     let address_pubkey = account_pubkey.derive_address_pubkey(TransparentKeyScope::EXTERNAL, child_index).ok()?;
@@ -1609,7 +1729,7 @@ pub fn p2sh_from_p2pkh(p2pkh: &TransparentAddress) -> (TransparentAddress, [u8; 
 }
 
 pub fn p2pkh_from_ufvk(ufvk: &UnifiedFullViewingKey, index: u32) -> Option<TransparentAddress> {
-    let account_pubkey: &zcash_transparent::keys::AccountPubKey = ufvk.transparent()?;
+    let account_pubkey: &zcash_keys::keys::transparent::AccountPubKey = ufvk.transparent()?;
     let child_index = NonHardenedChildIndex::const_from_index(index);
     let address_pubkey: secp256k1::PublicKey = account_pubkey.derive_address_pubkey(TransparentKeyScope::EXTERNAL, child_index).ok()?;
     let p2pkh = TransparentAddress::from_pubkey(&address_pubkey);
@@ -1639,12 +1759,12 @@ fn update_with_tx(wallet: &mut ManualWallet, mut new_tx: WalletTx, insert_i: &mu
 
     let txid = new_tx.txid;
     // find if there's an existing height/transaction for this txid
-    // NOTE: we ignore staking here because we don't track if they're ours properly without
-    // signatures, and we always spend for fee or receive in orchard with them
     let new_totals = new_tx.totals(false);
+    // `read_full_tx` leaves a staking action on a transaction only if the action is ours.
     if (new_totals.spent_note_count == 0 &&
         new_totals.recv_note_count == 0 &&
-        new_totals.sent_note_count == 0)
+        new_totals.sent_note_count == 0 &&
+        new_tx.staking_action.is_none())
     {
         // not our transaction; ignore
         return;
@@ -1698,7 +1818,7 @@ fn update_with_tx(wallet: &mut ManualWallet, mut new_tx: WalletTx, insert_i: &mu
                     new_tx.memo       = old_tx.memo;
                 }
                 if (new_tx.part_flags & TxParts::STAKING_ACTION) == 0 {
-                    new_tx.staking_action = old_tx.staking_action;
+                    new_tx.staking_action = old_tx.staking_action.clone();
                 }
 
                 // // if "shielding", we only see the incoming part in the compact blocks
@@ -1776,6 +1896,9 @@ pub struct ManualAccount {
     pub fully_detected_h: BlockHeight,
     pub fully_decoded_h: BlockHeight,
     pub ufvk: UnifiedFullViewingKey,
+    /// Tells our bonds from everyone else's: a viewing key can't, as nothing public ties a bond's
+    /// key to the account that derived it.
+    pub bond_sk: Option<BondSpendingKey>,
     pub birthday: BlockHeight,
     pub balance_changes: Vec<(BlockHeight, data_api::AccountBalance)>, // TODO: account for mempool
 
@@ -1872,6 +1995,9 @@ pub struct ManualWallet {
     /// when another wallet holding the bond's key acted on it.
     pub seen_bond_txids: HashMap<BondKey, TxId>,
     pub care_about_bonds: Vec<BondKey>,
+    /// Our bonds that the node last said it has no record of, each true once it counts as burned
+    /// ([ManualWallet::bond_record_missing]).
+    pub missing_bonds: HashMap<BondKey, bool>,
     pub sent_txs: HashMap<TxId, SentTx>,
     /// Includes preparations not yet proved; refreshed from live proposals every wallet round.
     pub reserved_orchard_nfs: Vec<orchard::note::Nullifier>,
@@ -1977,7 +2103,7 @@ impl ManualWallet {
                     if resp.error_code == 0 {
                         wallet_tx.h = BlockHeight::SENT;
                         let expiry_h = BlockHeight::from(tx.expiry_height());
-                        let t_spends = tx.transparent_bundle().map_or(Vec::new(), |bundle| bundle.vin.iter().map(|input| input.prevout.clone()).collect());
+                        let t_spends = tx.transparent_bundle().map_or(Vec::new(), |bundle| bundle.vin().iter().map(|input| input.prevout().clone()).collect());
                         self.sent_txs.insert(tx.txid(), SentTx {
                             data,
                             expiry_h: if expiry_h.0 == 0 { None } else { Some(expiry_h) },
@@ -2016,8 +2142,6 @@ impl ManualWallet {
 
     fn build_tx_from_prep<P: Parameters>(network: P, prep: BuildPrep) -> Result<TxBuildResult, String> {
         let tz = Timer::scope_("build_tx_from_prep", tracing::enabled!(tracing::Level::DEBUG));
-        let prep_fee = prep.fee_required();
-
         let BuildPrep{
             block_h, build_config,
             t_keys, s_keys, o_keys,
@@ -2053,30 +2177,21 @@ impl ManualWallet {
         }
 
         if let Some(staking_action) = staking_action {
-            if let Err(err) = txb.put_staking_action(staking_action) {
-                return Err(format!("Could not construct staking action: {err:?}"));
-            }
+            txb.put_staking_action(staking_action, staking_signing_key);
         }
-
-        if let Ok(txb_fee) = txb.get_fee(&zip317::FeeRule::standard()) {
-            if prep_fee.is_err() || &txb_fee != prep_fee.as_ref().unwrap() {
-                tracing::warn!(name: "wallet.fee_mismatch", "WARNING: fees calculated in 2 ways don't match: {txb_fee:?} vs {prep_fee:?}");
-            }
-        }
-
 
         //-- VERY EXPENSIVE TX CREATION (PARTICULARLY IF SHIELDED OUTPUT)
         use rand_chacha::ChaCha20Rng;
         // bundled() re-parses the Sapling proving parameters; once per process is plenty
         static PROVER: OnceLock<LocalTxProver> = OnceLock::new();
         let prover = PROVER.get_or_init(LocalTxProver::bundled);
-        let rng = ChaCha20Rng::from_rng(OsRng).unwrap();
+        let rng = ChaCha20Rng::from_seed(os_random_bytes());
 
         match txb.build(
             &t_keys,
+            &NoPqKeys,
             &s_keys,
             &o_keys,
-            staking_signing_key,
             rng,
             prover,
             prover,
@@ -2104,6 +2219,16 @@ impl ManualWallet {
         }
 
         let block_h = self.chain_tip_h.0 + 1;
+        if opts.staking_action.is_some() {
+            // The builder refuses this too, but only once the transaction is being proven.
+            let staking_from_h = BranchId::Crosslink.height_bounds(&network).map(|(from_h, _)| u32::from(from_h));
+            if staking_from_h.is_none_or(|from_h| block_h < from_h) {
+                return Err(match staking_from_h {
+                    Some(from_h) => format!("Staking starts at height {from_h}; the next block is {block_h}."),
+                    None => "This network has no staking.".to_string(),
+                });
+            }
+        }
 
         let account_id = 0;
         let account = &self.accounts[account_id];
@@ -2166,13 +2291,15 @@ impl ManualWallet {
             t_pubkey = Some(pubkey);
         }
 
+        let orchard_sk = src_usk.orchard().ok_or_else(|| "This wallet's spending key has no Ironwood key.".to_string())?;
+
         let mut prep = BuildPrep {
             build_config: BuildConfig::Standard {
                 sapling_anchor,
                 // Crosslink is Ironwood-native: from NU6.3 the Orchard pool mandates the
                 // cross-address restriction (ZIP 229) and so can only hold wallet-controlled
                 // change, while a coinbase Orchard bundle cannot be built at all. Every value
-                // this wallet moves -- mining rewards, faucet payments, delegation bonds --
+                // this wallet moves -- mining rewards, faucet payments, bonds --
                 // therefore lives in the Ironwood pool, and no Orchard bundle is constructed.
                 orchard_anchor: None,
                 ironwood_anchor: Some(orchard_anchor),
@@ -2183,7 +2310,7 @@ impl ManualWallet {
 
             t_keys: signing_set,
             s_keys: vec![],
-            o_keys: vec![orchard::keys::SpendAuthorizingKey::from(src_usk.orchard())],
+            o_keys: vec![orchard::keys::SpendAuthorizingKey::from(orchard_sk)],
 
             t_inputs: Vec::new(),
             t_outputs: Vec::new(),
@@ -2204,33 +2331,37 @@ impl ManualWallet {
 
         //- OUTPUTS/SENDS
         // NOTE: staking actions are currently in-themselves free (piggy back on orchard)
-        match opts.staking_action {
+        match opts.staking_action.clone() {
             None => (),
 
-            Some(StakingAction::CreateNewDelegationBond { amount_zats, .. }) => {
+            Some(StakingAction::PublishHotKey(certificate)) => {
+                tracing::debug!(name: "wallet.bond_action", action = "publish_hot_key", key_version = certificate.key_version);
+            },
+
+            Some(StakingAction::Create { amount_zats, .. }) => {
                 b.sent(to_zats_or_dump_err("tx build: new bond", amount_zats).ok_or_else(|| "Amount is outside the monetary range.".to_string())?, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
                 b.recv(to_zats_or_dump_err("tx build: new bond", amount_zats).ok_or_else(|| "Amount is outside the monetary range.".to_string())?, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
                 tracing::debug!(name: "wallet.bond_action", action = "stake", %amount_zats);
             },
 
-            Some(StakingAction::BeginDelegationUnbonding { .. }) => {
+            Some(StakingAction::Unbond { .. }) => {
                 // TODO: check it hasn't already been unstaked
                 // no direct send - fee for transitioning between 2 pools we don't touch directly
                 // TODO: (fallback to) pay for fee from bond?
                 tracing::debug!(name: "wallet.bond_action", action = "unstake");
             },
 
-            Some(StakingAction::RetargetDelegationBond { .. }) => {
+            Some(StakingAction::Redelegate { .. }) => {
                 // TODO: check it hasn't already been unstaked
                 // no direct send - fee for transitioning between 2 pools we don't touch directly
                 // TODO: (fallback to) pay for fee from bond?
-                tracing::debug!(name: "wallet.bond_action", action = "retarget");
+                tracing::debug!(name: "wallet.bond_action", action = "redelegate");
             },
 
-            Some(StakingAction::WithdrawDelegationBond { amount_zats, unique_pubkey, .. }) => {
+            Some(StakingAction::Withdraw { amount_zats, unique_pubkey, .. }) => {
                 let bond_key = &unique_pubkey; // TODO is this always true?
                 // TODO: check it hasn't already been unbonded
-                let Some(bond_tx) = self.txs.iter().find(|t| t.staking_action.filter(|s| s.kind() == StakingActionKind::BeginDelegationUnbonding).map(|s| s.bond_key()).unwrap_or_default() == *bond_key) else {
+                let Some(bond_tx) = self.txs.iter().find(|t| t.staking_action.as_ref().filter(|s| s.kind() == StakingActionKind::Unbond).map(|s| s.bond_key()).unwrap_or_default() == *bond_key) else {
                     tracing::warn!(name: "wallet.claimable_bond_missing", "Could not find bond {} that was ready to claim.", bond_key);
                     return Err("Could not find the unbonding action for this bond; it is not ready to claim.".to_string());
                 };
@@ -2241,19 +2372,17 @@ impl ManualWallet {
                 tracing::debug!(name: "wallet.bond_action", action = "withdraw", %amount_zats);
             },
 
-            Some(StakingAction::ConvertFinalizerRewardToDelegationBond { amount_zats, .. }) => {
+            Some(StakingAction::ConvertFinalizerReward { amount_zats, .. }) => {
                 b.recv(to_zats_or_dump_err("tx build: convert finalizer reward", amount_zats).ok_or_else(|| "Amount is outside the monetary range.".to_string())?, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
-                tracing::debug!(name: "wallet.bond_action", action = "convert_reward", %amount_zats);
+                tracing::debug!(name: "wallet.bond_action", action = "convert_finalizer_reward", %amount_zats);
             },
         }
 
-        let staking_action = if let Some(staking_action) = opts.staking_action {
-            if let Err(err) = txb.put_staking_action(staking_action) {
-                return Err(format!("tx build staking action error: {err:?}"));
-            }
-            prep.staking_action = Some(staking_action);
+        let staking_action = if let Some(staking_action) = opts.staking_action.clone() {
+            txb.put_staking_action(staking_action.clone(), opts.staking_signing_key);
+            prep.staking_action = Some(staking_action.clone());
             prep.staking_signing_key = opts.staking_signing_key;
-            tx.tx.staking_action = Some(staking_action);
+            tx.tx.staking_action = Some(staking_action.clone());
             Some(staking_action)
         } else {
             None
@@ -2292,32 +2421,6 @@ impl ManualWallet {
 
 
         //- SPENDS
-        // TODO: use fee_required with our own data directly
-        fn calc_fee<P: Parameters>(txb: &TxBuilder<P, ()>, prep: &BuildPrep) -> Option<u64> {
-            let prep_fee = prep.fee_required();
-
-            {
-                // NOTE: comparison is only a warning while we're using P2SH, which the
-                // zip317 standard doesn't account for — the estimates legitimately
-                // disagree on P2SH-spending txs (e.g. the miner's shield), and prep's
-                // higher estimate just overpays the minimum fee, which is valid.
-                let txb_fee = txb.get_fee(&zip317::FeeRule::standard());
-                let agree = (prep_fee.is_err() && txb_fee.is_err()) ||
-                    (prep_fee.as_ref().ok() == txb_fee.as_ref().ok());
-                if !agree {
-                    tracing::debug!(name: "wallet.fee_estimate_mismatch", "fee estimate mismatch (expected with P2SH inputs): prep_fee {prep_fee:?}, txb_fee {txb_fee:?}");
-                }
-            }
-
-            match prep_fee {
-                Ok(zats) => Some(zats.into_u64()),
-                Err(err) => {
-                    tracing::warn!(name: "wallet.fee_calculation_failed", error = ?err);
-                    None
-                }
-            }
-        }
-
         let target_send = t.sent_zats.into_u64() + s.sent_zats.into_u64() + b.sent_zats.into_u64();
         let mut total_spend = b.spent_zats.into_u64(); // TODO: maybe treat as WalletTxPart (but t actions are slightly distinct from spends...)
         // Every pool's spendable values, in the order the options prefer them. A pool with no
@@ -2333,8 +2436,11 @@ impl ManualWallet {
             for (pool, &n) in opts.src_pools.iter().zip(counts) {
                 match pool { TxPool::Transparent => t_inputs += n, TxPool::Ironwood(_) => o_inputs += n }
             }
-            // `spendable_utxo_values` passes over every coin but P2PKH ones.
-            zip317_fee(std::iter::repeat(InputSize::STANDARD_P2PKH).take(t_inputs), &prep.t_outputs, o_inputs, prep.o_outputs.len(), prep.staking_action.is_some())
+            // `spendable_utxo_values` passes over every coin but P2PKH ones. The change output is
+            // priced in: it costs more only where the rest has too few Ironwood actions to pair it.
+            let staking = prep.staking_action.is_some();
+            let t_input = InputSize::Legacy(standard_p2pkh_input_size(tx_version(staking)));
+            zip317_fee(std::iter::repeat(t_input).take(t_inputs), &prep.t_outputs, o_inputs, prep.o_outputs.len() + 1, staking)
                 .ok().map(|fee| fee.into_u64())
         };
         let (picked, _) = pick_spends(&pools, total_spend, target_send, fee)
@@ -2411,47 +2517,51 @@ impl ManualWallet {
             }
         }
 
-        let min_spend = target_send + calc_fee::<P>(&txb, &prep).ok_or_else(|| "Could not calculate transaction fee.".to_string())?;
+        // The builder accepts only the exact fee, and a change output can raise it, so without
+        // change the inputs must match one total exactly, and with it they must reach another.
+        let no_change_spend = target_send + prep.fee_required().map_err(|_| "Could not calculate transaction fee.".to_string())?.into_u64();
+        let min_spend = target_send + prep.fee_with_outputs(prep.o_outputs.len() + 1).map_err(|_| "Could not calculate transaction fee.".to_string())?.into_u64();
         let change = match total_spend.cmp(&min_spend) {
+            _ if total_spend == no_change_spend => Zatoshis::ZERO,
             std::cmp::Ordering::Less => {
                 if prep.o_inputs.len() >= MAX_IRONWOOD_SPENDS || txb.transparent_inputs().len() >= MAX_TRANSPARENT_SPENDS {
                     tracing::warn!(name: "wallet.insufficient_funds", "tx build error: can't afford {min_spend} within {MAX_IRONWOOD_SPENDS} Ironwood and {MAX_TRANSPARENT_SPENDS} transparent inputs; only {total_spend} available from the largest; send a smaller amount to yourself first to merge notes");
                 } else {
                     tracing::warn!(name: "wallet.insufficient_funds", "tx build error: can't afford {min_spend}; only {total_spend} available from given sources");
                 }
-                return Err(self.funding(target_send, opts.staking_action.is_some()).err().map(|why| why.to_string()).unwrap_or_else(|| format!("Insufficient funds: need {min_spend} zats including fee; only {total_spend} available.")))
+                // The quote refuses an amount of zero, which is what an action that only pays its fee sends.
+                let why = if target_send > 0 { self.funding(target_send, opts.staking_action.is_some()).err() } else { None };
+                return Err(why.map(|why| why.to_string()).unwrap_or_else(|| format!("Insufficient funds: need {min_spend} zats including fee; only {total_spend} available.")))
             }, // can't afford
-            std::cmp::Ordering::Equal => Zatoshis::const_from_u64(0),
-            std::cmp::Ordering::Greater => {
-                // TODO: prefer shielded output
+            std::cmp::Ordering::Equal | std::cmp::Ordering::Greater => {
                 let change = to_zats_or_dump_err("tx build change", total_spend - min_spend).ok_or_else(|| "Amount is outside the monetary range.".to_string())?;
-                if let Some(ovk) = keys.orchard_ovk {
-                    s.sent(change, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
-                    s.recv(change, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
-                    if let Err(err) = txb.add_ironwood_output::<zip317::FeeError>(Some(ovk.clone()), orchard_addr.clone(), change, MemoBytes::empty()) {
-                        return Err(format!("tx build: failed to add change: {err:?}"));
-                    };
-                    prep.o_outputs.push(ProposedOrchardOutput{ ovk: Some(ovk), dst: orchard_addr.clone(), zats: change, memo: MemoBytes::empty() });
-                    tracing::debug!(name: "wallet.change_added", pool = "orchard", amount_zats = change.into_u64());
-                } else {
-                    t.sent(change, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
-                    t.recv(change, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
-                    if let Err(err) = txb.add_transparent_output(&t_addr, change) {
-                        return Err(format!("tx build: failed to add change: {err:?}"));
-                    };
-                    prep.t_outputs.push(ProposedTransparentOutput{ dst: t_addr, zats: change });
-                    tracing::debug!(name: "wallet.change_added", pool = "transparent", amount_zats = change.into_u64());
-                }
+                let ovk = keys.orchard_ovk.ok_or_else(|| "Ironwood viewing keys are unavailable, so the transaction can't pay its change.".to_string())?;
+                s.sent(change, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
+                s.recv(change, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
+                if let Err(err) = txb.add_ironwood_output::<zip317::FeeError>(Some(ovk.clone()), orchard_addr.clone(), change, MemoBytes::empty()) {
+                    return Err(format!("tx build: failed to add change: {err:?}"));
+                };
+                prep.o_outputs.push(ProposedOrchardOutput{ ovk: Some(ovk), dst: orchard_addr.clone(), zats: change, memo: MemoBytes::empty() });
+                tracing::debug!(name: "wallet.change_added", pool = "orchard", amount_zats = change.into_u64());
                 change
             }
         };
+
+        // A fee the builder disagrees with fails the build, so refuse here, before the notes are
+        // reserved and the send shows as under way.
+        let builder_fee = txb.get_fee(&zip317::FeeRule::standard()).map_err(|_| "Could not calculate transaction fee.".to_string())?.into_u64();
+        let paid_fee = total_spend - target_send - change.into_u64();
+        if paid_fee != builder_fee {
+            tracing::error!(name: "wallet.fee_mismatch", paid_fee, builder_fee, "The prepared transaction pays a fee the builder refuses.");
+            return Err(format!("The wallet prepared a fee of {paid_fee} zats, but the transaction needs exactly {builder_fee}."));
+        }
 
         tx.tx = WalletTx {
             part_flags: TxParts::FULL_TX,
             parts: [t, s],
             h: BlockHeight::PROPOSED,
             status: TxStatus::OnBc,
-            ..tx.tx
+            ..tx.tx.clone()
         };
         tx.prep = Some(prep);
         self.reserved_orchard_nfs.extend(tx.prep.as_ref().unwrap().o_inputs.iter().map(|spend| spend.note.nf));
@@ -2522,7 +2632,7 @@ impl ManualWallet {
         if count < 2 { return Err("Merge requires at least two eligible confirmed notes.".to_string()); }
         let total: u64 = picked.iter().map(|&i| values[i]).sum();
         let fee = ironwood_fee(count, false);
-        let amount = total.checked_sub(fee).filter(|&amount| amount > zip317::MARGINAL_FEE.into_u64())
+        let amount = total.checked_sub(fee).filter(|&amount| amount > marginal_fee())
             .ok_or_else(|| "Merge output would be dust after paying the fee.".to_string())?;
         let account = &self.accounts[0];
         let keys = PreparedKeys::from_ufvk_all(&account.ufvk);
@@ -2541,7 +2651,7 @@ impl ManualWallet {
     /// (Create or Convert) in our history.
     fn bond_signing_key(&self, bond_key: BondKey, bond_sk: &BondSpendingKey) -> Result<SigningKey, String> {
         for wallet_tx in &self.txs {
-            let Some(action) = wallet_tx.staking_action else { continue; };
+            let Some(action) = &wallet_tx.staking_action else { continue; };
             let Some((target_finalizer, amount_zats, bond_salt)) = action.bond_terms() else { continue; };
             if action.unique_pubkey() != bond_key {
                 continue;
@@ -2552,40 +2662,75 @@ impl ManualWallet {
     }
 
     /// Moves `amount_zats` of a finalizer's earned commission into a new bond we own,
-    /// targeting that same finalizer. We must hold the finalizer's signing key: the
-    /// conversion carries the finalizer's own authorization over (bond key, amount),
-    /// minted here. The bond key is derived exactly like a Create's so
-    /// `bond_signing_key` recovers it later from the mined action.
+    /// targeting that same finalizer, whose node signs the authorization.
     pub fn convert_finalizer_reward_using_ironwood<P: Parameters>(
         &mut self, network: P, tx: &mut ProposedTx, client: &mut CompactTxStreamerClient<Channel>,
         src_usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, amount_zats: u64, finalizer_key: &dyn FinalizerSigner,
     ) -> Result<(), String>
     {
-        let tz = Timer::scope("convert_finalizer_reward_using_ironwood");
-        use rand::RngCore;
         let finalizer = finalizer_key.finalizer()?;
+        self.convert_authorized_finalizer_reward_using_ironwood(network, tx, client, src_usk, orchard_tree, amount_zats, finalizer,
+            BondSalt(os_random_bytes()), |bond_key| finalizer_key.sign_reward_conversion(bond_key, amount_zats))
+    }
 
-        let mut bond_salt = BondSalt([0u8; 32]);
-        rand::rngs::OsRng.fill_bytes(&mut bond_salt.0);
-        let signing_key = src_usk.bond().derive_signing_key(&finalizer, amount_zats, &bond_salt);
-        let unique_pubkey = BondKey(<[u8; 32]>::from(
-            zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
-        let finalizer_signature = finalizer_key.sign_reward_conversion(&unique_pubkey, amount_zats)?;
-        if !bft::verify_finalizer_reward_conversion(finalizer, &unique_pubkey, amount_zats, &finalizer_signature) {
-            return Err("The finalizer's signature for this conversion does not verify.".to_string());
-        }
+    /// Moves `amount_zats` of `finalizer`'s earned commission into a new bond we own, targeting
+    /// that same finalizer. `authorize` gives the finalizer's last conversion and its hot key's
+    /// signature for the bond key it is passed. The bond key is derived exactly like a Create's so
+    /// `bond_signing_key` recovers it later from the mined action.
+    pub fn convert_authorized_finalizer_reward_using_ironwood<P: Parameters>(
+        &mut self, network: P, tx: &mut ProposedTx, client: &mut CompactTxStreamerClient<Channel>,
+        src_usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, amount_zats: u64, finalizer: bft::PubKeyID,
+        bond_salt: BondSalt, authorize: impl FnOnce(&BondKey) -> Result<(TxId, bft::scheme::TaggedSignature), String>,
+    ) -> Result<(), String>
+    {
+        let tz = Timer::scope("convert_finalizer_reward_using_ironwood");
+        let (signing_key, unique_pubkey) = conversion_bond_key(src_usk, finalizer, amount_zats, &bond_salt)?;
+        // Consensus checks the signature against the finalizer's current hot key and last
+        // conversion, which only the chain knows.
+        let (last_conversion, finalizer_signature) = authorize(&unique_pubkey)?;
 
         let opts = &TxOptions{
-            src_pools: &[TxPool::Ironwood(orchard_tree), TxPool::Transparent],
-            staking_action: Some(StakingAction::ConvertFinalizerRewardToDelegationBond {
+            src_pools: &[TxPool::Ironwood(orchard_tree)],
+            staking_action: Some(StakingAction::ConvertFinalizerReward {
                 unique_pubkey,
                 signature: bft::BondSignature::NIL,
                 bond_salt,
                 this_finalizer: finalizer,
                 amount_zats,
+                last_conversion,
                 finalizer_signature,
             }),
             staking_signing_key: Some(signing_key),
+        };
+        self.send_zats(network, tx, client, &[], src_usk, opts)
+    }
+
+    /// Publishes the certificate the node's cold key signs for its hot key of `key_version`,
+    /// paying the fee from our notes. The certificate authorizes itself, so no bond key signs.
+    pub fn publish_hot_key_using_ironwood<P: Parameters>(
+        &mut self, network: P, tx: &mut ProposedTx, client: &mut CompactTxStreamerClient<Channel>,
+        src_usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, key_version: u64, finalizer_key: &dyn FinalizerSigner,
+    ) -> Result<(), String>
+    {
+        let certificate = finalizer_key.sign_hot_key_certificate(key_version)?;
+        if certificate.identity() != finalizer_key.finalizer()?.0 || certificate.key_version != key_version {
+            return Err("The node signed a hot-key certificate for another identity or version.".to_string());
+        }
+        self.publish_hot_key_certificate_using_ironwood(network, tx, client, src_usk, orchard_tree, certificate)
+    }
+
+    /// Publishes `certificate`, signed by any custody of its cold key, paying the fee from our
+    /// notes. The certificate authorizes itself, so no bond key signs, and any wallet may pay.
+    pub fn publish_hot_key_certificate_using_ironwood<P: Parameters>(
+        &mut self, network: P, tx: &mut ProposedTx, client: &mut CompactTxStreamerClient<Channel>,
+        src_usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, certificate: bft::hot_key::HotKeyCertificate,
+    ) -> Result<(), String>
+    {
+        let tz = Timer::scope("publish_hot_key_certificate_using_ironwood");
+        let opts = &TxOptions{
+            src_pools: &[TxPool::Ironwood(orchard_tree)],
+            staking_action: Some(StakingAction::PublishHotKey(std::sync::Arc::new(certificate))),
+            staking_signing_key: None,
         };
         self.send_zats(network, tx, client, &[], src_usk, opts)
     }
@@ -2596,35 +2741,23 @@ impl ManualWallet {
     ) -> Result<(), String>
     {
         let tz = Timer::scope("stake_ironwood_to_finalizer");
-        // The target capability must verify or consensus will reject the whole tx;
-        // refuse to build rather than burn a fee on a doomed action.
-        if !target_finalizer.verify() {
-            return Err("Invalid finalizer address capability.".to_string());
-        }
-        // Consensus takes a small-order key until FeaturenetUpgrade3, but anyone can sign for
-        // it: vote with the stake and convert its commission.
-        if target_finalizer.pub_key.is_small_order() {
-            return Err("The finalizer address uses an unsafe small-order key.".to_string());
-        }
-        // From FeaturenetUpgrade1 consensus only accepts new bonds of a power of 10 zats.
+        // `target_finalizer` was checked on the chain when decoded ([decode_finalizer_address]).
+        // Consensus only accepts new bonds of a power of 10 zats.
         if !zcash_primitives::transaction::is_power_of_10(exact_amount_to_send) {
             return Err(format!("Bond amount {exact_amount_to_send} zats must be a power of ten."));
         }
         let account = &self.accounts[0];
         let keys = PreparedKeys::from_ufvk_all(&account.ufvk);
         if let Some(ovk) = keys.orchard_ovk {
-            use rand::RngCore;
-            let mut bond_salt = BondSalt([0u8; 32]);
-            rand::rngs::OsRng.fill_bytes(&mut bond_salt.0);
-
-            let signing_key = src_usk.bond().derive_signing_key(
-                &target_finalizer.pub_key, exact_amount_to_send, &bond_salt);
+            let bond_salt = BondSalt(os_random_bytes());
+            let signing_key = bond_key_of(src_usk)?.derive_signing_key(
+                &target_finalizer.cold_key_hash, exact_amount_to_send, &bond_salt);
             let unique_pubkey = BondKey(<[u8; 32]>::from(
                 zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
 
             let opts = &TxOptions{
                 src_pools: &[TxPool::Ironwood(orchard_tree)],
-                staking_action: Some(StakingAction::CreateNewDelegationBond {
+                staking_action: Some(StakingAction::Create {
                     amount_zats: exact_amount_to_send,
                     unique_pubkey,
                     bond_salt,
@@ -2639,57 +2772,64 @@ impl ManualWallet {
         }
     }
 
-    pub fn begin_unbonding_using_ironwood<P: Parameters>(
+    pub fn unbond_using_ironwood<P: Parameters>(
         &mut self, network: P, tx: &mut ProposedTx, client: &mut CompactTxStreamerClient<Channel>,
         src_usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, bond_key: BondKey,
     ) -> Result<(), String>
     {
-        let tz = Timer::scope("begin_unbonding_using_ironwood");
-        let signing_key = self.bond_signing_key(bond_key, src_usk.bond())?;
+        let tz = Timer::scope("unbond_using_ironwood");
+        let signing_key = self.bond_signing_key(bond_key, bond_key_of(src_usk)?)?;
         let account = &self.accounts[0];
         let opts = &TxOptions{
-            src_pools: &[TxPool::Ironwood(orchard_tree), TxPool::Transparent],
-            staking_action: Some(StakingAction::BeginDelegationUnbonding {
+            src_pools: &[TxPool::Ironwood(orchard_tree)],
+            staking_action: Some(StakingAction::Unbond {
                 unique_pubkey: bond_key,
                 signature: bft::BondSignature::NIL,
-                spends: self.bond_spends(&network, bond_key),
+                spends: self.bond_spends(bond_key)?,
             }),
             staking_signing_key: Some(signing_key),
         };
         self.send_zats(network, tx, client, &[], src_usk, opts)
     }
 
-    /// The bond's current target as a full capability, replayed from this
-    /// wallet's own mined transactions (the latest Create/Retarget for the bond
-    /// carries the address). Consensus validates a retarget's `from` against the
-    /// bond's actual target, so this must reflect the chain, not local intent.
-    pub fn current_bond_target_address(&self, bond_key: BondKey) -> Option<bft::FinalizerAddress> {
-        let mut target = None;
+    /// The address of the bond's current target, replayed from this wallet's own mined
+    /// transactions. Consensus checks a redelegate's `from` against the bond's target on chain,
+    /// so only mined actions count. A Create or Redelegate carries the address. A
+    /// ConvertFinalizerReward names its finalizer by identity alone, so the address comes from
+    /// `roster` (as [decode_roster_bytes] checked it) or from another of this wallet's actions.
+    pub fn current_bond_target_address(&self, bond_key: BondKey, chain_id: &[u8; 32], roster: &[RosterMember]) -> Result<bft::FinalizerAddress, String> {
+        let (mut created, mut redelegated) = (None, None);
         for tx in &self.txs {
             if !(tx.is_on_bc() && tx.h.is_in_block()) { continue; }
-            match tx.staking_action.as_ref() {
-                Some(&StakingAction::CreateNewDelegationBond { unique_pubkey, target_finalizer, .. })
-                    if unique_pubkey == bond_key => target = Some(target_finalizer),
-                Some(&StakingAction::RetargetDelegationBond { unique_pubkey, to_finalizer, .. })
-                    if unique_pubkey == bond_key => target = Some(to_finalizer),
-                _ => {}
+            let Some(action) = tx.staking_action.as_ref().filter(|action| action.bond_key() == bond_key) else { continue };
+            if action.bond_terms().is_some() {
+                created = Some(action);
+            } else if matches!(action, StakingAction::Redelegate { .. }) {
+                redelegated = Some(action);
             }
         }
-        target
+        let action = redelegated.or(created).ok_or_else(|| format!("No mined transaction found that created bond {bond_key}."))?;
+        if let Some(address) = action.target_finalizer_address() {
+            return Ok(address);
+        }
+
+        let finalizer = action.target_finalizer(chain_id);
+        roster.iter().find(|member| member.pub_key == finalizer).and_then(|member| member.finalizer_address)
+            .or_else(|| self.txs.iter()
+                .filter_map(|tx| tx.staking_action.as_ref())
+                .flat_map(|action| [action.target_finalizer_address(), action.from_finalizer_address()])
+                .flatten()
+                .find(|address| address.checked_identity(chain_id) == Some(finalizer)))
+            .ok_or_else(|| format!("Bond {bond_key} is staked to finalizer {finalizer}, whose address a redelegation must name. The node's roster does not give that address, and no staking action of this wallet does."))
     }
 
-    /// The bond txid this wallet's next action on `bond_key` must spend, or `None` before
-    /// FeaturenetUpgrade3, when actions carry none. The bond txid starts as the txid of the
-    /// transaction that created the bond, and each mined action that spends it moves it to that
+    /// The bond txid this wallet's next action on `bond_key` must spend. The bond txid starts as
+    /// the txid of the transaction that created the bond, and each mined action that spends it moves it to that
     /// action's txid. The search starts from the bond txid the node last reported, which covers
     /// actions other wallets mined, or else from this wallet's own mined create, and follows
     /// this wallet's own mined actions from there, which covers ones the node reported before.
-    /// It is `None` too when the wallet knows neither starting point.
-    pub fn bond_spends<P: Parameters>(&self, network: &P, bond_key: BondKey) -> Option<TxId> {
-        let next_h = LRZBlockHeight::from_u32(self.chain_tip_h.0 + 1);
-        if !network.is_nu_active(zcash_protocol::consensus::NetworkUpgrade::FeaturenetUpgrade3, next_h) {
-            return None;
-        }
+    /// It is an error when the wallet knows neither starting point.
+    pub fn bond_spends(&self, bond_key: BondKey) -> Result<TxId, String> {
         let own_create = || {
             self.txs
                 .iter()
@@ -2697,7 +2837,8 @@ impl ManualWallet {
                 .find(|tx| tx.staking_action.as_ref().is_some_and(|action| action.bond_key() == bond_key && !action.acts_on_existing_bond()))
                 .map(|tx| tx.txid)
         };
-        let mut bond_txid = self.seen_bond_txids.get(&bond_key).copied().or_else(own_create)?;
+        let mut bond_txid = self.seen_bond_txids.get(&bond_key).copied().or_else(own_create)
+            .ok_or_else(|| format!("No mined transaction found that created bond {bond_key}."))?;
         'follow: loop {
             for tx in &self.txs {
                 if !(tx.is_on_bc() && tx.h.is_in_block()) { continue; }
@@ -2707,35 +2848,29 @@ impl ManualWallet {
                     continue 'follow;
                 }
             }
-            return Some(bond_txid);
+            return Ok(bond_txid);
         }
     }
 
-    pub fn retarget_bond_using_ironwood<P: Parameters>(
+    pub fn redelegate_bond_using_ironwood<P: Parameters>(
         &mut self, network: P, tx: &mut ProposedTx, client: &mut CompactTxStreamerClient<Channel>,
         src_usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, bond_key: BondKey, new_target: bft::FinalizerAddress,
+        chain_id: &[u8; 32], roster: &[RosterMember],
     ) -> Result<(), String>
     {
-        let tz = Timer::scope("begin_unbonding_using_ironwood");
-        if !new_target.verify() {
-            return Err("Invalid finalizer address capability.".to_string());
-        }
-        if new_target.pub_key.is_small_order() {
-            return Err("The finalizer address uses an unsafe small-order key.".to_string());
-        }
-        let signing_key = self.bond_signing_key(bond_key, src_usk.bond())?;
-        let Some(from_finalizer) = self.current_bond_target_address(bond_key) else {
-            return Err(format!("No mined create/retarget found for bond {bond_key}."));
-        };
+        let tz = Timer::scope("unbond_using_ironwood");
+        // `new_target` was checked on the chain when decoded ([decode_finalizer_address]).
+        let signing_key = self.bond_signing_key(bond_key, bond_key_of(src_usk)?)?;
+        let from_finalizer = self.current_bond_target_address(bond_key, chain_id, roster)?;
         let account = &self.accounts[0];
         let opts = &TxOptions{
-            src_pools: &[TxPool::Ironwood(orchard_tree), TxPool::Transparent],
-            staking_action: Some(StakingAction::RetargetDelegationBond {
+            src_pools: &[TxPool::Ironwood(orchard_tree)],
+            staking_action: Some(StakingAction::Redelegate {
                 unique_pubkey: bond_key,
                 signature: bft::BondSignature::NIL,
                 from_finalizer,
                 to_finalizer: new_target,
-                spends: self.bond_spends(&network, bond_key),
+                spends: self.bond_spends(bond_key)?,
             }),
             staking_signing_key: Some(signing_key),
         };
@@ -2748,7 +2883,7 @@ impl ManualWallet {
     ) -> Result<(), String>
     {
         let tz = Timer::scope("claim_bond_using_ironwood");
-        let signing_key = self.bond_signing_key(bond_key, src_usk.bond())?;
+        let signing_key = self.bond_signing_key(bond_key, bond_key_of(src_usk)?)?;
         let account = &self.accounts[0];
         let keys = PreparedKeys::from_ufvk_all(&account.ufvk);
         let (_t_addr, _p2sh, ua) = addrs_from_account(account, 0).unwrap(); // @Hack
@@ -2760,12 +2895,9 @@ impl ManualWallet {
                     if let Ok(bond_txid) = <[u8; 32]>::try_from(info.version.as_slice()) {
                         self.seen_bond_txids.insert(bond_key, TxId::from_bytes(bond_txid));
                     }
-                    // Refuse a withdrawal the node would reject on the calendar (#248): it must be
-                    // in a staking day, at least the action delay after the unbonding (status 1).
-                    let s = bft::PROTOTYPE_STAKING;
+                    // Refuse a withdrawal the node would reject on the calendar (#248). Status 1 is unbonding.
                     let next_h = self.chain_tip_h.0.saturating_add(1);
-                    let from = next_h.max(info.last_action_height.saturating_add(s.action_delay));
-                    let from = if from % s.period < s.day_window { from } else { (from / s.period + 1) * s.period };
+                    let from = withdrawable_from(info.last_action_height, next_h);
                     if info.status == 1 && from > next_h {
                         return Err(format!("Bond {bond_key} cannot be withdrawn yet: a withdrawal must be in a Staking Day after the unbonding's, so from height {from}."));
                     }
@@ -2782,11 +2914,11 @@ impl ManualWallet {
             // output of the full amount would fail as unaffordable once the fee is added.
             let opts = &TxOptions{
                 src_pools: &[],
-                staking_action: Some(StakingAction::WithdrawDelegationBond {
+                staking_action: Some(StakingAction::Withdraw {
                     amount_zats,
                     unique_pubkey: bond_key,
                     signature: bft::BondSignature::NIL,
-                    spends: self.bond_spends(&network, bond_key),
+                    spends: self.bond_spends(bond_key)?,
                 }),
                 staking_signing_key: Some(signing_key),
             };
@@ -2840,7 +2972,7 @@ impl ManualWallet {
         let checks = [t, s, b];
         if let Some(check_all) = WalletTxPart::checked_sum(&checks) {
             let part_strs = ["transparent", "shielded", "bonded"];
-            let tx_parts = [tx.parts[0], tx.parts[1], WalletTxPart::from_staking_action(tx.staking_action)];
+            let tx_parts = [tx.parts[0], tx.parts[1], WalletTxPart::from_staking_action(&tx.staking_action)];
             for i in 1..2 { // ignore bonded for now
                 let mut ok = true;
                 ok &= tx_parts[i].recv_zats == checks[i].recv_zats;
@@ -2916,6 +3048,99 @@ impl PoWCache {
 //     2                  1
 // #############-------------------
 //              ###################
+
+/// The block's hash, or None (with a warning) if it is not 32 bytes: the server may be somebody else's.
+fn block_hash(block: &CompactBlock) -> Option<[u8;32]> {
+    let hash = <[u8;32]>::try_from(&block.hash[..]).ok();
+    if hash.is_none() {
+        tracing::warn!(name: "wallet.invalid_block_hash", height = block.height, length = block.hash.len());
+    }
+    hash
+}
+
+/// Reads the blocks of the range asked for, both ends included, and no more, however many the
+/// server sends. A stream that fails part way still gives the blocks before the failure.
+async fn read_block_range(stream: &mut tonic::Streaming<CompactBlock>, (first_h, last_h): (u64, u64)) -> Vec<CompactBlock> {
+    let mut blocks = Vec::new();
+    while (blocks.len() as u64) < last_h + 1 - first_h {
+        match next_stream_message(stream).await { // TODO: bulk await these?
+            Ok(Some(block)) if block.height <= last_h => blocks.push(block),
+            Ok(_) => break,
+            Err(err) => {
+                if err.code() != tonic::Code::OutOfRange {
+                    tracing::warn!(name: "wallet.block_fetch_failed", error = %err);
+                }
+                break; // we can still update with the blocks we got, we don't need to fully reset
+            }
+        }
+    }
+    blocks
+}
+
+/// Where to look next for the block a reorg left from, after a range from `req_start_h` did not
+/// join the cached chain. None once the search has been to the start of the chain.
+fn rewound_start_h(req_start_h: u64, distance: u64) -> Option<u64> {
+    (req_start_h > 0).then(|| req_start_h.saturating_sub(distance))
+}
+
+/// Adds a downloaded range to the cache, up to the first block that is malformed or does not follow
+/// the one before it. That block and the rest are dropped from the range; the next pass asks for
+/// them again. The blocks left have 32-byte block hashes and txids, and heights that fit 32 bits.
+fn cache_valid_blocks(pow_cache: &mut PoWCache, new_blocks: &mut Vec<CompactBlock>) {
+    for block_i in 0..new_blocks.len() {
+        // TODO: more data validation?
+        let block = &new_blocks[block_i];
+        let new_tip_h = block.height;
+        let hash = block_hash(block);
+        let prev_hash = <[u8;32]>::try_from(&block.prev_hash[..]);
+        let mut data_is_invalid = false;
+        if prev_hash.is_err() {
+            tracing::warn!(name: "wallet.invalid_parent_hash", height = new_tip_h, length = block.prev_hash.len());
+            data_is_invalid = true;
+        }
+        if <u32>::try_from(new_tip_h).is_err() {
+            tracing::warn!(name: "wallet.invalid_height", "block height cannot be stored in 32 bits: {}", new_tip_h);
+            data_is_invalid = true;
+        }
+        // The first block may replace cached ones, after a reorg.
+        let lowest_h = if block_i == 0 { 1 } else { pow_cache.next_tip_h };
+        if new_tip_h < lowest_h || new_tip_h > pow_cache.next_tip_h {
+            tracing::warn!(name: "wallet.invalid_height", "block height {} is not the next one, {}", new_tip_h, pow_cache.next_tip_h);
+            data_is_invalid = true;
+        }
+        // TODO: are TxIds LE or BE?
+        if let Some(tx) = block.vtx.iter().find(|tx| tx.txid.len() != 32) {
+            tracing::warn!(name: "wallet.invalid_transaction_hash", height = new_tip_h, length = tx.txid.len());
+            data_is_invalid = true;
+        }
+
+        let (Some(hash), Ok(prev_hash), false) = (hash, prev_hash, data_is_invalid) else {
+            new_blocks.truncate(block_i);
+            return;
+        };
+        if pow_cache.hash_at_h(new_tip_h - 1) != Some(prev_hash) {
+            // NOTE: there appears to be no guarantee of atomicity within range, e.g.:
+            // request       v--------v
+            // original #######################
+            // reorg    ###--------------------------
+            // switch at       |
+            // invalid res   ##--------
+            // valid 1       ##########
+            // valid 2       ----------
+            tracing::debug!(name: "wallet.reorg_detected", "reorg occurred in the middle of the returned blocks, caching up to the reorg, then we'll update to the other chain on the next iteration");
+            new_blocks.truncate(block_i);
+            return;
+        }
+        pow_cache.push_new_tip(new_tip_h, hash);
+    }
+}
+
+/// The height from which a transparent scan that failed part way has to be read again: the one
+/// after the last transaction it delivered. A height outside the range asked for, such as a side
+/// chain transaction's u64::MAX, says nothing about how far the scan got.
+fn failed_scan_h(delivered: &[RawTransaction], last_h: u64) -> u64 {
+    delivered.iter().rev().find(|tx| tx.height <= last_h).map_or(0, |tx| tx.height + 1)
+}
 
 /// PUSH NOTE/TXS IN HEIGHT ORDER
 // ALT: dump non mempool
@@ -3314,19 +3539,19 @@ fn read_full_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedKeys
 
     // NOTE: these are only from *our* perspective
     let mut t = WalletTxPart::ZERO;
-    let mut is_coinbase = false;
+    // A version 7 coinbase has no transparent input to know it by.
+    let is_coinbase = zcash_primitives::transaction::coinbase::is_coinbase(tx);
     let account = &mut wallet.accounts[account_i];
 
     if let Some(t_bundle) = tx.transparent_bundle() {
         // TODO: t_bundle.authorization
 
         // println!("t_bundle: {t_bundle:?}");
-        is_coinbase = t_bundle.is_coinbase();
         // HANDLE SPENT TXIDS
         if !is_coinbase {
-            for input in &t_bundle.vin {
-                if let Some(&prevout_txid_h) = wallet.tx_h_map.get(input.prevout.txid()) {
-                    if let Some(utxo_i) = txo_recv_h_position(&account.utxos, prevout_txid_h, &input.prevout) {
+            for input in t_bundle.vin() {
+                if let Some(&prevout_txid_h) = wallet.tx_h_map.get(&TxId::from_bytes(*input.prevout().hash())) {
+                    if let Some(utxo_i) = txo_recv_h_position(&account.utxos, prevout_txid_h, input.prevout()) {
                         // fallible work first: a `?` between the remove and the insert would drop the txo
                         t.spent(account.utxos[utxo_i].value, true)?;
                         let utxo = account.utxos.remove(utxo_i);
@@ -3352,7 +3577,7 @@ fn read_full_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedKeys
                         //     debug_assert!(last_stxo.spent_h <= stxo.spent_h, "{} <= {}", last_stxo.spent_h, stxo.spent_h);
                         // }
                         txo_spent_h_insert(&mut account.stxos, stxo);
-                    } else if let Some(txo_i) = txo_recv_h_position(&account.recv_txos, prevout_txid_h, &input.prevout) {
+                    } else if let Some(txo_i) = txo_recv_h_position(&account.recv_txos, prevout_txid_h, input.prevout()) {
                         // NOTE: we need to use our own tracking of the TXO as otherwise we don't know the value
                         t.spent(account.recv_txos[txo_i].value, true)?;
                     } else {
@@ -3365,7 +3590,7 @@ fn read_full_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedKeys
         }
 
         // PUSH NEW UNSPENT UTXOS
-        for (out_i, txout) in t_bundle.vout.iter().enumerate() {
+        for (out_i, txout) in t_bundle.vout().iter().enumerate() {
             let value = txout.value();
             if t.spent_note_count > 0 {
                 // we spent money in this TX, so we must be responsible for the sends as well
@@ -3478,6 +3703,14 @@ fn read_full_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedKeys
         }
     }
 
+    // A staking action is ours if it creates a bond whose key we derive, or if this wallet built the
+    // tx: it spent our coin or note, or our OVK opens one of its outputs (a claim's change). A tx
+    // that only pays us is not ours (#295).
+    let we_built_it = t.spent_note_count > 0 || s.spent_note_count > 0 || s.sent_note_count > 0;
+    let bond_sk = wallet.accounts[account_i].bond_sk.as_ref();
+    let staking_action = tx.staking_action().filter(|action| we_built_it || action.bond_terms().zip(bond_sk).is_some_and(
+        |((target, amount_zats, bond_salt), bond_sk)| bond_sk.recover_signing_key(&target, amount_zats, &bond_salt, action.unique_pubkey()).is_some()));
+
     let new_tx = WalletTx {
         account_id: 0,
         txid,
@@ -3489,9 +3722,7 @@ fn read_full_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedKeys
         memo,
         is_coinbase,
         status,
-        // Keep the staking action only if this wallet built the tx: it spent our coin or note, or our
-        // OVK opens one of its outputs (a claim's change). A tx that only pays us is not ours (#295).
-        staking_action: tx.staking_action().filter(|_| t.spent_note_count > 0 || s.spent_note_count > 0 || s.sent_note_count > 0),
+        staking_action,
     };
 
     update_insert_i(&wallet.txs, insert_i, block_h);
@@ -3545,7 +3776,7 @@ static FAUCET_Q: Mutex<FaucetQ> = Mutex::new(FaucetQ {
 const TEST_FAUCET: bool = false;
 const FAUCET_VALUE: u64 = 50_000_000;
 /// The ZIP-317 fee of the smallest faucet payment (two actions).
-const FAUCET_MIN_FEE: u64 = 10_000;
+const FAUCET_MIN_FEE: u64 = 2_000;
 
 // CHEAT
 fn user_view_of_faucet_tx(tx: &WalletTx) -> WalletTx {
@@ -3560,7 +3791,7 @@ fn user_view_of_faucet_tx(tx: &WalletTx) -> WalletTx {
                     ..WalletTxPart::ZERO
             }
         ],
-        ..*tx
+        ..tx.clone()
     }
 }
 
@@ -3888,9 +4119,17 @@ fn read_compact_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedK
 }
 
 
-/// Bonded positions (bond, target finalizer, zats) and unbonding positions (bond, zats), from
-/// the staking actions recorded on `txs`.
-fn stake_positions(txs: &[WalletTx]) -> (Vec<(ScanBond, PubKeyID, u64)>, Vec<(ScanBond, u64, u32)>) {
+/// The first height, `next_h` or later, at which the staking calendar allows withdrawing a bond
+/// unbonded at `unbonded_h`: in a staking day, at least the action delay after the unbonding.
+fn withdrawable_from(unbonded_h: u32, next_h: u32) -> u32 {
+    let s = bft::PROTOTYPE_STAKING;
+    let from = next_h.max(unbonded_h.saturating_add(s.action_delay));
+    if from % s.period < s.day_window { from } else { (from / s.period + 1) * s.period }
+}
+
+/// Bonded positions (bond, target finalizer, zats) and unbonding positions (bond, zats, unbonded
+/// height), from the staking actions recorded on `txs`.
+fn stake_positions(txs: &[WalletTx], chain_id: &[u8; 32]) -> (Vec<(ScanBond, PubKeyID, u64)>, Vec<(ScanBond, u64, u32)>) {
     let mut stake_positions_bonded: Vec<(ScanBond, PubKeyID, u64)> = Vec::new();
     let mut stake_positions_unbonded: Vec<(ScanBond, u64, u32)> = Vec::new();
     // Two passes, creates first: txs are sorted by (height, discovery), so an
@@ -3899,26 +4138,26 @@ fn stake_positions(txs: &[WalletTx]) -> (Vec<(ScanBond, PubKeyID, u64)>, Vec<(Sc
     // the real bond once the create is reached.
     for tx in txs {
         if !(tx.is_on_bc() && tx.h.is_in_block()) { continue; }
-        // Create and Convert both mint a bond we own
+        // Create and ConvertFinalizerReward both mint a bond we own
         let Some(action) = tx.staking_action.as_ref() else { continue; };
-        if let Some((target_finalizer, amount_zats, _salt)) = action.bond_terms() {
+        if let Some((_target, amount_zats, _salt)) = action.bond_terms() {
             stake_positions_bonded.push((ScanBond {
                 pk: action.unique_pubkey(),
                 initial_val: amount_zats,
                 create_height: tx.h.0,
                 create_txid: tx.txid,
-            }, target_finalizer, amount_zats));
+            }, action.target_finalizer(chain_id), amount_zats));
         }
     }
     for tx in txs {
         if !(tx.is_on_bc() && tx.h.is_in_block()) { continue; }
         match tx.staking_action.as_ref() {
-            Some(&StakingAction::RetargetDelegationBond { unique_pubkey, to_finalizer, .. }) => {
+            Some(&StakingAction::Redelegate { unique_pubkey, to_finalizer, .. }) => {
                 if let Some((_bond, finalizer, _latest_zats)) = stake_positions_bonded.iter_mut().find(|(bond, _, _)| bond.pk == unique_pubkey) {
-                    *finalizer = to_finalizer.pub_key;
+                    *finalizer = to_finalizer.identity(chain_id);
                 }
             }
-            Some(&StakingAction::BeginDelegationUnbonding { unique_pubkey, .. }) => {
+            Some(&StakingAction::Unbond { unique_pubkey, .. }) => {
                 if let Some(existing_i) = stake_positions_bonded.iter().position(|(bond, _, _)| bond.pk == unique_pubkey) {
                     let (bond, _finalizer, latest) = stake_positions_bonded.remove(existing_i);
                     stake_positions_unbonded.push((bond, latest, tx.h.0));
@@ -3933,7 +4172,7 @@ fn stake_positions(txs: &[WalletTx]) -> (Vec<(ScanBond, PubKeyID, u64)>, Vec<(Sc
                     }, u64::MAX, tx.h.0));
                 }
             }
-            Some(&StakingAction::WithdrawDelegationBond { unique_pubkey, .. }) => {
+            Some(&StakingAction::Withdraw { unique_pubkey, .. }) => {
                 if let Some(existing_i) = stake_positions_unbonded.iter().position(|(bond, _, _)| bond.pk == unique_pubkey) {
                     stake_positions_unbonded.remove(existing_i);
                 }
@@ -3992,6 +4231,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
 
         let account = ManualAccount {
             ufvk: usk.to_unified_full_viewing_key(),
+            bond_sk: usk.bond().cloned(),
             birthday: BlockHeight(0),
             balance_changes: vec![(BlockHeight(0), data_api::AccountBalance::ZERO)],
             fully_decoded_h: BlockHeight(0),
@@ -4016,6 +4256,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             seen_bond_values: HashMap::new(),
             seen_bond_txids: HashMap::new(),
             care_about_bonds: Vec::new(),
+            missing_bonds: HashMap::new(),
             sent_txs: HashMap::new(), reserved_orchard_nfs: Vec::new(),
         };
 
@@ -4372,7 +4613,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
         state.user_recv_ua = user_ua_str.clone();
         state.is_faucet = run_faucet;
         state.user_seed_mnemonic = user_mnemonic.to_string();
-        state.user_ufvk = user_account.ufvk.encode(network);
+        state.user_ufvk = user_account.ufvk.encode(network).expect("a key with shielded items has an encoding");
         rpc_state.publish_ufvk(state.user_ufvk.clone());
     }
 
@@ -4433,7 +4674,11 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
     // checkpoints every 8 or 16 blocks and rounding a reorg target down to the nearest
     // checkpoint; a later alternative considered 16/32 blocks and always syncing from the
     // start of one. Choose and document the interval before replacing per-block checkpoints.
-    const REWIND_DISTANCE: u64 = (MAX_BLOCK_REORG_HEIGHT as u64 + 1); // must exceed max reorg height
+    // @Todo: Wallets should follow a reorganization of any depth: rewind to the fork point the node
+    // reports, bounded by the finalized height. The checkpoints below cover one rewind of this
+    // distance, the same as librustzcash's PRUNING_DEPTH. The node follows reorganizations up to
+    // MAX_BLOCK_REORG_HEIGHT deep, and one deeper than this distance needs a rescan, which a restart does.
+    const REWIND_DISTANCE: u64 = 100;
 
     const T_ADDR_RECHECK_WINDOW: u64 = REWIND_DISTANCE;
 
@@ -4441,16 +4686,33 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
 
     let genesis_hash = loop {
         match lightwallet_rpc(client.get_block(BlockId { height: 0, hash: Vec::new() })).await {
-            Ok(block) => { break <[u8;32]>::try_from(&block.into_inner().hash[..]).unwrap() },
+            Ok(block) => if let Some(hash) = block_hash(&block.into_inner()) { break hash },
             Err(err) => { tracing::warn!(name: "wallet.genesis_fetch_failed", error = %err) },
         }
         tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
     };
+    // The node's network, for finalizer addresses' text form. A node that names no network the
+    // wallet knows gets asked again: an address written for the wrong network is refused there.
+    let node_chain = loop {
+        match lightwallet_rpc(client.get_lightd_info(Empty {})).await {
+            Ok(info) => {
+                let chain_name = info.into_inner().chain_name;
+                match network_from_chain_name(&chain_name) {
+                    Some(network) => break NodeChain { network, id: genesis_hash },
+                    None => tracing::warn!(name: "wallet.unknown_chain_name", chain_name = %chain_name),
+                }
+            }
+            Err(err) => { tracing::warn!(name: "wallet.lightd_info_fetch_failed", error = %err) },
+        }
+        tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+    };
+
+    wallet_state.lock().unwrap().chain = Some(node_chain);
 
     let mut roster: Vec<RosterMember> = Vec::new();
     let mut pow_cache = PoWCache::new(0, genesis_hash);
     // NOTE: checkpoints allow us to reset the tree after a reorg & also create spend anchors.
-    // Retention must exceed the deepest reorg rewind.
+    // Retention must exceed one rewind.
     const CHECKPOINTS_N: usize = (REWIND_DISTANCE + 1) as usize;
     let mut orchard_tree = OrchardShardTree::new(shardtree::store::memory::MemoryShardStore::empty(), CHECKPOINTS_N);
     orchard_tree.checkpoint(BlockHeight(0)).unwrap();
@@ -4608,7 +4870,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                 Err(err) => tracing::warn!(name: "wallet.roster_fetch_failed", error = %err),
                 Ok(res) => {
                     let roster_bytes = res.into_inner().data;
-                    match decode_roster_bytes(&roster_bytes) {
+                    match decode_roster_bytes(&roster_bytes, &genesis_hash) {
                         Ok(new_roster) => {
                             for member in &new_roster {
                                 let voting_power_check: u64 = member.txids.iter().map(|txid| txid.zats).sum();
@@ -4734,25 +4996,8 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             }
 
             // COMPACT BLOCKS - DOWNLOAD
-            let mut new_blocks: Vec<CompactBlock> = Vec::new();
-            match block_range_res {
-                Ok(blocks) => {
-                    let mut block_stream = blocks.into_inner();
-                    loop {
-                        match next_stream_message(&mut block_stream).await { // TODO: bulk await these?
-                            Ok(Some(block)) => {
-                                new_blocks.push(block)
-                            }
-                            Ok(None) => break,
-                            Err(err) => {
-                                if err.code() != tonic::Code::OutOfRange {
-                                    tracing::warn!(name: "wallet.block_fetch_failed", error = %err);
-                                }
-                                break; // we can still update with the blocks we got, we don't need to fully reset
-                            }
-                        }
-                    }
-                }
+            let mut new_blocks: Vec<CompactBlock> = match block_range_res {
+                Ok(blocks) => read_block_range(&mut blocks.into_inner(), req_rng).await,
                 Err(err) => {
                     tracing::warn!(name: "wallet.block_range_failed", error = %err);
                     continue 'outer_sync;
@@ -4760,10 +5005,10 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             };
 
             // COMPACT BLOCKS - VALIDATE & CACHE
+            let nothing_to_sync = (Vec::new(), Vec::new(), None, req_rng, ChainState::empty(LRZBlockHeight::from_u32(0), zcash_primitives::block::BlockHash([0; 32])));
             let mut sync_from_i = None;
             if new_blocks.len() > 0 {
                 // TODO: max of this & finalised height
-                let mut first_new_block_i = 0;
                 {
                     let i = 0;
                     // NOTE: here we always truncate back to the first block in a range that overlaps ours
@@ -4777,7 +5022,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                         continue 'outer_sync;
                     };
 
-                    let expected_prev_hash = pow_cache.hash_at_h(new_blocks[i].height-1);
+                    let expected_prev_hash = new_blocks[i].height.checked_sub(1).and_then(|h| pow_cache.hash_at_h(h));
                     if i == 0 {
                         let mut needs_resync = false;
                         if prev_hash != prev_tip_chain_state.block_hash().0 {
@@ -4790,7 +5035,11 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                         }
                         if needs_resync {
                             tracing::debug!(name: "wallet.reorg_detected", "Restarting scan after a chain discontinuity");
-                            req_start_h = req_start_h.saturating_sub(REWIND_DISTANCE);
+                            let Some(lower_start_h) = rewound_start_h(req_start_h, REWIND_DISTANCE) else {
+                                tracing::warn!(name: "wallet.no_common_block", "The server's blocks do not join the wallet's chain at any height");
+                                break 'sync_find_continuation_point nothing_to_sync;
+                            };
+                            req_start_h = lower_start_h;
                             continue 'sync_find_continuation_point;
                         }
                     }
@@ -4804,61 +5053,14 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                 }
 
 
-                for block_i in first_new_block_i..new_blocks.len() {
-                    // TODO: more data validation?
-                    let mut data_is_invalid = false;
-                    let hash = if let Ok(hash) = <[u8;32]>::try_from(&new_blocks[block_i].hash[..]) {
-                        hash
-                    } else {
-                        tracing::warn!(name: "wallet.invalid_block_hash", height = new_blocks[block_i].height, length = new_blocks[block_i].hash.len());
-                        data_is_invalid = true;
-                        [0;32]
-                    };
-                    if <u32>::try_from(new_blocks[block_i].height).is_err() {
-                        tracing::warn!(name: "wallet.invalid_height", "block height cannot be stored in 32 bits: {}", new_blocks[block_i].height);
-                        data_is_invalid = true;
-                    }
-                    for tx in &new_blocks[block_i].vtx {
-                        if <[u8;32]>::try_from(&new_blocks[block_i].hash[..]).is_err() {
-                            // TODO: are TxIds LE or BE?
-                            tracing::warn!(name: "wallet.invalid_transaction_hash", height = new_blocks[block_i].height, length = tx.txid.len());
-                            data_is_invalid = true;
-                            break;
-                        }
-                    }
-                    let new_tip_h = new_blocks[block_i].height;
-                    let cached_prev_hash = pow_cache.hash_at_h(new_tip_h-1);
-                    let pre_new_tip_hash = <[u8;32]>::try_from(&new_blocks[block_i].prev_hash[..]).unwrap();
-                    // println!("pushing {} at {new_tip_h}, prev hash {pre_new_tip_hash:?} vs cached prev {cached_prev_hash:?}", zcash_primitives::block::BlockHash(hash));
-                    if let Some(cached_prev_hash) = cached_prev_hash {
-                        if (cached_prev_hash != pre_new_tip_hash) {
-                            // NOTE: there appears to be no guarantee of atomicity within range, e.g.:
-                            // request       v--------v
-                            // original #######################
-                            // reorg    ###--------------------------
-                            // switch at       |
-                            // invalid res   ##--------
-                            // valid 1       ##########
-                            // valid 2       ----------
-                            tracing::debug!(name: "wallet.reorg_detected", "reorg occurred in the middle of the returned blocks, caching up to the reorg, then we'll update to the other chain on the next iteration");
-                            data_is_invalid = true;
-                        }
-                    }
-
-                    if data_is_invalid {
-                        new_blocks.truncate(block_i);
-                        break;
-                    }
-
-                    pow_cache.push_new_tip(new_tip_h, hash);
-                    // TODO: if this changes we need to skip to the equivalent on the transparent txs
-                    sync_from_i = Some(first_new_block_i);
-                }
+                cache_valid_blocks(&mut pow_cache, &mut new_blocks);
+                // TODO: if this changes we need to skip to the equivalent on the transparent txs
+                sync_from_i = (!new_blocks.is_empty()).then_some(0);
             }
 
             if sync_from_i.is_none() {
                 // println!("nothing to sync");
-                break (Vec::new(), Vec::new(), None, req_rng, ChainState::empty(LRZBlockHeight::from_u32(0), zcash_primitives::block::BlockHash([0; 32])));
+                break nothing_to_sync;
             }
             tracing::debug!(name: "wallet.blocks_downloaded", from_height = new_blocks.first().unwrap().height, to_height = new_blocks.last().unwrap().height);
 
@@ -4907,7 +5109,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                                         if err.code() != tonic::Code::OutOfRange {
                                             tracing::warn!(name: "wallet.transaction_fetch_failed", error = %err);
                                             // NOTE: this is overly conservative
-                                            t_failed_at_h = Some(new_raw_t_txs.last().map_or(0, |tx| tx.height+1));
+                                            t_failed_at_h = Some(failed_scan_h(&new_raw_t_txs, t_req_rng.1));
                                         }
                                         break; // we can still update with the txs we got, we don't need to fully reset
                                     }
@@ -5266,7 +5468,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             for (txid, expiry_h) in expired {
                 let Some(tx_i) = tx_position(wallet, &txid) else { continue; };
                 tracing::info!(name: "wallet.transaction_expired", wallet = wallet.name, %txid, expiry_height = %expiry_h);
-                let mut tx = wallet.txs[tx_i];
+                let mut tx = wallet.txs[tx_i].clone();
                 // keep the stage it died from (SENT/MEMPOOL, or an earlier soft-fail's stage)
                 let fail_stage = tx.status.to_any_fail().unwrap_or(tx.h);
                 tx.status = TxStatus::HardFail(fail_stage, ErrBuf::from_str("expired unmined"));
@@ -5393,7 +5595,17 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             let user_txs = user_wallet.txs.clone();
             let miner_txs = miner_wallet.txs.clone();
 
-            let (mut stake_positions_bonded, mut stake_positions_unbonded) = stake_positions(&user_wallet.txs);
+            let (mut stake_positions_bonded, mut stake_positions_unbonded) = stake_positions(&user_wallet.txs, &genesis_hash);
+            user_wallet.care_about_bonds = stake_positions_bonded.iter().map(|(bond, _, _)| bond.pk).chain(stake_positions_unbonded.iter().map(|(bond, _, _)| bond.pk)).collect();
+            let ManualWallet { missing_bonds, care_about_bonds, .. } = &mut user_wallet;
+            missing_bonds.retain(|bond_key, _| care_about_bonds.contains(bond_key));
+            let stake_positions_burned: Vec<(ScanBond, u64)> = stake_positions_bonded.iter().map(|(bond, _, zats)| (bond, zats))
+                .chain(stake_positions_unbonded.iter().map(|(bond, zats, _)| (bond, zats)))
+                .filter(|(bond, _)| user_wallet.is_burned(&bond.pk))
+                .map(|(bond, zats)| (bond.clone(), user_wallet.seen_bond_values.get(&bond.pk).copied().unwrap_or(*zats)))
+                .collect();
+            stake_positions_bonded.retain(|(bond, _, _)| !user_wallet.is_burned(&bond.pk));
+            stake_positions_unbonded.retain(|(bond, _, _)| !user_wallet.is_burned(&bond.pk));
             let mut user_staked_funds = 0;
             let mut user_withdrawable_funds = 0;
             for (bond, _finalizer, latest_zats) in &mut stake_positions_bonded {
@@ -5412,22 +5624,28 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                     user_withdrawable_funds += *latest_zats;
                 }
             }
-            user_wallet.care_about_bonds = stake_positions_bonded.iter().map(|(bond, _, _)| bond.pk).chain(stake_positions_unbonded.iter().map(|(bond, _, _)| bond.pk)).collect();
 
             // Publish the latest positions snapshot for the wallet_staking_positions RPC:
-            // active bonds grouped by target finalizer, withdrawable bonds as a flat list.
+            // active bonds grouped by target finalizer, unbonded ones split by the staking calendar.
             {
                 let mut active: BTreeMap<PubKeyID, Vec<(ScanBond, u64)>> = BTreeMap::new();
                 for (bond, finalizer, latest) in &stake_positions_bonded {
                     active.entry(*finalizer).or_default().push((bond.clone(), *latest));
                 }
-                let withdrawable = stake_positions_unbonded.iter()
+                let next_h = user_wallet.chain_tip_h.0.saturating_add(1);
+                let (mut unbonding, mut withdrawable) = (Vec::new(), Vec::new());
+                for (bond, latest_zats, unbonded_h) in &stake_positions_unbonded {
                     // don't serialize placeholders: latest still unknown, or initial never
                     // learned (seen_bond_values can correct latest but not initial)
-                    .filter(|(bond, latest_zats, _)| *latest_zats != u64::MAX && bond.initial_val != u64::MAX)
-                    .map(|(bond, latest_zats, _)| (bond.clone(), *latest_zats))
-                    .collect();
-                rpc_state.publish_staking_positions((active, withdrawable));
+                    if *latest_zats == u64::MAX || bond.initial_val == u64::MAX { continue; }
+                    let from_h = withdrawable_from(*unbonded_h, next_h);
+                    if from_h > next_h {
+                        unbonding.push((bond.clone(), *latest_zats, from_h));
+                    } else {
+                        withdrawable.push((bond.clone(), *latest_zats));
+                    }
+                }
+                rpc_state.publish_staking_positions((active, unbonding, withdrawable));
             }
 
             // is_in_progress() covers the whole SENT..=PROPOSED range (the stage constants
@@ -5435,7 +5653,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             fn push_if_proposed_tx(arr: &mut[WalletTx], n: &mut usize, proposed: &ProposedTx) -> bool {
                 if proposed.is_in_progress() {
                     // TODO: ordering by sequence number?
-                    arr[*n] = proposed.tx;
+                    arr[*n] = proposed.tx.clone();
                     *n += 1;
                     true
                 } else {
@@ -5507,6 +5725,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
 
             lock.stake_positions_bonded = stake_positions_bonded;
             lock.stake_positions_unbonded = stake_positions_unbonded;
+            lock.stake_positions_burned = stake_positions_burned;
 
             lock.wallets_sync_h = wallets_sync_h.0.into();
             lock.wallets_tip_h = network_tip_h.0.into();
@@ -5564,13 +5783,21 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             faucet_shield_cooldown_instant = Instant::now();
 
             // also inspect bonds
-            for bond_key in &user_wallet.care_about_bonds {
+            for bond_key in &user_wallet.care_about_bonds.clone() {
                 match lightwallet_rpc(client.get_bond_info(zcash_client_backend::proto::service::BondInfoRequest { bond_key: bond_key.0.to_vec(), })).await {
                     Ok(response) => {
                         let info = response.into_inner();
+                        user_wallet.missing_bonds.remove(bond_key);
                         user_wallet.seen_bond_values.insert(*bond_key, info.amount);
                         if let Ok(bond_txid) = <[u8; 32]>::try_from(info.version.as_slice()) {
                             user_wallet.seen_bond_txids.insert(*bond_key, TxId::from_bytes(bond_txid));
+                        }
+                    }
+                    Err(e) if e.code() == tonic::Code::NotFound => {
+                        let was_burned = user_wallet.is_burned(bond_key);
+                        user_wallet.bond_record_missing(*bond_key);
+                        if !was_burned && user_wallet.is_burned(bond_key) {
+                            tracing::warn!(name: "wallet.bond_burned", %bond_key, "a slash burned this bond");
                         }
                     }
                     Err(e) => {
@@ -5606,25 +5833,50 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             }
         }
 
+        if let Some((finalizer, amount_zats, sender)) = rpc_state.take_prepare_conversion() {
+            let bond_salt = BondSalt(os_random_bytes());
+            let _ = sender.send(decode_finalizer_address(&finalizer, &node_chain).and_then(|finalizer|
+                conversion_bond_key(&user_usk, finalizer.identity(&node_chain.id), amount_zats, &bond_salt)).map(|(_, bond_key)| (bond_key, bond_salt)));
+        }
+
         if rpc_stake.is_none() && !proposed_user_shield.is_in_progress() {
             let staged_action = rpc_state.take_staking();
             if let Some((request, sender)) = staged_action {
                 let mut tx = ProposedTx::EMPTY;
                 let res = match request {
-                    StakingActionRequest::CreateNewDelegationBond{ amount_zats, target_finalizer } =>
-                        user_wallet.stake_ironwood_to_finalizer(network, &mut tx, &mut client, &user_usk, amount_zats, &orchard_tree, target_finalizer),
-                    StakingActionRequest::RetargetDelegationBond{ bond_key, target_finalizer } =>
-                        user_wallet.retarget_bond_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, bond_key, target_finalizer),
-                    StakingActionRequest::BeginDelegationUnbonding{ bond_key } =>
-                        user_wallet.begin_unbonding_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, bond_key),
-                    StakingActionRequest::WithdrawDelegationBond{ bond_key  } =>
+                    StakingActionRequest::Create{ amount_zats, target_finalizer } =>
+                        decode_finalizer_address(&target_finalizer, &node_chain).and_then(|target_finalizer|
+                            user_wallet.stake_ironwood_to_finalizer(network, &mut tx, &mut client, &user_usk, amount_zats, &orchard_tree, target_finalizer)),
+                    StakingActionRequest::Redelegate{ bond_key, target_finalizer } =>
+                        decode_finalizer_address(&target_finalizer, &node_chain).and_then(|target_finalizer|
+                            user_wallet.redelegate_bond_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, bond_key, target_finalizer, &node_chain.id, &roster)),
+                    StakingActionRequest::Unbond{ bond_key } =>
+                        user_wallet.unbond_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, bond_key),
+                    StakingActionRequest::Withdraw{ bond_key  } =>
                         user_wallet.claim_bond_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, bond_key).await,
-                    StakingActionRequest::ConvertFinalizerRewardToDelegationBond{ amount_zats } => {
+                    StakingActionRequest::ConvertFinalizerReward{ amount_zats } => {
                         match &finalizer_signer {
                             Some(signer) => user_wallet.convert_finalizer_reward_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, amount_zats, signer.as_ref()),
                             None => Err(NO_FINALIZER_SIGNER.to_string()),
                         }
                     }
+                    StakingActionRequest::ConvertFinalizerRewardSigned{ amount_zats, finalizer, bond_salt, last_conversion, finalizer_signature } =>
+                        decode_finalizer_address(&finalizer, &node_chain).and_then(|finalizer| {
+                            let signature = hex::decode(finalizer_signature.trim()).ok()
+                                .and_then(|bytes| bft::scheme::TaggedSignature::from_bytes(&bytes))
+                                .ok_or_else(|| "finalizer_signature is no tagged signature in hex.".to_string())?;
+                            user_wallet.convert_authorized_finalizer_reward_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, amount_zats,
+                                finalizer.identity(&node_chain.id), bond_salt, |_| Ok((last_conversion, signature)))
+                        }),
+                    StakingActionRequest::PublishHotKey{ key_version } => {
+                        match &finalizer_signer {
+                            Some(signer) => user_wallet.publish_hot_key_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, key_version, signer.as_ref()),
+                            None => Err(NO_FINALIZER_SIGNER.to_string()),
+                        }
+                    }
+                    StakingActionRequest::PublishHotKeyCertificate{ certificate } =>
+                        decode_hot_key_certificate(&certificate, &node_chain).and_then(|certificate|
+                            user_wallet.publish_hot_key_certificate_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, certificate)),
                 };
 
                 match res {
@@ -5759,16 +6011,16 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                 }
 
                 &WalletAction::UnstakeFromFinalizer(bond_key) => {
-                    let ok = gui_build_result(user_wallet.begin_unbonding_using_ironwood(network, &mut proposed_stake, &mut client, &user_usk, &orchard_tree, bond_key), &wallet_state, true);
+                    let ok = gui_build_result(user_wallet.unbond_using_ironwood(network, &mut proposed_stake, &mut client, &user_usk, &orchard_tree, bond_key), &wallet_state, true);
                     just_init_new_tx |= ok;
                     tracing::debug!(name: "wallet.action_attempt", action = "unstake", ok);
                     ok
                 }
 
-                &WalletAction::RetargetBond(bond_key, new_target) => {
-                    let ok = gui_build_result(user_wallet.retarget_bond_using_ironwood(network, &mut proposed_stake, &mut client, &user_usk, &orchard_tree, bond_key, new_target), &wallet_state, true);
+                &WalletAction::RedelegateBond(bond_key, new_target) => {
+                    let ok = gui_build_result(user_wallet.redelegate_bond_using_ironwood(network, &mut proposed_stake, &mut client, &user_usk, &orchard_tree, bond_key, new_target, &node_chain.id, &roster), &wallet_state, true);
                     just_init_new_tx |= ok;
-                    tracing::debug!(name: "wallet.action_attempt", action = "retarget", ok);
+                    tracing::debug!(name: "wallet.action_attempt", action = "redelegate", ok);
                     ok
                 }
 
@@ -5778,7 +6030,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                         None => gui_build_result(Err(NO_FINALIZER_SIGNER.to_string()), &wallet_state, true)
                     };
                     just_init_new_tx |= ok;
-                    tracing::debug!(name: "wallet.action_attempt", action = "convert finalizer reward", ok);
+                    tracing::debug!(name: "wallet.action_attempt", action = "convert_finalizer_reward", ok);
                     ok
                 }
 
@@ -5824,7 +6076,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                         let mut build_error = "Transaction values exceed the monetary range.".to_string();
                         if let None = tx.tx.parts[0]
                             .checked_add(&tx.tx.parts[1])
-                            .and_then(|a| a.checked_add(&WalletTxPart::from_staking_action(tx.tx.staking_action)))
+                            .and_then(|a| a.checked_add(&WalletTxPart::from_staking_action(&tx.tx.staking_action)))
                         {
                             tracing::error!(name: "wallet.amount_overflow", "Transaction total exceeds the monetary range");
                         } else if let Some(prep) = tx.prep.take() {
@@ -5838,7 +6090,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                                     expiry_h: if expiry_h.0 == 0 { None } else { Some(expiry_h) },
                                     h: BlockHeight::BUILT,
                                     status: TxStatus::OnBc,
-                                    ..tx.tx
+                                    ..tx.tx.clone()
                                 };
                                 tx.tx_res = Some(tx_res);
                                 ok = true;
@@ -5858,9 +6110,9 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                             // user-copy below.
                             let mut insert_i = 0;
                             update_insert_i(&wallet.txs, &mut insert_i, tx.tx.h);
-                            update_with_tx(wallet, tx.tx, &mut insert_i);
+                            update_with_tx(wallet, tx.tx.clone(), &mut insert_i);
                         }
-                        let result = tx.tx;
+                        let result = tx.tx.clone();
 
                         tracing::debug!(name: "wallet.transaction_progress", operation = desc, phase = "build", ok, previous_height = %pre_mined_h, height = %tx.tx.h, status = ?tx.tx.status);
                         if ! ok {
@@ -5882,8 +6134,8 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
 
                         let mut insert_i = 0;
                         update_insert_i(&wallet.txs, &mut insert_i, tx.tx.h);
-                        update_with_tx(wallet, tx.tx, &mut insert_i);
-                        let result = tx.tx;
+                        update_with_tx(wallet, tx.tx.clone(), &mut insert_i);
+                        let result = tx.tx.clone();
 
                         if ok {
                             *tx = ProposedTx::EMPTY; // Done. Don't retry
@@ -6035,6 +6287,17 @@ impl ServerCertVerifier for DerVerifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rand::RngExt;
+
+    /// The chain the tests name finalizer identities on.
+    const TEST_CHAIN_ID: [u8; 32] = [0x7e; 32];
+
+    /// A finalizer address whose stamp passes on [TEST_CHAIN_ID], ground from `seed`.
+    fn test_finalizer_address(seed: u8) -> bft::FinalizerAddress {
+        let cold_key_hash = [seed; 32];
+        let (_, intent_secret) = bft::identity::grind_intent_secret(&[seed; 32], &TEST_CHAIN_ID, &cold_key_hash);
+        bft::FinalizerAddress { cold_key_hash, intent_secret }
+    }
 
     /// #248: a node's refusal reaches the history row whole; a lost connection stays a soft fail.
     #[test]
@@ -6267,23 +6530,23 @@ mod tests {
 
     #[test]
     fn roster_client_downgrades_invalid_addresses_and_rejects_bad_tags() {
-        let (key, pk) = bft::finalizer_key_from_node_secret(&[1; 32]);
-        let address = bft::FinalizerAddress::create(&key);
-        let member = RosterMember { pub_key: pk, voting_power: 42, txids: vec![StakeTxId { txid: TxId::from_bytes([7; 32]), zats: 42 }], finalizer_address: Some(address) };
+        let address = test_finalizer_address(1);
+        let pk = address.identity(&TEST_CHAIN_ID);
+        let member = RosterMember { pub_key: pk, voting_power: 42, txids: vec![StakeTxId { txid: TxId::from_bytes([7; 32]), zats: 42 }], finalizer_address: Some(address), hot_key: None };
         let mut bytes = Vec::new();
         member.write_to_vec(&mut bytes);
         member.write_to_vec(&mut bytes);
-        assert_eq!(decode_roster_bytes(&bytes).unwrap(), vec![member.clone(), member.clone()]);
+        assert_eq!(decode_roster_bytes(&bytes, &TEST_CHAIN_ID).unwrap(), vec![member.clone(), member.clone()]);
 
         let last = bytes.len() - 1;
         bytes[last] ^= 1;
-        let roster = decode_roster_bytes(&bytes).unwrap();
+        let roster = decode_roster_bytes(&bytes, &TEST_CHAIN_ID).unwrap();
         assert_eq!(roster[0].finalizer_address, Some(address));
         assert_eq!(roster[1].finalizer_address, None);
         bytes.truncate(last);
-        assert!(decode_roster_bytes(&bytes).is_err());
-        bytes[last - 64] = 2;
-        assert!(decode_roster_bytes(&bytes).is_err());
+        assert!(decode_roster_bytes(&bytes, &TEST_CHAIN_ID).is_err());
+        bytes[last - bft::FinalizerAddress::BYTES] = 2;
+        assert!(decode_roster_bytes(&bytes, &TEST_CHAIN_ID).is_err());
     }
 
     /// Random user wallets: P2PKH and P2SH coins worth dust, a few fees, a won block and random
@@ -6294,55 +6557,54 @@ mod tests {
     #[test]
     fn user_shield_spends_every_free_coin() {
         use rand_chacha::ChaCha20Rng;
-        use zcash_primitives::transaction::fees::transparent::InputSize;
-        let fee_unit = zip317::MARGINAL_FEE.into_u64();
+        let fee_unit = marginal_fee();
         let flags = orchard::bundle::BundleVersion::ironwood_v3().default_flags();
         let fee = |inputs: usize, ironwood_outputs: usize| {
             let actions = orchard::builder::BundleType::DEFAULT.num_actions(flags, 0, ironwood_outputs).unwrap();
             zip317::FeeRule::standard().fee_required(
-                &TEST_NETWORK, LRZBlockHeight::from_u32(1_000_000),
+                &TEST_NETWORK, FEE_H,
                 std::iter::repeat(InputSize::STANDARD_P2PKH).take(inputs), std::iter::empty::<usize>(),
-                0, 0, 0, actions, 0,
+                0, 0, 0, actions,
             ).unwrap().into_u64()
         };
-        // The builder prices the shield before adding its change output, so both must cost the same.
+        // The change output joins the shielded one's action, so both must cost the same.
         let fee_table: Vec<u64> = (0..=MAX_TRANSPARENT_SPENDS).map(|k| {
             assert_eq!(fee(k, 1), fee(k, 2));
             assert!(fee(k, 1) <= fee_unit * (k as u64 + 4), "the allowance is short at {k} inputs");
             fee(k, 1)
         }).collect();
 
-        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| thread_rng().r#gen());
+        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::rng().random());
         println!("user_shield_spends_every_free_coin seed {seed} (rerun with WALLET_FUZZ_SEED={seed})");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
         let (mut shielded, mut too_little, mut hit_cap, mut immature, mut came_of_age) = (0, 0, 0, 0, 0);
         for _ in 0..5_000 {
-            let n = if rng.gen_ratio(1, 4) { rng.gen_range(0..6) } else { rng.gen_range(0..250) };
-            let tip = BlockHeight(rng.gen_range(0..2_000_000));
+            let n = if rng.random_ratio(1, 4) { rng.random_range(0..6) } else { rng.random_range(0..250) };
+            let tip = BlockHeight(rng.random_range(0..2_000_000));
             let spend_h = BlockHeight(tip.0 + 1);
             let utxos: Vec<Txo> = (0..n).map(|i| {
-                let value = match rng.gen_range(0..6) {
-                    0 => rng.gen_range(1..=fee_unit),
-                    1 => rng.gen_range(fee_unit + 1..10 * fee_unit),
+                let value = match rng.random_range(0..6) {
+                    0 => rng.random_range(1..=fee_unit),
+                    1 => rng.random_range(fee_unit + 1..10 * fee_unit),
                     2 => 250_000_000,
-                    3 => 250_000_000 + rng.gen_range(0..100_000),
-                    4 => rng.gen_range(1..USER_SHIELD_MIN_ZATS),
-                    _ => rng.gen_range(1..1_000_000_000),
+                    3 => 250_000_000 + rng.random_range(0..100_000),
+                    4 => rng.random_range(1..USER_SHIELD_MIN_ZATS),
+                    _ => rng.random_range(1..1_000_000_000),
                 };
-                let t_addr = if rng.gen_ratio(1, 8) { TransparentAddress::ScriptHash([1; 20]) } else { TransparentAddress::PublicKeyHash([2; 20]) };
-                let age = match rng.gen_range(0..4) {
+                let t_addr = if rng.random_ratio(1, 8) { TransparentAddress::ScriptHash([1; 20]) } else { TransparentAddress::PublicKeyHash([2; 20]) };
+                let age = match rng.random_range(0..4) {
                     0 => 0,
                     1 => 1,
-                    2 => rng.gen_range(0..4),
-                    _ => rng.gen_range(0..1_000),
+                    2 => rng.random_range(0..4),
+                    _ => rng.random_range(0..1_000),
                 }.min(tip.0);
-                let recv_h = if rng.gen_ratio(1, 20) { BlockHeight::MEMPOOL } else { BlockHeight(tip.0 - age) };
+                let recv_h = if rng.random_ratio(1, 20) { BlockHeight::MEMPOOL } else { BlockHeight(tip.0 - age) };
                 // Coinbase never reaches the mempool.
-                let is_coinbase = recv_h.is_in_block() && rng.gen_ratio(1, 2);
-                Txo { recv_h, spent_h: BlockHeight(0), id: OutPoint::new(rng.r#gen(), i as u32), value: Zatoshis::const_from_u64(value), t_addr, is_coinbase }
+                let is_coinbase = recv_h.is_in_block() && rng.random_ratio(1, 2);
+                Txo { recv_h, spent_h: BlockHeight(0), id: OutPoint::new(rng.random(), i as u32), value: Zatoshis::const_from_u64(value), t_addr, is_coinbase }
             }).collect();
-            let mut in_flight: Vec<OutPoint> = utxos.iter().filter(|_| rng.gen_ratio(1, 5)).map(|utxo| utxo.id.clone()).collect();
-            in_flight.push(OutPoint::new(rng.r#gen(), 0));
+            let mut in_flight: Vec<OutPoint> = utxos.iter().filter(|_| rng.random_ratio(1, 5)).map(|utxo| utxo.id.clone()).collect();
+            in_flight.push(OutPoint::new(rng.random(), 0));
 
             let values = spendable_utxo_values(&utxos, &in_flight, spend_h);
             let next_values = spendable_utxo_values(&utxos, &in_flight, BlockHeight(spend_h.0 + 1));
@@ -6395,7 +6657,7 @@ mod tests {
         let rseed = (0u8..=255).find_map(|b| orchard::note::RandomSeed::from_bytes([b; 32], &rho).into_option()).unwrap();
         let note = orchard::Note::from_parts(recipient, orchard::value::NoteValue::from_raw(1_000_000_000), rho, rseed, orchard::note::NoteVersion::V3).unwrap();
         let account = ManualAccount {
-            ufvk, birthday: BlockHeight(0), balance_changes: vec![],
+            ufvk, bond_sk: usk.bond().cloned(), birthday: BlockHeight(0), balance_changes: vec![],
             fully_decoded_h: BlockHeight(0), fully_detected_h: BlockHeight(0),
             recv_txos: vec![], utxos: vec![], stxos: vec![],
             recv_orchard_notes: vec![], unspent_orchard_notes: vec![], spent_orchard_notes: vec![],
@@ -6403,7 +6665,7 @@ mod tests {
         let wallet = ManualWallet {
             name: "note-position-test", accounts: vec![account], strms: vec![],
             chain_tip_h: BlockHeight(100), sync_h: BlockHeight(100), branch_mismatch: None,
-            txs: vec![], tx_h_map: HashMap::new(), seen_bond_values: HashMap::new(), seen_bond_txids: HashMap::new(), care_about_bonds: vec![],
+            txs: vec![], tx_h_map: HashMap::new(), seen_bond_values: HashMap::new(), seen_bond_txids: HashMap::new(), care_about_bonds: vec![], missing_bonds: HashMap::new(),
             sent_txs: HashMap::new(), reserved_orchard_nfs: Vec::new(),
         };
         (wallet, keys, note, recipient)
@@ -6531,38 +6793,62 @@ mod tests {
         assert_eq!(wallet.accounts[0].spent_orchard_notes[0].position, 0.into());
     }
 
-    /// An Ironwood transaction spending our `note`, at tree position 0, that pays `sent` to a
-    /// stranger and the rest less the fee back to us, and its compact form. It carries no real
-    /// proof or signatures: the wallet reads transactions and never verifies them.
-    fn unproven_send(keys: &PreparedKeys, note: orchard::Note, sent: u64, rng: &mut rand_chacha::ChaCha20Rng) -> (Transaction, CompactTx) {
+    fn random_orchard_fvk(rng: &mut rand_chacha::ChaCha20Rng) -> orchard::keys::FullViewingKey {
+        loop {
+            if let Some(sk) = orchard::keys::SpendingKey::from_bytes(rng.random()).into_option() {
+                break orchard::keys::FullViewingKey::from(&sk);
+            }
+        }
+    }
+
+    fn random_note(addr: orchard::Address, zats: u64, rng: &mut rand_chacha::ChaCha20Rng) -> orchard::Note {
+        loop {
+            let Some(rho) = orchard::note::Rho::from_bytes(&rng.random()).into_option() else { continue; };
+            let Some(rseed) = orchard::note::RandomSeed::from_bytes(rng.random(), &rho).into_option() else { continue; };
+            if let Some(note) = orchard::Note::from_parts(addr, orchard::value::NoteValue::from_raw(zats), rho, rseed, orchard::note::NoteVersion::V3).into_option() {
+                break note;
+            }
+        }
+    }
+
+    /// An Ironwood bundle that spends the `note` of `fvk`, at tree position 0, and pays `outputs`.
+    /// It carries no real proof or signatures: the wallet reads transactions and never verifies them.
+    fn unproven_ironwood_bundle(
+        fvk: &orchard::keys::FullViewingKey, note: orchard::Note, outputs: &[(Option<orchard::keys::OutgoingViewingKey>, orchard::Address, u64)],
+        rng: &mut rand_chacha::ChaCha20Rng,
+    ) -> orchard::Bundle<orchard::bundle::Authorized, ZatBalance> {
         use incrementalmerkletree::Hashable;
         use orchard::primitives::redpallas;
-        let fvk = keys.orchard_fvk.clone().unwrap();
-        let ours = fvk.address_at(0u32, orchard::keys::Scope::External);
-        let stranger = loop {
-            if let Some(sk) = orchard::keys::SpendingKey::from_bytes(rng.r#gen()).into_option() {
-                break orchard::keys::FullViewingKey::from(&sk).address_at(0u32, orchard::keys::Scope::External);
-            }
-        };
         let cmx = orchard::note::ExtractedNoteCommitment::from(note.commitment());
         let path = orchard::tree::MerklePath::from_parts(0, [orchard::tree::MerkleHashOrchard::empty_leaf(); 32]);
         let version = orchard::bundle::BundleVersion::ironwood_v3();
         let mut builder = orchard::builder::Builder::new(orchard::builder::BundleType::DEFAULT, version, version.default_flags(), path.root(cmx)).unwrap();
         builder.add_spend(fvk.clone(), note, path).unwrap();
-        let change = note.value().inner() - sent - 2 * zip317::MARGINAL_FEE.into_u64();
-        let ovk = Some(fvk.to_ovk(orchard::keys::Scope::External));
-        builder.add_output(ovk.clone(), stranger, orchard::value::NoteValue::from_raw(sent), [0; 512]).unwrap();
-        builder.add_output(ovk, ours, orchard::value::NoteValue::from_raw(change), [0; 512]).unwrap();
+        for (ovk, addr, zats) in outputs {
+            builder.add_output(ovk.clone(), *addr, orchard::value::NoteValue::from_raw(*zats), [0; 512]).unwrap();
+        }
         let (bundle, _) = builder.build::<ZatBalance>(&mut *rng).unwrap().unwrap();
         let actions = bundle.actions().len();
-        let bundle = bundle.map_authorization(
+        bundle.map_authorization(
             &mut (),
             |_, _, _| redpallas::Signature::<redpallas::SpendAuth>::from([0; 64]),
             |_, _| orchard::bundle::Authorized::from_parts(
                 orchard::Proof::new(vec![0; orchard::Proof::expected_proof_size(actions)]),
                 redpallas::Signature::<redpallas::Binding>::from([0; 64]),
             ),
-        );
+        )
+    }
+
+    /// An Ironwood transaction spending our `note`, at tree position 0, that pays `sent` to a
+    /// stranger and the rest less the fee back to us, and its compact form. Its bundle is an
+    /// [unproven_ironwood_bundle].
+    fn unproven_send(keys: &PreparedKeys, note: orchard::Note, sent: u64, rng: &mut rand_chacha::ChaCha20Rng) -> (Transaction, CompactTx) {
+        let fvk = keys.orchard_fvk.as_ref().unwrap();
+        let ours = fvk.address_at(0u32, orchard::keys::Scope::External);
+        let stranger = random_orchard_fvk(rng).address_at(0u32, orchard::keys::Scope::External);
+        let change = note.value().inner() - sent - 2 * marginal_fee();
+        let ovk = Some(fvk.to_ovk(orchard::keys::Scope::External));
+        let bundle = unproven_ironwood_bundle(fvk, note, &[(ovk.clone(), stranger, sent), (ovk, ours, change)], rng);
         let branch = BranchId::for_height(&TEST_NETWORK, LRZBlockHeight::from_u32(1_000_000));
         let tx = TransactionData::<Authorized>::from_parts_v6(branch, 0, LRZBlockHeight::from_u32(1_000_000), None, None, None, Some(bundle)).freeze().unwrap();
         let mut bytes = Vec::new();
@@ -6574,7 +6860,7 @@ mod tests {
                 nullifier: action.nullifier().to_bytes().to_vec(),
                 cmx: action.cmx().to_bytes().to_vec(),
                 ephemeral_key: action.encrypted_note().epk_bytes.to_vec(),
-                ciphertext: action.encrypted_note().enc_ciphertext[..52].to_vec(),
+                ciphertext: action.encrypted_note().enc_ciphertext.0[..52].to_vec(),
             }).collect(),
             ..CompactTx::default()
         };
@@ -6589,7 +6875,7 @@ mod tests {
     #[test]
     fn mempool_send_stays_pending_across_blocks() {
         use rand_chacha::ChaCha20Rng;
-        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| thread_rng().r#gen());
+        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::rng().random());
         println!("mempool_send_stays_pending_across_blocks seed {seed} (rerun with WALLET_FUZZ_SEED={seed})");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
         // How often each path ran: restored from the mempool, restored as mined above the front,
@@ -6599,21 +6885,15 @@ mod tests {
         // Deriving keys and building a send are slow in a debug build, so the campaigns share them.
         let (empty_wallet, keys, _, addr) = note_fixture();
         let sends: Vec<_> = (0..6).map(|_| {
-            let value = rng.gen_range(100_000..10_000_000_000u64);
-            let note = loop {
-                let Some(rho) = orchard::note::Rho::from_bytes(&rng.r#gen()).into_option() else { continue; };
-                let Some(rseed) = orchard::note::RandomSeed::from_bytes(rng.r#gen(), &rho).into_option() else { continue; };
-                if let Some(note) = orchard::Note::from_parts(addr, orchard::value::NoteValue::from_raw(value), rho, rseed, orchard::note::NoteVersion::V3).into_option() {
-                    break note;
-                }
-            };
-            let sent = rng.gen_range(1..value - 2 * zip317::MARGINAL_FEE.into_u64());
+            let value = rng.random_range(100_000..10_000_000_000u64);
+            let note = random_note(addr, value, &mut rng);
+            let sent = rng.random_range(1..value - 2 * marginal_fee());
             let (tx, compact) = unproven_send(&keys, note, sent, &mut rng);
             (note, tx, compact)
         }).collect();
         for campaign in 0..150 {
             let mut wallet = empty_wallet.clone();
-            let (note, tx, compact) = &sends[rng.gen_range(0..sends.len())];
+            let (note, tx, compact) = &sends[rng.random_range(0..sends.len())];
             let (note, txid) = (*note, tx.txid());
             let nf = note.nullifier(keys.orchard_fvk.as_ref().unwrap());
             receive_note(&mut wallet, &keys, note, addr, BlockHeight(10), 0.into());
@@ -6628,61 +6908,61 @@ mod tests {
             let (mut tip, mut front, mut fork) = (10u32, 10u32, None::<u32>);
             let (mut sent_yet, mut in_mempool, mut mined_at, mut lost) = (false, false, None::<u32>, false);
             let mut copies: Vec<usize> = Vec::new(); // The pass that reads each copy in flight.
-            let mine_p = rng.gen_range(0.05..0.7);
-            let delay = rng.gen_range(0..4);
-            let rounds = rng.gen_range(4..40);
+            let mine_p = rng.random_range(0.05..0.7);
+            let delay = rng.random_range(0..4);
+            let rounds = rng.random_range(4..40);
             for round in 0..=rounds {
                 let pass = round;
-                let event = if round == rounds { 9 } else { rng.gen_range(0..10) };
+                let event = if round == rounds { 9 } else { rng.random_range(0..10) };
                 match event {
                     0 | 1 if !sent_yet => {
                         sent_yet = true;
                         in_mempool = true;
-                        copies.push(pass + rng.gen_range(0..=delay));
+                        copies.push(pass + rng.random_range(0..=delay));
                     }
                     2 | 3 | 4 => {
-                        for _ in 0..rng.gen_range(1..=3) {
+                        for _ in 0..rng.random_range(1..=3) {
                             tip += 1;
-                            if in_mempool && rng.gen_bool(mine_p) {
+                            if in_mempool && rng.random_bool(mine_p) {
                                 in_mempool = false;
                                 mined_at = Some(tip);
                             }
                             // The stream starts over at every new tip with the whole mempool.
-                            if in_mempool { copies.push(pass + rng.gen_range(0..=delay)); }
+                            if in_mempool { copies.push(pass + rng.random_range(0..=delay)); }
                         }
                     }
                     5 if tip > 11 => {
-                        let depth = rng.gen_range(1..=(tip - 10).min(5));
+                        let depth = rng.random_range(1..=(tip - 10).min(5));
                         let replaced = tip - depth + 1;
                         fork = Some(fork.map_or(replaced, |f| f.min(replaced)));
                         if mined_at.is_some_and(|h| h >= replaced) {
                             // Zebra drops the txs of a block that lost; another node may relay it.
                             mined_at = None;
-                            in_mempool = rng.gen_bool(0.4);
+                            in_mempool = rng.random_bool(0.4);
                             lost = true;
                             seen[4] += 1;
                         }
-                        tip = replaced - 1 + depth + rng.gen_range(0..=1);
+                        tip = replaced - 1 + depth + rng.random_range(0..=1);
                         for h in replaced..=tip {
-                            if in_mempool && rng.gen_bool(mine_p) {
+                            if in_mempool && rng.random_bool(mine_p) {
                                 in_mempool = false;
                                 mined_at = Some(h);
                             }
                         }
-                        if in_mempool { copies.push(pass + rng.gen_range(0..=delay)); }
+                        if in_mempool { copies.push(pass + rng.random_range(0..=delay)); }
                     }
                     _ => {
                         // One pass of the wallet loop, in its order: rewind, mempool, blocks, restore.
                         let start = match fork {
                             // The wallet rewinds well below a fork it finds (REWIND_DISTANCE).
-                            Some(f) if f <= front => f.saturating_sub(rng.gen_range(0..=8)).max(11),
+                            Some(f) if f <= front => f.saturating_sub(rng.random_range(0..=8)).max(11),
                             _ => front + 1,
                         };
                         // A batch is cut short when its stream breaks or a reorg lands inside it.
-                        let end = if fork.is_some() && rng.gen_bool(0.7) {
-                            rng.gen_range(start - 1..=tip.min(start + 2))
-                        } else if rng.gen_bool(0.3) {
-                            rng.gen_range(start - 1..=tip)
+                        let end = if fork.is_some() && rng.random_bool(0.7) {
+                            rng.random_range(start - 1..=tip.min(start + 2))
+                        } else if rng.random_bool(0.3) {
+                            rng.random_range(start - 1..=tip)
                         } else {
                             tip
                         };
@@ -6719,7 +6999,7 @@ mod tests {
                             assert_eq!(undone_txid, txid);
                             if !awaits_restore(&wallet, &txid) { continue; }
                             // Older nodes answer a mempool hit with their tip height.
-                            let raw_h = if in_mempool { Some(if rng.r#gen() { 0 } else { u64::from(tip) }) } else { mined_at.map(u64::from) };
+                            let raw_h = if in_mempool { Some(if rng.random() { 0 } else { u64::from(tip) }) } else { mined_at.map(u64::from) };
                             let Some(raw_h) = raw_h else { seen[2] += 1; continue; };
                             let from_block = tx_position(&wallet, &txid).is_some_and(|i| matches!(wallet.txs[i].status, TxStatus::SoftFail(h) if h.is_in_block()));
                             if restore_pending_tx(&mut wallet, &keys, raw_h, &tx) {
@@ -6791,7 +7071,7 @@ mod tests {
         let (full_ua, _) = usk.to_unified_full_viewing_key().default_address(UnifiedAddressRequest::ALLOW_ALL).unwrap();
         assert!(full_ua.orchard().is_some());
         // This wallet's keys derive Orchard receivers only, so the other kinds are built directly.
-        let (_, sapling) = sapling_crypto::zip32::ExtendedSpendingKey::master(&[7u8; 32]).default_address();
+        let (_, sapling) = sapling_crypto::zip32::ExtendedSpendingKey::master(&[7u8; 32]).unwrap().default_address();
         let transparent = TransparentAddress::PublicKeyHash([1; 20]);
 
         let orchard_ua = full_ua.encode(&TEST_NETWORK);
@@ -6801,14 +7081,14 @@ mod tests {
         let reason = |s: &str| decode_send_address(s).unwrap_err();
         let mut reasons = vec![
             reason(&Address::Transparent(transparent).encode(&TEST_NETWORK)),
-            reason(&Address::Sapling(sapling).encode(&TEST_NETWORK)),
+            reason(&Address::Sapling(Box::new(sapling)).encode(&TEST_NETWORK)),
             reason(&Address::Tex([3; 20]).encode(&TEST_NETWORK)),
             reason(&full_ua.encode(&MAIN_NETWORK)),
             reason(&full_ua.to_zcash_address(NetworkType::Regtest).to_string()),
-            reason(&bft::FinalizerAddress::create(&bft::finalizer_key_from_node_secret(&[1; 32]).0).encode()),
+            reason(&finalizer_address_text(&test_finalizer_address(1), NetworkType::Test)),
             reason(&orchard_ua[..orchard_ua.len() - 1]),
             reason("send it to my friend please"),
-            reason(&UnifiedAddress::from_receivers(None, Some(sapling), Some(transparent)).unwrap().encode(&TEST_NETWORK)),
+            reason(&UnifiedAddress::from_receivers(None, Some(sapling), Some(transparent), None, None).unwrap().encode(&TEST_NETWORK)),
         ];
         println!("{reasons:#?}");
         assert!(reasons[0].starts_with("Transparent"));
@@ -6816,7 +7096,7 @@ mod tests {
         assert!(reasons[2].starts_with("TEX"));
         assert!(reasons[3].contains("mainnet"));
         assert!(reasons[4].contains("regtest"));
-        assert!(reasons[5].contains("finalizer identity"));
+        assert!(reasons[5].contains("finalizer address"));
         assert!(reasons[6].contains("damaged"));
         assert_eq!(reasons[7], "Not a Zcash address");
         assert!(reasons[8].contains("no Ironwood receiver"));
@@ -6834,19 +7114,19 @@ mod tests {
     #[test]
     fn spend_order_resists_dust() {
         use rand_chacha::ChaCha20Rng;
-        let fee_unit = zip317::MARGINAL_FEE.into_u64();
-        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| thread_rng().r#gen());
+        let fee_unit = marginal_fee();
+        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::rng().random());
         println!("spend_order_resists_dust seed {seed} (rerun with WALLET_FUZZ_SEED={seed})");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
         for _ in 0..20_000 {
-            let n = rng.gen_range(0..400);
-            let values: Vec<u64> = (0..n).map(|_| match rng.gen_range(0..6) {
+            let n = rng.random_range(0..400);
+            let values: Vec<u64> = (0..n).map(|_| match rng.random_range(0..6) {
                 0 => 1,
                 1 => fee_unit,
-                2 => rng.gen_range(0..=fee_unit),
-                3 => fee_unit + rng.gen_range(1..100),
-                4 => rng.gen_range(fee_unit + 1..10 * fee_unit),
-                _ => rng.gen_range(1..1_000_000_000),
+                2 => rng.random_range(0..=fee_unit),
+                3 => fee_unit + rng.random_range(1..100),
+                4 => rng.random_range(fee_unit + 1..10 * fee_unit),
+                _ => rng.random_range(1..1_000_000_000),
             }).collect();
 
             let order = spend_order(&values);
@@ -6859,7 +7139,6 @@ mod tests {
             assert!(order.windows(2).all(|w| values[w[0]] >= values[w[1]]));
             assert!(order.windows(2).all(|w| values[w[0]] > values[w[1]] || w[0] < w[1]), "ties keep wallet order");
         }
-        assert!(MAX_IRONWOOD_SPENDS * 3_156 < 100_000 - 10_000);
     }
 
     /// Random wallets through the real Ironwood send path (`send_zats_no_insert`): notes of random
@@ -6872,28 +7151,28 @@ mod tests {
     #[tokio::test]
     async fn ironwood_send_spends_the_fewest_largest_eligible_notes() {
         use rand_chacha::ChaCha20Rng;
-        let fee_unit = zip317::MARGINAL_FEE.into_u64();
-        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| thread_rng().r#gen());
+        let fee_unit = marginal_fee();
+        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::rng().random());
         println!("ironwood_send_spends_the_fewest_largest_eligible_notes seed {seed} (rerun with WALLET_FUZZ_SEED={seed})");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
         let mut client = CompactTxStreamerClient::new(Endpoint::from_static("http://127.0.0.1:1").connect_lazy());
         let (mut paid, mut refused, mut hit_cap, mut beyond_cap, mut passed_over, mut exact) = (0, 0, 0, 0, 0, 0);
         for case in 0..100 {
-            let n = match case % 4 { 0 => rng.gen_range(0..4), 1 => rng.gen_range(60..80), _ => rng.gen_range(0..45) };
-            let values: Vec<u64> = (0..n).map(|_| match rng.gen_range(0..6) {
+            let n = match case % 4 { 0 => rng.random_range(0..4), 1 => rng.random_range(60..80), _ => rng.random_range(0..45) };
+            let values: Vec<u64> = (0..n).map(|_| match rng.random_range(0..6) {
                 0 => 1,
                 1 => fee_unit,
-                2 => fee_unit + rng.gen_range(1..100),
-                3 => rng.gen_range(fee_unit + 1..10 * fee_unit),
-                _ => rng.gen_range(1..1_000_000_000),
+                2 => fee_unit + rng.random_range(1..100),
+                3 => rng.random_range(fee_unit + 1..10 * fee_unit),
+                _ => rng.random_range(1..1_000_000_000),
             }).collect();
             let (mut wallet, usk, tree, addr) = funding_fixture(&values);
             // receive_note keeps one note per nullifier, in the order received.
             assert_eq!(wallet.accounts[0].unspent_orchard_notes.len(), n);
             for i in 0..n {
                 let note = &mut wallet.accounts[0].unspent_orchard_notes[i];
-                match rng.gen_range(0..12) {
-                    0 => note.recv_h = BlockHeight(rng.gen_range(99..=100)),
+                match rng.random_range(0..12) {
+                    0 => note.recv_h = BlockHeight(rng.random_range(FUNDED_TIP - 1..=FUNDED_TIP)),
                     1 => note.recv_h = BlockHeight::MEMPOOL,
                     2 => note.position = unknown_tree_position(),
                     3 => { let nf = note.nf; wallet.reserved_orchard_nfs.push(nf); }
@@ -6916,21 +7195,21 @@ mod tests {
             let mode = match case % 12 {
                 1 if order.len() > MAX_IRONWOOD_SPENDS => 1,
                 5 if order.len() > MAX_IRONWOOD_SPENDS => 4,
-                _ => rng.gen_range(0..4),
+                _ => rng.random_range(0..4),
             };
             let amount = match mode {
                 0 if max_k > 0 => {
-                    let k = rng.gen_range(1..=max_k);
-                    (best(k).saturating_sub(fee(k)) as i64 + rng.gen_range(-2..=2)).max(1) as u64
+                    let k = rng.random_range(1..=max_k);
+                    (best(k).saturating_sub(fee(k)) as i64 + rng.random_range(-2..=2)).max(1) as u64
                 }
                 1 => best(max_k).saturating_sub(fee(max_k)).max(1),
-                2 => rng.gen_range(1..=fee_unit * 3),
+                2 => rng.random_range(1..=fee_unit * 3),
                 4 => {
                     // Every note past the cap is worth more than its marginal fee, so this needs all k.
-                    let k = rng.gen_range(MAX_IRONWOOD_SPENDS + 1..=order.len());
+                    let k = rng.random_range(MAX_IRONWOOD_SPENDS + 1..=order.len());
                     best(k) - fee(k)
                 }
-                _ => rng.gen_range(1..4_000_000_000),
+                _ => rng.random_range(1..4_000_000_000),
             };
 
             let quote = wallet.funding(amount, false);
@@ -6957,7 +7236,7 @@ mod tests {
             let k = spent.len();
             assert!(k >= 1 && k <= MAX_IRONWOOD_SPENDS, "{what}: {k} inputs");
             assert_eq!(spent[..], order[..k], "{what}: not the largest eligible notes in order");
-            let actual_fee = prepared_ironwood_builder_fee(prep);
+            let actual_fee = prepared_builder_fee(prep);
             assert_eq!(actual_fee, prep.fee_required().unwrap().into_u64(), "{what}");
             assert_eq!(quote.as_ref().ok(), Some(&actual_fee), "{what}: the quote priced a different fee");
             assert!(best(k) >= amount + actual_fee, "{what}: underfunded");
@@ -7000,8 +7279,13 @@ mod tests {
         (order.len(), order.iter().map(|&i| values[i]).sum())
     }
 
+    /// The tip of a funded wallet's chain, on which staking has started.
+    const FUNDED_TIP: u32 = zcash_protocol::consensus::CROSSLINK_ACTIVATION_HEIGHT + 50;
+
+    /// A wallet at `FUNDED_TIP` whose notes, worth `values`, have three confirmations.
     fn funding_fixture(values: &[u64]) -> (ManualWallet, UnifiedSpendingKey, OrchardShardTree, orchard::Address) {
         let (mut wallet, keys, _, addr) = note_fixture();
+        (wallet.chain_tip_h, wallet.sync_h) = (BlockHeight(FUNDED_TIP), BlockHeight(FUNDED_TIP));
         let usk = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[7; 32], zip32::AccountId::ZERO).unwrap();
         let mut tree = OrchardShardTree::new(shardtree::store::memory::MemoryShardStore::empty(), 100);
         for (i, &value) in values.iter().enumerate() {
@@ -7012,38 +7296,190 @@ mod tests {
             let note = orchard::Note::from_parts(addr, orchard::value::NoteValue::from_raw(value), rho, rseed, orchard::note::NoteVersion::V3).unwrap();
             let cmx = orchard::note::ExtractedNoteCommitment::from(note.commitment());
             tree.append(orchard::tree::MerkleHashOrchard::from_cmx(&cmx), incrementalmerkletree::Retention::Marked).unwrap();
-            receive_note(&mut wallet, &keys, note, addr, BlockHeight(98), (i as u64).into());
+            receive_note(&mut wallet, &keys, note, addr, BlockHeight(FUNDED_TIP - 2), (i as u64).into());
         }
-        tree.checkpoint(BlockHeight(98)).unwrap();
+        tree.checkpoint(BlockHeight(FUNDED_TIP - 2)).unwrap();
         (wallet, usk, tree, addr)
     }
 
     /// Replays preparation into the real transaction builder, without proving or networking.
-    fn prepared_ironwood_builder_fee(prep: &BuildPrep) -> u64 {
-        assert!(prep.t_inputs.is_empty() && prep.t_outputs.is_empty());
+    fn prepared_builder_fee(prep: &BuildPrep) -> u64 {
         let mut txb = TxBuilder::new(TEST_NETWORK, LRZBlockHeight::from_u32(prep.block_h), prep.build_config.clone());
+        for input in &prep.t_inputs {
+            txb.add_transparent_input(input.clone());
+        }
+        for output in &prep.t_outputs {
+            txb.add_transparent_output(&output.dst, output.zats).unwrap();
+        }
         for spend in &prep.o_inputs {
             txb.add_ironwood_spend::<zip317::FeeError>(spend.fvk.clone(), spend.note.note, spend.witness_merkle_path.clone()).unwrap();
         }
         for output in &prep.o_outputs {
             txb.add_ironwood_output::<zip317::FeeError>(output.ovk.clone(), output.dst, output.zats, output.memo.clone()).unwrap();
         }
-        if let Some(action) = prep.staking_action {
-            txb.put_staking_action(action).unwrap();
+        if let Some(action) = &prep.staking_action {
+            txb.put_staking_action(action.clone(), prep.staking_signing_key);
         }
         txb.get_fee(&zip317::FeeRule::standard()).unwrap().into_u64()
     }
 
+    /// Prepares random sends, from random notes and coins of either pool or both to random outputs,
+    /// and staking actions of every kind, which consensus lets touch Ironwood only. The fee the
+    /// wallet estimates for each is the fee the real builder charges, the transaction's values leave
+    /// exactly that fee, and where the GUI previews the fee, the preview is the same.
+    #[tokio::test]
+    async fn estimated_fee_is_the_builders_for_every_transaction_kind() {
+        use rand_chacha::ChaCha20Rng;
+        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::rng().random());
+        println!("estimated_fee_is_the_builders_for_every_transaction_kind seed {seed} (rerun with WALLET_FUZZ_SEED={seed})");
+        let mut rng = ChaCha20Rng::seed_from_u64(seed);
+        let mut client = CompactTxStreamerClient::new(Endpoint::from_static("http://127.0.0.1:1").connect_lazy());
+
+        // Prepared transactions of each kind, in the order of the match below.
+        let mut kinds = [0usize; 7];
+        let (mut both_pools, mut to_p2sh, mut no_change, mut previewed, mut refused) = (0, 0, 0, 0, 0);
+        for _ in 0..400 {
+            let value = |rng: &mut ChaCha20Rng| match rng.random_range(0..5) {
+                0 => rng.random_range(1..=2 * marginal_fee()),
+                1 => rng.random_range(10_000..1_000_000u64),
+                _ => rng.random_range(10_000_000..10_000_000_000u64),
+            };
+            let notes: Vec<u64> = (0..rng.random_range(1..=MAX_IRONWOOD_SPENDS + 4)).map(|_| value(&mut rng)).collect();
+            let max_coins = if rng.random_ratio(1, 4) { MAX_TRANSPARENT_SPENDS + 5 } else { 8 };
+            let coins: Vec<u64> = (0..rng.random_range(0..=max_coins)).map(|_| value(&mut rng)).collect();
+            let (mut wallet, usk, tree, addr) = funding_fixture(&notes);
+            let (t_addr, p2sh, _) = addrs_from_account(&wallet.accounts[0], 0).unwrap();
+            wallet.accounts[0].utxos = coins.iter().enumerate().map(|(i, &value)| Txo {
+                recv_h: BlockHeight(10), spent_h: BlockHeight(0), id: OutPoint::new(rng.random(), i as u32), value: Zatoshis::from_u64(value).unwrap(),
+                t_addr: if rng.random_ratio(1, 10) { p2sh } else { t_addr }, is_coinbase: false,
+            }).collect();
+
+            let kind = if rng.random_ratio(2, 5) { 0 } else { rng.random_range(1..kinds.len()) };
+            let bond_salt = BondSalt(rng.random());
+            let finalizer = bft::FinalizerAddress { cold_key_hash: rng.random(), intent_secret: rng.random() };
+            let bond_zats = match kind {
+                1 => 10u64.pow(rng.random_range(0..=10)),
+                _ if rng.random_ratio(1, 4) => rng.random_range(1..=4 * marginal_fee()),
+                _ => rng.random_range(1..=10_000_000_000),
+            };
+            let signing_key = usk.bond().unwrap().derive_signing_key(&finalizer.cold_key_hash, bond_zats, &bond_salt);
+            let unique_pubkey = BondKey(<[u8; 32]>::from(zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
+            let signature = bft::BondSignature::NIL;
+            let spends = TxId::from_bytes(rng.random());
+            let action = match kind {
+                0 => None,
+                1 => Some(StakingAction::Create { amount_zats: bond_zats, unique_pubkey, bond_salt, target_finalizer: finalizer, signature }),
+                2 => Some(StakingAction::ConvertFinalizerReward {
+                    unique_pubkey, signature, bond_salt, this_finalizer: bft::PubKeyID(finalizer.cold_key_hash), amount_zats: bond_zats,
+                    last_conversion: spends, finalizer_signature: bft::scheme::TaggedSignature::ed25519(rng.random()),
+                }),
+                3 => Some(StakingAction::PublishHotKey(Arc::new(bft::hot_key::HotKeyCertificate {
+                    chain_id: rng.random(), key_version: rng.random(), hot_key: bft::scheme::PublicKey::Blincs(rng.random()),
+                    cold_key: bft::scheme::ColdPublicKey::Blincs(rng.random()), intent_commitment: rng.random(),
+                    cold_signature: bft::scheme::ColdSignature::Blincs(Box::new(rng.random())),
+                }))),
+                4 => Some(StakingAction::Unbond { unique_pubkey, signature, spends }),
+                5 => Some(StakingAction::Redelegate { unique_pubkey, signature, from_finalizer: finalizer, to_finalizer: finalizer, spends }),
+                _ => {
+                    // The wallet withdraws only a bond that it saw unbonded.
+                    wallet.txs.push(WalletTx { txid: spends, h: BlockHeight(FUNDED_TIP - 1), status: TxStatus::OnBc, part_flags: TxParts::FULL_TX,
+                        staking_action: Some(StakingAction::Unbond { unique_pubkey, signature, spends }), ..WalletTx::EMPTY });
+                    Some(StakingAction::Withdraw { amount_zats: bond_zats, unique_pubkey, signature, spends })
+                }
+            };
+            let withdrawn = if kind == 6 { bond_zats } else { 0 };
+            let bonded = if kind == 1 { bond_zats } else { 0 };
+
+            let pools = match (kind, rng.random_range(0..5)) {
+                (0, 0) => vec![TxPool::Transparent],
+                (0, 1 | 2) => vec![TxPool::Transparent, TxPool::Ironwood(&tree)],
+                (0, 3) => vec![TxPool::Ironwood(&tree), TxPool::Transparent],
+                (6, 0) => vec![],
+                _ => vec![TxPool::Ironwood(&tree)],
+            };
+            let available = withdrawn + pools.iter().map(|pool| match pool {
+                TxPool::Transparent => coins.iter().sum::<u64>(),
+                TxPool::Ironwood(_) => notes.iter().sum(),
+            }).sum::<u64>();
+            // Each output's value, and its transparent address, or None for an Ironwood one.
+            let more_outputs = if rng.random_ratio(1, 2) { 0 } else { rng.random_range(0..=3) };
+            let mut outputs: Vec<(u64, Option<TransparentAddress>)> = (0..usize::from(kind == 0) + more_outputs).map(|_| {
+                let dst = match rng.random_range(0..4) {
+                    0 if kind == 0 => Some(TransparentAddress::PublicKeyHash(rng.random())),
+                    1 if kind == 0 => Some(TransparentAddress::ScriptHash(rng.random())),
+                    _ => None,
+                };
+                // Half aim near all the funds, which the first pool alone often can't cover.
+                let max_shift = if rng.random() { 3 } else { 20 };
+                let max_zats = (available >> rng.random_range(0..max_shift)).max(1);
+                (rng.random_range(1..=max_zats), dst)
+            }).collect();
+
+            // The second attempt sends what the first left as change, less what the change cost.
+            for attempt in 0..2 {
+                let built: Vec<TxOutput> = outputs.iter().map(|&(zats, dst)| {
+                    let zats = Zatoshis::from_u64(zats).unwrap();
+                    match dst {
+                        Some(dst) => TxOutput::Transparent { dst, zats },
+                        None => TxOutput::Ironwood { ovk: None, dst: addr, zats, memo: MemoBytes::empty() },
+                    }
+                }).collect();
+                let ironwood_outputs = outputs.iter().filter(|(_, dst)| dst.is_none()).count();
+                // The GUI previews an Ironwood send of one output, and a stake.
+                let preview = (matches!(pools[..], [TxPool::Ironwood(_)]) && outputs.len() == ironwood_outputs && [(0, 1), (1, 0)].contains(&(kind, outputs.len())))
+                    .then(|| wallet.funding(if kind == 1 { bond_zats } else { outputs[0].0 }, kind == 1));
+                let opts = TxOptions { src_pools: &pools, staking_action: action.clone(), staking_signing_key: (kind != 3).then_some(signing_key) };
+                let mut tx = ProposedTx::EMPTY;
+                let result = wallet.send_zats_no_insert(TEST_NETWORK, &mut tx, &mut client, &built, &usk, &opts);
+                if let Some(preview) = &preview {
+                    assert_eq!(preview.is_ok(), result.is_ok(), "preview {preview:?}, build {result:?}");
+                }
+                if let Err(error) = result {
+                    assert!(["Insufficient", "Merge notes explicitly"].iter().any(|why| error.contains(why)), "{error}");
+                    assert!(wallet.reserved_orchard_nfs.is_empty());
+                    refused += 1;
+                    break;
+                }
+
+                let prep = tx.prep.as_ref().unwrap();
+                let fee = prepared_builder_fee(prep);
+                assert_eq!(prep.fee_required().unwrap().into_u64(), fee, "kind {kind}, {} coins, {} notes, outputs {outputs:?}", prep.t_inputs.len(), prep.o_inputs.len());
+                if let Some(preview) = preview {
+                    assert_eq!(preview.unwrap(), fee);
+                    previewed += 1;
+                }
+                let spent = prep.t_inputs.iter().map(|input| input.coin().value().into_u64()).sum::<u64>()
+                    + prep.o_inputs.iter().map(|spend| spend.note.note.value().inner()).sum::<u64>();
+                let paid = prep.t_outputs.iter().map(|output| output.zats.into_u64()).sum::<u64>()
+                    + prep.o_outputs.iter().map(|output| output.zats.into_u64()).sum::<u64>();
+                assert_eq!(spent + withdrawn, paid + bonded + fee, "kind {kind}, outputs {outputs:?}");
+
+                kinds[kind] += 1;
+                both_pools += usize::from(!prep.t_inputs.is_empty() && !prep.o_inputs.is_empty());
+                to_p2sh += usize::from(outputs.iter().any(|(_, dst)| matches!(dst, Some(TransparentAddress::ScriptHash(_)))));
+                no_change += usize::from(prep.o_outputs.len() == ironwood_outputs);
+
+                if attempt == 1 || outputs.is_empty() { break; }
+                let sent: u64 = outputs.iter().map(|&(zats, _)| zats).sum();
+                let without_change = prep.fee_with_outputs(ironwood_outputs).unwrap().into_u64();
+                outputs[0].0 += spent + withdrawn - bonded - sent - without_change;
+                wallet.reserved_orchard_nfs.clear();
+            }
+        }
+        let counts = format!("prepared of each kind {kinds:?}, both pools {both_pools}, to P2SH {to_p2sh}, no change {no_change}, previewed {previewed}, refused {refused}");
+        println!("{counts}");
+        assert!(kinds.iter().all(|&n| n > 5) && both_pools > 3 && to_p2sh > 10 && no_change > 20 && previewed > 3 && refused > 5,"{counts}");
+    }
+
     #[tokio::test]
     async fn funding_real_builder_prices_send_and_stake_at_exact_boundary_and_cap() {
-        let (key, _) = bft::finalizer_key_from_node_secret(&[1; 32]);
-        let target = bft::FinalizerAddress::create(&key);
+        let target = test_finalizer_address(1);
         for staking in [false, true] {
             for count in [1, 3, MAX_IRONWOOD_SPENDS] {
                 // Keep the bond amount a valid power of ten; vary the input balance instead.
                 let amount = 1_000_000_000;
                 // Ironwood pairs spends/outputs; staking adds one ZIP-317 action.
-                let expected_fee = zip317::MARGINAL_FEE.into_u64() * (count.max(2) + usize::from(staking)) as u64;
+                let expected_fee = marginal_fee() * (count.max(2) + usize::from(staking)) as u64;
                 for surplus in [-1i64, 0, 12_345] {
                     let total = (amount + expected_fee) as i64 + surplus;
                     let total = total as u64;
@@ -7077,7 +7513,7 @@ mod tests {
                     let prep = tx.prep.as_ref().unwrap();
                     assert_eq!(prep.o_inputs.len(), count);
                     assert_eq!(prep.o_outputs.len(), usize::from(!staking) + usize::from(change > 0));
-                    let actual_fee = prepared_ironwood_builder_fee(prep);
+                    let actual_fee = prepared_builder_fee(prep);
                     assert_eq!(actual_fee, expected_fee);
                     assert_eq!(prep.fee_required().unwrap().into_u64(), actual_fee);
                     assert_eq!(wallet.reserved_orchard_nfs.len(), count);
@@ -7092,8 +7528,7 @@ mod tests {
     async fn funding_builder_matches_quote_and_reserves_prepared_notes() {
         let (mut wallet, usk, tree, addr) = funding_fixture(&[50_000_000; 21]);
         let mut client = CompactTxStreamerClient::new(Endpoint::from_static("http://127.0.0.1:1").connect_lazy());
-        let (key, _) = bft::finalizer_key_from_node_secret(&[1; 32]);
-        let target = bft::FinalizerAddress::create(&key);
+        let target = test_finalizer_address(1);
         let mut stake = ProposedTx::EMPTY;
         let error = wallet.stake_ironwood_to_finalizer(TEST_NETWORK, &mut stake, &mut client, &usk, 1_000_000_000, &tree, target).unwrap_err();
         assert!(error.contains("Merge notes explicitly"));
@@ -7104,7 +7539,7 @@ mod tests {
         let prep = send.prep.as_ref().unwrap();
         assert_eq!(prep.o_inputs.len(), 3);
         assert_eq!(prep.fee_required().unwrap().into_u64(), fee);
-        assert_eq!(prepared_ironwood_builder_fee(prep), fee);
+        assert_eq!(prepared_builder_fee(prep), fee);
         assert_eq!(eligible(&wallet).0, 18);
         for spend in &prep.o_inputs { assert!(wallet.reserved_orchard_nfs.contains(&spend.note.nf)); }
         let mut send2 = ProposedTx::EMPTY;
@@ -7117,9 +7552,9 @@ mod tests {
     /// and its inputs pay its outputs and the ZIP-317 fee exactly.
     #[tokio::test]
     async fn shield_spends_the_fewest_largest_p2pkh_coins() {
-        let fee_unit = zip317::MARGINAL_FEE.into_u64();
-        // A P2PKH input and the two Ironwood actions each cost a marginal fee.
-        let fee = |k: usize| fee_unit * (k as u64 + 2);
+        let fee_unit = marginal_fee();
+        // The two Ironwood actions, and one for each 160 bytes of P2PKH inputs, 150 bytes each.
+        let fee = |k: usize| fee_unit * ((150 * k as u64).div_ceil(160) + 2);
         let coins = MAX_TRANSPARENT_SPENDS + 5;
         let values: Vec<u64> = (0..coins as u64).map(|i| 1_000_000 + i * 10_000).collect();
         let mut largest: Vec<usize> = (0..coins).collect();
@@ -7157,8 +7592,8 @@ mod tests {
         assert_eq!(prep.o_inputs.len(), 20);
         assert_eq!(prep.o_outputs.len(), 1);
         assert_eq!(prep.o_outputs[0].dst, addr);
-        let actual_fee = prepared_ironwood_builder_fee(prep);
-        assert_eq!(actual_fee, 100_000);
+        let actual_fee = prepared_builder_fee(prep);
+        assert_eq!(actual_fee, 20 * marginal_fee());
         assert_eq!(prep.fee_required().unwrap().into_u64(), actual_fee);
         assert_eq!(prep.o_outputs[0].zats.into_u64(), 1_000_000_000 - actual_fee);
         assert!(prep.t_inputs.is_empty() && prep.t_outputs.is_empty() && prep.staking_action.is_none());
@@ -7169,10 +7604,10 @@ mod tests {
 
     #[test]
     fn funding_eligibility_excludes_dust_unknown_positions_pending_and_sent_notes() {
-        let fee = zip317::MARGINAL_FEE.into_u64();
+        let fee = marginal_fee();
         let (mut wallet, _, _, _) = funding_fixture(&[1, fee, fee + 1, 50_000_000, 50_000_000, 50_000_000, 50_000_000]);
         wallet.accounts[0].unspent_orchard_notes[3].position = unknown_tree_position();
-        wallet.accounts[0].unspent_orchard_notes[4].recv_h = BlockHeight(99); // two confirmations
+        wallet.accounts[0].unspent_orchard_notes[4].recv_h = BlockHeight(FUNDED_TIP - 1); // two confirmations
         let nf = wallet.accounts[0].unspent_orchard_notes[5].nf;
         wallet.reserved_orchard_nfs.push(nf);
         let (notes, balance) = eligible(&wallet);
@@ -7182,7 +7617,7 @@ mod tests {
             resent_h: BlockHeight::INVALID, t_spends: vec![], o_spends: vec![nf] });
         assert_eq!(eligible(&wallet).1, balance);
         // Scan lag is authoritative; a network tip alone cannot create confirmations.
-        wallet.sync_h = BlockHeight(99);
+        wallet.sync_h = BlockHeight(FUNDED_TIP - 1);
         assert_eq!(eligible(&wallet).0, 0);
     }
 
@@ -7205,7 +7640,7 @@ mod tests {
 
         // A real proposal's failure is still reported after its slot has been reset.
         let failed = WalletTx { status: TxStatus::HardFail(BlockHeight::PROPOSED, ErrBuf::from_str("Proof failed.")), ..WalletTx::EMPTY };
-        state.record_proposal_progress(true, false, failed);
+        state.record_proposal_progress(true, false, failed.clone());
         state.record_proposal_progress(true, true, failed);
         assert_eq!(state.send_error, "Proof failed.");
         assert_eq!(state.stake_error, "Proof failed.");
@@ -7266,21 +7701,22 @@ mod tests {
     async fn funding_staking_missing_bond_and_branch_mismatch_return_specific_errors() {
         let (mut wallet, usk, tree, addr) = funding_fixture(&[50_000_000; 2]);
         let mut client = CompactTxStreamerClient::new(Endpoint::from_static("http://127.0.0.1:1").connect_lazy());
-        let (key, _) = bft::finalizer_key_from_node_secret(&[1; 32]);
-        let target = bft::FinalizerAddress::create(&key);
+        let target = test_finalizer_address(1);
         let mut tx = ProposedTx::EMPTY;
         let key = BondKey([9; 32]);
-        assert!(wallet.begin_unbonding_using_ironwood(TEST_NETWORK, &mut tx, &mut client, &usk, &tree, key).unwrap_err().contains("create action for bond"));
-        assert!(wallet.retarget_bond_using_ironwood(TEST_NETWORK, &mut tx, &mut client, &usk, &tree, key, target).unwrap_err().contains("create action for bond"));
+        assert!(wallet.unbond_using_ironwood(TEST_NETWORK, &mut tx, &mut client, &usk, &tree, key).unwrap_err().contains("create action for bond"));
+        assert!(wallet.redelegate_bond_using_ironwood(TEST_NETWORK, &mut tx, &mut client, &usk, &tree, key, target, &TEST_CHAIN_ID, &[]).unwrap_err().contains("create action for bond"));
         assert!(wallet.claim_bond_using_ironwood(TEST_NETWORK, &mut tx, &mut client, &usk, &tree, key).await.unwrap_err().contains("create action for bond"));
         let withdrawal = TxOptions {
-            staking_action: Some(StakingAction::WithdrawDelegationBond {
-                amount_zats: 50_000_000, unique_pubkey: key, signature: bft::BondSignature([0; 64]), spends: None,
+            staking_action: Some(StakingAction::Withdraw {
+                amount_zats: 50_000_000, unique_pubkey: key, signature: bft::BondSignature([0; 64]), spends: TxId::from_bytes([0; 32]),
             }),
             ..TxOptions::default()
         };
         assert_eq!(wallet.send_zats_no_insert(TEST_NETWORK, &mut tx, &mut client, &[], &usk, &withdrawal).unwrap_err(),
             "Could not find the unbonding action for this bond; it is not ready to claim.");
+        wallet.chain_tip_h = BlockHeight(zcash_protocol::consensus::CROSSLINK_ACTIVATION_HEIGHT - 2);
+        assert!(wallet.stake_ironwood_to_finalizer(TEST_NETWORK, &mut tx, &mut client, &usk, 10_000_000, &tree, target).unwrap_err().contains("Staking starts at height"));
         wallet.branch_mismatch = Some((1, 2));
         assert!(wallet.send_ironwood_to_ironwood_zats(TEST_NETWORK, &mut tx, &mut client, &usk, 100_000, &tree, addr, MemoBytes::empty()).unwrap_err().contains("consensus branch"));
         assert!(wallet.reserved_orchard_nfs.is_empty());
@@ -7292,8 +7728,7 @@ mod tests {
         // The attacker bonds 10 cTAZ in a tx that also pays the victim 1 zat of its change.
         let (mut attacker, attacker_usk, tree, attacker_addr) = funding_fixture(&[2_000_000_000]);
         let mut client = CompactTxStreamerClient::new(Endpoint::from_static("http://127.0.0.1:1").connect_lazy());
-        let (key, _) = bft::finalizer_key_from_node_secret(&[3; 32]);
-        let target = bft::FinalizerAddress::create(&key);
+        let target = test_finalizer_address(3);
         let mut stake = ProposedTx::EMPTY;
         attacker.stake_ironwood_to_finalizer(TEST_NETWORK, &mut stake, &mut client, &attacker_usk, 1_000_000_000, &tree, target).unwrap();
         let mut prep = stake.prep.take().unwrap();
@@ -7310,48 +7745,178 @@ mod tests {
         let bond = bond_tx.staking_action().unwrap();
 
         let account = ManualAccount {
-            ufvk: victim_usk.to_unified_full_viewing_key(), birthday: BlockHeight(0), balance_changes: vec![],
+            ufvk: victim_usk.to_unified_full_viewing_key(), bond_sk: victim_usk.bond().cloned(), birthday: BlockHeight(0), balance_changes: vec![],
             fully_decoded_h: BlockHeight(0), fully_detected_h: BlockHeight(0),
             recv_txos: vec![], utxos: vec![], stxos: vec![],
             recv_orchard_notes: vec![], unspent_orchard_notes: vec![], spent_orchard_notes: vec![],
         };
         let mut victim = ManualWallet {
             name: "victim", accounts: vec![account], strms: vec![],
-            chain_tip_h: BlockHeight(100), sync_h: BlockHeight(100), branch_mismatch: None,
-            txs: vec![], tx_h_map: HashMap::new(), seen_bond_values: HashMap::new(), seen_bond_txids: HashMap::new(), care_about_bonds: vec![],
+            chain_tip_h: BlockHeight(FUNDED_TIP), sync_h: BlockHeight(FUNDED_TIP), branch_mismatch: None,
+            txs: vec![], tx_h_map: HashMap::new(), seen_bond_values: HashMap::new(), seen_bond_txids: HashMap::new(), care_about_bonds: vec![], missing_bonds: HashMap::new(),
             sent_txs: HashMap::new(), reserved_orchard_nfs: Vec::new(),
         };
-        read_full_tx(&mut victim, 0, &victim_keys, BlockHeight(101), bond_tx, &mut 0, TxStatus::OnBc).unwrap();
+        read_full_tx(&mut victim, 0, &victim_keys, BlockHeight(FUNDED_TIP + 1), bond_tx, &mut 0, TxStatus::OnBc).unwrap();
         let seen = victim.txs.iter().find(|tx| tx.txid == bond_tx.txid()).unwrap();
         assert_eq!(seen.parts[WalletTxPart::SHIELDED].recv_zats, one);
         assert_eq!(seen.staking_action, None);
-        let (bonded, unbonding) = stake_positions(&victim.txs);
+        let (bonded, unbonding) = stake_positions(&victim.txs, &TEST_CHAIN_ID);
         assert!(bonded.is_empty() && unbonding.is_empty());
 
         // The attacker paid for it, so it is the attacker's bond.
         let attacker_keys = PreparedKeys::from_ufvk_all(&attacker.accounts[0].ufvk);
-        read_full_tx(&mut attacker, 0, &attacker_keys, BlockHeight(101), bond_tx, &mut 0, TxStatus::OnBc).unwrap();
-        let (bonded, _) = stake_positions(&attacker.txs);
+        read_full_tx(&mut attacker, 0, &attacker_keys, BlockHeight(FUNDED_TIP + 1), bond_tx, &mut 0, TxStatus::OnBc).unwrap();
+        let (bonded, _) = stake_positions(&attacker.txs, &TEST_CHAIN_ID);
         assert_eq!(bonded.iter().map(|(b, _, zats)| (b.pk, *zats)).collect::<Vec<_>>(), vec![(bond.unique_pubkey(), 1_000_000_000)]);
 
         // A claim spends none of our notes: its only proof of ownership is change we can open.
         let (fin, amount, salt) = bond.bond_terms().unwrap();
-        let withdraw = StakingAction::WithdrawDelegationBond {
-            amount_zats: amount, unique_pubkey: bond.unique_pubkey(), signature: bft::BondSignature::NIL, spends: None,
+        let withdraw = StakingAction::Withdraw {
+            amount_zats: amount, unique_pubkey: bond.unique_pubkey(), signature: bft::BondSignature::NIL, spends: bond_tx.txid(),
         };
         let mut claim = BuildPrep {
-            block_h: 102, build_config, t_keys: TransparentSigningSet::new(), s_keys: vec![], o_keys: vec![],
+            block_h: FUNDED_TIP + 2, build_config, t_keys: TransparentSigningSet::new(), s_keys: vec![], o_keys: vec![],
             t_inputs: vec![], t_outputs: vec![], o_inputs: vec![],
             o_outputs: vec![ProposedOrchardOutput { ovk, dst: attacker_addr, zats: Zatoshis::ZERO, memo: MemoBytes::empty() }],
             staking_action: Some(withdraw),
-            staking_signing_key: attacker_usk.bond().recover_signing_key(&fin, amount, &salt, bond.unique_pubkey()),
+            staking_signing_key: attacker_usk.bond().unwrap().recover_signing_key(&fin, amount, &salt, bond.unique_pubkey()),
         };
         claim.o_outputs[0].zats = Zatoshis::from_u64(amount - claim.fee_required().unwrap().into_u64()).unwrap();
         let claim_tx = ManualWallet::build_tx_from_prep(TEST_NETWORK, claim).unwrap();
-        read_full_tx(&mut attacker, 0, &attacker_keys, BlockHeight(102), claim_tx.transaction(), &mut 0, TxStatus::OnBc).unwrap();
+        read_full_tx(&mut attacker, 0, &attacker_keys, BlockHeight(FUNDED_TIP + 2), claim_tx.transaction(), &mut 0, TxStatus::OnBc).unwrap();
         let claimed = attacker.txs.iter().find(|tx| tx.txid == claim_tx.transaction().txid()).unwrap();
         assert_eq!(claimed.staking_action, claim_tx.transaction().staking_action());
         assert!(claimed.staking_action.is_some());
+    }
+
+    /// The transaction of `action` whose costs and `fee` an unproven `bundle` pays, as a wallet reads
+    /// it from the node's bytes. It passes every consensus rule that needs neither the chain nor a
+    /// proof or signature.
+    fn unproven_staking_tx(action: &StakingAction, bundle: orchard::Bundle<orchard::bundle::Authorized, ZatBalance>, fee: u64) -> Transaction {
+        use zcash_primitives::transaction::bytes::{V7AuthBundleBytes, V7EffectBundleBytes};
+        use zcash_primitives::transaction::uninterpreted;
+        use zcash_primitives::transaction::zip248::{BundleId, BundleType, BundleVariant, ValuePoolDeltas};
+        let h = LRZBlockHeight::from_u32(FUNDED_TIP + 1);
+        let branch = BranchId::for_height(&TEST_NETWORK, h);
+        let mut deltas = action.value_pool_deltas().unwrap();
+        deltas.push((BundleType::IRONWOOD, *bundle.value_balance()));
+        deltas.push((BundleType::FEE, -Zatoshis::from_u64(fee).unwrap()));
+        let deltas = deltas.into_iter().map(|(ty, value)| (BundleId::new(ty, BundleVariant::DEFAULT), value));
+        let bundle_type = action.bundle_type();
+        let staking = uninterpreted::Bundle::from_parts(
+            V7EffectBundleBytes::Staking(action.unsigned()),
+            Some(V7AuthBundleBytes::Staking { bundle_type, signature: action.signature() }),
+        ).unwrap();
+        let tx = TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
+            TxVersion::V7, branch, 0, h + 100, ValuePoolDeltas::from_entries(deltas).unwrap(),
+            None, None, None, None, Some(bundle), None, BTreeMap::from([(bundle_type, staking)]),
+        ).unwrap().freeze().unwrap();
+        let mut bytes = Vec::new();
+        tx.write(&mut bytes).unwrap();
+        let tx = Transaction::read(&bytes[..], branch).unwrap();
+        tx.check_v7_contextual_rules(&TEST_NETWORK, h).unwrap();
+        assert_eq!(tx.staking_action().as_ref(), Some(action));
+        tx
+    }
+
+    /// Wallets restored from their seeds read transactions that hold a Create or a Convert and no
+    /// note that they know of, except that some pay one of them. Exactly the owner of each
+    /// bond keeps its action, recovers its signing key and shows its stake. A bond whose published
+    /// terms are not the ones its key was derived from has no owner.
+    #[test]
+    fn a_restored_wallet_finds_its_bonds_from_the_action_alone() {
+        use rand_chacha::ChaCha20Rng;
+        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::rng().random());
+        println!("a_restored_wallet_finds_its_bonds_from_the_action_alone seed {seed} (rerun with WALLET_FUZZ_SEED={seed})");
+        let mut rng = ChaCha20Rng::seed_from_u64(seed);
+        let usks: Vec<UnifiedSpendingKey> = (0..4).map(|_| UnifiedSpendingKey::from_seed(&TEST_NETWORK, &rng.random::<[u8; 32]>(), zip32::AccountId::ZERO).unwrap()).collect();
+        let mut wallets: Vec<(ManualWallet, PreparedKeys)> = usks.iter().map(|usk| {
+            let (mut wallet, _, _, _) = note_fixture();
+            wallet.accounts[0].ufvk = usk.to_unified_full_viewing_key();
+            wallet.accounts[0].bond_sk = usk.bond().cloned();
+            let keys = PreparedKeys::from_ufvk_all(&wallet.accounts[0].ufvk);
+            (wallet, keys)
+        }).collect();
+        let mut owned = vec![Vec::new(); usks.len()];
+        let (mut creates, mut converts, mut altered_terms, mut paid_a_stranger_to_the_bond) = (0, 0, 0, 0);
+        for _ in 0..200 {
+            let owner = rng.random_range(0..usks.len());
+            let mut finalizer = bft::FinalizerAddress { cold_key_hash: rng.random(), intent_secret: rng.random() };
+            let mut bond_salt = BondSalt(rng.random());
+            let create = rng.random();
+            let amount_zats = if create { 10u64.pow(rng.random_range(0..=12)) } else { rng.random_range(1..=1_000_000_000_000) };
+            let signing_key = usks[owner].bond().unwrap().derive_signing_key(&finalizer.cold_key_hash, amount_zats, &bond_salt);
+            let unique_pubkey = BondKey(<[u8; 32]>::from(zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
+            let altered = rng.random_ratio(1, 5);
+            if altered {
+                let bit = 1u8 << rng.random_range(0..8);
+                let byte = rng.random_range(0..32);
+                if rng.random() { finalizer.cold_key_hash[byte] ^= bit; } else { bond_salt.0[byte] ^= bit; }
+            }
+            let signature = bft::BondSignature(rng.random());
+            let action = if create {
+                StakingAction::Create { amount_zats, unique_pubkey, bond_salt, target_finalizer: finalizer, signature }
+            } else {
+                StakingAction::ConvertFinalizerReward {
+                    unique_pubkey, signature, bond_salt, this_finalizer: bft::PubKeyID(finalizer.cold_key_hash), amount_zats,
+                    last_conversion: TxId::from_bytes(rng.random()), finalizer_signature: bft::scheme::TaggedSignature::ed25519(rng.random()),
+                }
+            };
+
+            // A stranger pays, so no wallet knows the transaction by its spend or its outgoing key.
+            let payer = random_orchard_fvk(&mut rng);
+            let paid = rng.random_ratio(1, 2).then(|| rng.random_range(0..usks.len()));
+            let outputs: Vec<_> = paid.iter().map(|&paid| {
+                let addr = wallets[paid].1.orchard_fvk.as_ref().unwrap().address_at(0u32, orchard::keys::Scope::External);
+                (None, addr, rng.random_range(1..1_000_000_000u64))
+            }).collect();
+            let fee = ironwood_fee(1, true);
+            let spent = outputs.iter().map(|(_, _, zats)| zats).sum::<u64>() + if create { amount_zats } else { 0 } + fee;
+            let note = random_note(payer.address_at(0u32, orchard::keys::Scope::External), spent, &mut rng);
+            let bundle = unproven_ironwood_bundle(&payer, note, &outputs, &mut rng);
+            let tx = &unproven_staking_tx(&action, bundle, fee);
+
+            let mined_h = BlockHeight(FUNDED_TIP + 1 + rng.random_range(0..50));
+            let in_mempool_first = rng.random_ratio(1, 3);
+            for (w, (wallet, keys)) in wallets.iter_mut().enumerate() {
+                if in_mempool_first {
+                    read_full_tx(wallet, 0, keys, BlockHeight::MEMPOOL, tx, &mut 0, TxStatus::OnBc).unwrap();
+                }
+                read_full_tx(wallet, 0, keys, mined_h, tx, &mut 0, TxStatus::OnBc).unwrap();
+                let kept: Vec<&WalletTx> = wallet.txs.iter().filter(|kept| kept.txid == tx.txid()).collect();
+                let bond_sk = usks[w].bond().unwrap();
+                if w == owner && !altered {
+                    assert_eq!(kept.len(), 1, "wallet {w} keeps its own bond once");
+                    assert_eq!((kept[0].h, &kept[0].staking_action), (mined_h, &tx.staking_action()));
+                    let recovered = wallet.bond_signing_key(unique_pubkey, bond_sk).unwrap();
+                    assert_eq!(<[u8; 32]>::from(zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&recovered)), unique_pubkey.0);
+                    // A redelegation needs the target's address, which a Convert does not carry.
+                    let roster = [RosterMember { pub_key: bft::PubKeyID(finalizer.cold_key_hash), finalizer_address: Some(finalizer), ..RosterMember::default() }];
+                    assert_eq!(wallet.current_bond_target_address(unique_pubkey, &TEST_CHAIN_ID, &roster), Ok(finalizer));
+                    assert_eq!(wallet.current_bond_target_address(unique_pubkey, &TEST_CHAIN_ID, &[]).is_ok(), create);
+                    owned[w].push((unique_pubkey.0, amount_zats));
+                } else {
+                    assert_eq!(kept.len(), usize::from(paid == Some(w)), "wallet {w} keeps the transaction only if it is paid");
+                    assert!(kept.iter().all(|kept| kept.staking_action.is_none()), "wallet {w} took a bond that is not its own");
+                    assert!(wallet.bond_signing_key(unique_pubkey, bond_sk).is_err());
+                    paid_a_stranger_to_the_bond += usize::from(paid == Some(w));
+                }
+            }
+            creates += usize::from(create && !altered);
+            converts += usize::from(!create && !altered);
+            altered_terms += usize::from(altered);
+        }
+        for ((wallet, _), owned) in wallets.iter().zip(&mut owned) {
+            let (bonded, unbonding) = stake_positions(&wallet.txs, &TEST_CHAIN_ID);
+            let mut shown: Vec<_> = bonded.iter().map(|(bond, _, zats)| (bond.pk.0, *zats)).collect();
+            shown.sort();
+            owned.sort();
+            assert_eq!(&shown, owned);
+            assert!(unbonding.is_empty());
+        }
+        let counts = format!("creates {creates}, converts {converts}, altered terms {altered_terms}, paid a stranger to the bond {paid_a_stranger_to_the_bond}");
+        println!("{counts}");
+        assert!(creates > 40 && converts > 40 && altered_terms > 10 && paid_a_stranger_to_the_bond > 20, "{counts}");
     }
 
     #[test]
@@ -7363,4 +7928,137 @@ mod tests {
         assert_eq!(t_addr.encode(&TEST_NETWORK), "tmF1xjfhsSzhy55dmhorzTnKjtHhZmPKzts");
     }
 
+    /// A cache holding blocks 0 to 2, and the four blocks after them, one transaction in each.
+    fn downloaded_range() -> (PoWCache, Vec<CompactBlock>) {
+        let hash = |h: u64| [h as u8 + 1; 32];
+        let mut cache = PoWCache::new(0, hash(0));
+        for h in 1..=2 {
+            cache.push_new_tip(h, hash(h));
+        }
+        let blocks = (3..=6).map(|height| CompactBlock {
+            height,
+            hash: hash(height).to_vec(),
+            prev_hash: hash(height - 1).to_vec(),
+            vtx: vec![CompactTx { txid: vec![height as u8; 32], ..CompactTx::default() }],
+            ..CompactBlock::default()
+        }).collect();
+        (cache, blocks)
+    }
+
+    /// A light-client server is somebody else's: a block with malformed fields, or one that does not
+    /// follow the block before it, ends the range there and never panics.
+    #[test]
+    fn a_malformed_compact_block_ends_the_range_before_it() {
+        let faults: [(&str, fn(&mut CompactBlock)); 9] = [
+            ("short block hash", |b| b.hash.truncate(31)),
+            ("no parent hash", |b| b.prev_hash.clear()),
+            ("long parent hash", |b| b.prev_hash.push(0)),
+            ("short txid", |b| b.vtx[0].txid.truncate(31)),
+            ("no txid", |b| b.vtx[0].txid.clear()),
+            ("height skips one", |b| b.height += 1),
+            ("height past 32 bits", |b| b.height = u64::MAX),
+            ("height repeats", |b| { b.height -= 1; b.prev_hash = vec![b.height as u8; 32]; }),
+            ("height zero", |b| b.height = 0),
+        ];
+        for (fault, apply) in faults {
+            for at in 0..4 {
+                if at == 0 && fault == "height repeats" { continue; } // the first block may replace one
+                let (mut cache, mut blocks) = downloaded_range();
+                apply(&mut blocks[at]);
+                let kept = blocks[..at].to_vec();
+                cache_valid_blocks(&mut cache, &mut blocks);
+                assert_eq!(blocks, kept, "{fault} at {at}");
+                assert_eq!(cache.next_tip_h, 3 + at as u64, "{fault} at {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_malformed_compact_block_ends_the_range_before_it_control() {
+        let (mut cache, mut blocks) = downloaded_range();
+        let all = blocks.clone();
+        cache_valid_blocks(&mut cache, &mut blocks);
+        assert_eq!(blocks, all);
+        assert_eq!((cache.next_tip_h, cache.tip_hash()), (7, [7; 32]));
+
+        // A range that starts below the tip replaces what it overlaps.
+        let mut other = all[1..3].to_vec();
+        other[0].hash = vec![0x44; 32];
+        other[1].prev_hash = vec![0x44; 32];
+        let kept = other.clone();
+        cache_valid_blocks(&mut cache, &mut other);
+        assert_eq!(other, kept);
+        assert_eq!((cache.next_tip_h, cache.hash_at_h(4)), (6, Some([0x44; 32])));
+
+        // A reorg between two of its blocks ends it there.
+        let (mut cache, mut blocks) = downloaded_range();
+        blocks[2].prev_hash = vec![0x55; 32];
+        cache_valid_blocks(&mut cache, &mut blocks);
+        assert_eq!(blocks, all[..2]);
+    }
+
+    /// Gives a block at each of these heights in turn, one for every message.
+    struct HeightDecoder(std::vec::IntoIter<u64>);
+
+    impl tonic::codec::Decoder for HeightDecoder {
+        type Item = CompactBlock;
+        type Error = tonic::Status;
+
+        fn decode(&mut self, _: &mut tonic::codec::DecodeBuf<'_>) -> Result<Option<CompactBlock>, tonic::Status> {
+            Ok(self.0.next().map(|height| CompactBlock { height, ..CompactBlock::default() }))
+        }
+    }
+
+    /// The heights the wallet keeps of a stream of blocks at `heights`, when it asked for `req_rng`.
+    async fn heights_read(heights: Vec<u64>, req_rng: (u64, u64)) -> Vec<u64> {
+        let empty_messages = tonic::codegen::Bytes::from(vec![0; 5 * heights.len()]); // five bytes of framing each
+        let mut stream = tonic::Streaming::new_response(HeightDecoder(heights.into_iter()),
+            http_body_util::Full::new(empty_messages), tonic::codegen::http::StatusCode::OK, None, None);
+        read_block_range(&mut stream, req_rng).await.iter().map(|block| block.height).collect()
+    }
+
+    /// A light-client server decides what it sends: a genesis hash of another length is asked for
+    /// again, no more blocks are read than were asked for, and a chain that joins the wallet's at no
+    /// height ends the search for where it left.
+    #[tokio::test]
+    async fn an_answer_past_the_question_is_not_followed() {
+        for length in [0, 31, 33] {
+            assert_eq!(block_hash(&CompactBlock { hash: vec![7; length], ..CompactBlock::default() }), None);
+        }
+        assert_eq!(heights_read((11..5000).collect(), (11, 20)).await, Vec::from_iter(11..=20));
+        assert_eq!(heights_read(vec![12; 5000], (11, 20)).await, [12; 10]);
+        assert_eq!(heights_read(vec![11, 12, u64::MAX, 13], (11, 20)).await, [11, 12]);
+        assert_eq!(rewound_start_h(0, 100), None);
+    }
+
+    #[tokio::test]
+    async fn an_answer_past_the_question_is_not_followed_control() {
+        assert_eq!(block_hash(&CompactBlock { hash: vec![7; 32], ..CompactBlock::default() }), Some([7; 32]));
+        assert_eq!(heights_read((11..=20).collect(), (11, 20)).await, Vec::from_iter(11..=20));
+        assert_eq!(heights_read(vec![11, 12, 13], (11, 20)).await, [11, 12, 13]);
+        assert!(heights_read(vec![], (11, 20)).await.is_empty());
+        // A reorg is looked for further and further back, down to genesis.
+        assert_eq!([250, 100, 40].map(|h| rewound_start_h(h, 100)), [Some(150), Some(0), Some(0)]);
+    }
+
+    fn delivered_at(heights: &[u64]) -> Vec<RawTransaction> {
+        heights.iter().map(|&height| RawTransaction { data: Vec::new(), height }).collect()
+    }
+
+    /// A transparent scan that fails after a transaction with a height no chain has, or with the side
+    /// chain marker, goes on from the last transaction in the range.
+    #[test]
+    fn a_failed_scan_ignores_heights_outside_the_range() {
+        for outside in [101, u64::from(u32::MAX), u64::from(u32::MAX) + 2, u64::MAX - 1, u64::MAX] {
+            assert_eq!(failed_scan_h(&delivered_at(&[40, 50, outside]), 100), 51);
+            assert_eq!(failed_scan_h(&delivered_at(&[outside]), 100), 0);
+        }
+    }
+
+    #[test]
+    fn a_failed_scan_ignores_heights_outside_the_range_control() {
+        assert_eq!(failed_scan_h(&[], 100), 0);
+        assert_eq!(failed_scan_h(&delivered_at(&[40, 50]), 100), 51);
+        assert_eq!(failed_scan_h(&delivered_at(&[100]), 100), 101);
+    }
 }

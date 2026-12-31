@@ -12,14 +12,16 @@ pub const PACKET_TYPE_TRY_HOLE_PUNCH: u8 = 0x06;
 /// Packet ID for the version and capabilities announcement.
 pub const PACKET_TYPE_HELLO: u8 = 0x07;
 
-/// This node's protocol version and capabilities, sent once per connection (`HELLO`), so a
-/// peer can tell a message from a newer protocol apart from a malformed one.
+/// Protocol version sent alongside the capability bits in HELLO.
 pub const PROTOCOL_VERSION: u16 = 1;
 /// Speaks Crosslink's extensions to the base protocol (types 0x40..=0x7F).
 const CAPABILITY_CROSSLINK: u64 = 1 << 0;
 /// Answers FLY_TIP_REQ and FLY_PROOF_REQ.
 pub const CAPABILITY_FLYCLIENT: u64 = 1 << 2;
-const OUR_CAPABILITIES: u64 = CAPABILITY_CROSSLINK | CAPABILITY_FLYCLIENT;
+/// Reads requests for proofs of certificates (0x47), for decided TFCs without signatures (0x49)
+/// and for the signatures of certificates (0x4B), and answers those it can.
+pub const CAPABILITY_CERTIFICATE_PROOFS: u64 = 1 << 3;
+const OUR_CAPABILITIES: u64 = CAPABILITY_CROSSLINK | CAPABILITY_FLYCLIENT | CAPABILITY_CERTIFICATE_PROOFS;
 
 fn hello_packet() -> Vec<u8> {
     let mut out = vec![PACKET_TYPE_HELLO];
@@ -28,8 +30,7 @@ fn hello_packet() -> Vec<u8> {
     out
 }
 
-/// A HELLO body: (version, capabilities). A newer version may append fields, so trailing
-/// bytes are allowed.
+/// Read the HELLO version and capabilities, allowing future fields at the end.
 pub(crate) fn read_hello(body: &[u8]) -> Option<(u16, u64)> {
     let version = u16::from_le_bytes(body.get(0..2)?.try_into().ok()?);
     let capabilities = u64::from_le_bytes(body.get(2..10)?.try_into().ok()?);
@@ -156,8 +157,8 @@ mod tests {
         peer.receive_hello(&hello[1..]).unwrap();
         assert_eq!(
             peer.capabilities(),
-            0b101,
-            "Crosslink and FlyClient"
+            0b1_1101,
+            "Crosslink, FlyClient, certificate proofs and blocks without signatures"
         );
         assert_eq!(
             read_hello(&hello[1..]),

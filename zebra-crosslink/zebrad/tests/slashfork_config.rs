@@ -1,225 +1,185 @@
-use std::path::Path;
-
-use zcash_primitives::bft::{BftHeight64, FinalizerAddress, PubKeyID};
-use zebrad::crosslink::test_format::test_finalizer_key;
-use zebra_chain::parameters::{SlashForkConfig, SlashForkSchedule};
+use rand::{seq::{IndexedMutRandom, IndexedRandom, SliceRandom}, Rng, RngExt, SeedableRng};
+use rand_chacha::ChaCha20Rng;
+use zcash_primitives::bft::{BftHeight64, BlockHeight64, FinalizerAddress, PubKeyID};
+use zcash_primitives::transaction::STAKING_PERIOD;
+use zcash_protocol::consensus::NetworkType;
+use zebra_chain::parameters::SlashForkConfig;
 use zebrad::config::ZebradConfig;
 
-// The existing fixture's staking-aligned activation and certificate heights.
-const ACTIVATION_HEIGHT: u64 = 20_736;
-const CERTIFICATE_HEIGHT: u64 = 10;
-
-fn address(seed: &[u8]) -> FinalizerAddress {
-    FinalizerAddress::create(&test_finalizer_key(seed).0)
+/// One rule as the config file writes it.
+struct Rule {
+    pow_height: u64,
+    bft_height: u64,
+    finalizers: Vec<String>,
 }
 
-fn parse_rule(entries: &[&str]) -> Result<SlashForkConfig, toml::de::Error> {
-    let entries = entries
-        .iter()
-        .map(|s| format!("{s:?}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    toml::from_str(&format!(
-        "pow_activation_height = {ACTIVATION_HEIGHT}\nbft_certificate_height = {CERTIFICATE_HEIGHT}\nterminated_finalizers = [{entries}]\n",
-    ))
+#[derive(Clone, Copy, Debug)]
+enum Fault {
+    MisalignedHeight,
+    ZeroHeight,
+    NoFinalizers,
+    DuplicateFinalizer,
+    FinalizerAddress,
+    WrongLength,
+    NotHex,
 }
 
-#[test]
-fn slashfork_address_and_legacy_key_are_consensus_equivalent() {
-    let address = address(b"slashfork-compatible");
-    let encoded = address.encode();
-    let legacy = address.pub_key.to_string();
-    let signed_rule = parse_rule(&[&encoded]).unwrap();
-    let legacy_rule = parse_rule(&[&legacy]).unwrap();
-    assert_eq!(signed_rule, legacy_rule);
-    assert_eq!(signed_rule.terminated_finalizers, vec![address.pub_key]);
+const FAULTS: [Fault; 7] = [
+    Fault::MisalignedHeight,
+    Fault::ZeroHeight,
+    Fault::NoFinalizers,
+    Fault::DuplicateFinalizer,
+    Fault::FinalizerAddress,
+    Fault::WrongLength,
+    Fault::NotHex,
+];
 
-    // Independent expected layout: heights, count, then raw key bytes (no signature).
-    let mut expected = ACTIVATION_HEIGHT.to_le_bytes().to_vec();
-    expected.extend_from_slice(&CERTIFICATE_HEIGHT.to_le_bytes());
-    expected.extend_from_slice(&1u32.to_le_bytes());
-    expected.extend_from_slice(&address.pub_key.0);
-    for rule in [&signed_rule, &legacy_rule] {
-        let mut bytes = Vec::new();
-        rule.zcash_serialize(&mut bytes).unwrap();
-        assert_eq!(bytes, expected);
-        assert_eq!(
-            SlashForkConfig::zcash_deserialize(bytes.as_slice()).unwrap(),
-            *rule
-        );
-    }
-    let signed_schedule = SlashForkSchedule::new(vec![signed_rule]);
-    let legacy_schedule = SlashForkSchedule::new(vec![legacy_rule]);
-    assert_eq!(signed_schedule, legacy_schedule);
-    for height in [
-        CERTIFICATE_HEIGHT - 1,
-        CERTIFICATE_HEIGHT,
-        CERTIFICATE_HEIGHT + 1,
-    ] {
-        for strict_quorum in [false, true] {
-            assert_eq!(
-                zebra_state::new_network::bft::namespace_for_bft_height(
-                    signed_schedule.rules(),
-                    BftHeight64(height),
-                    strict_quorum,
-                ),
-                zebra_state::new_network::bft::namespace_for_bft_height(
-                    legacy_schedule.rules(),
-                    BftHeight64(height),
-                    strict_quorum,
-                ),
-            );
+/// An identity as an operator copies it from an RPC: its bytes reversed, in hex of either case.
+fn text(identity: &PubKeyID, rng: &mut ChaCha20Rng) -> String {
+    let reversed: Vec<u8> = identity.0.iter().rev().copied().collect();
+    if rng.random_bool(0.8) { hex::encode(reversed) } else { hex::encode_upper(reversed) }
+}
+
+/// Puts `fault` in `rule` and returns what the config's error must say.
+fn break_rule(rule: &mut Rule, fault: Fault, rng: &mut ChaCha20Rng) -> &'static str {
+    let period = u64::from(STAKING_PERIOD);
+    let at = rng.random_range(0..rule.finalizers.len());
+    match fault {
+        Fault::MisalignedHeight => {
+            rule.pow_height += rng.random_range(1..period);
+            "must be a multiple of the staking period"
+        }
+        Fault::ZeroHeight => {
+            rule.pow_height = 0;
+            "must be greater than zero"
+        }
+        Fault::NoFinalizers => {
+            rule.finalizers.clear();
+            "must list at least one finalizer"
+        }
+        Fault::DuplicateFinalizer => {
+            let copy = rule.finalizers[at].clone();
+            rule.finalizers.insert(rng.random_range(0..=rule.finalizers.len()), copy);
+            "duplicate finalizer"
+        }
+        Fault::FinalizerAddress => {
+            // An address names an identity only on a chain, which a rule does not know.
+            let address = FinalizerAddress { cold_key_hash: rng.random(), intent_secret: rng.random() };
+            let network = *[NetworkType::Main, NetworkType::Test, NetworkType::Regtest].choose(rng).unwrap();
+            rule.finalizers[at] = address.encode(network);
+            "64 hex characters"
+        }
+        Fault::WrongLength => {
+            let entry = &mut rule.finalizers[at];
+            if rng.random_bool(0.5) {
+                entry.truncate(rng.random_range(0..entry.len()));
+            } else {
+                for _ in 0..rng.random_range(1..100) {
+                    entry.push(char::from(*b"0123456789abcdef".choose(rng).unwrap()));
+                }
+            }
+            "64 hex characters"
+        }
+        Fault::NotHex => {
+            let mut entry = rule.finalizers[at].clone().into_bytes();
+            let i = rng.random_range(0..entry.len());
+            entry[i] = *b"ghijklmnopqrstuvwxyzGHIJKLMNOPQRSTUVWXYZ-_+=".choose(rng).unwrap();
+            rule.finalizers[at] = String::from_utf8(entry).unwrap();
+            "Invalid character"
         }
     }
 }
 
+/// Random slashfork schedules through the real config loader: any number of rules, listed in any
+/// order, each ending any finalizers. A sound file gives exactly its rules in canonical order, with
+/// the identities in their consensus bytes. A file with one fault in one rule is refused,
+/// and the error says which kind.
 #[test]
-fn slashfork_legacy_byte_order_and_mixed_formats_are_preserved() {
-    // Non-palindromic bytes catch accidental reversal changes.
-    let legacy = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
-    let mut expected_key = [0u8; 32];
-    let last_index = expected_key.len() - 1;
-    for (i, byte) in expected_key.iter_mut().enumerate() {
-        *byte = (last_index - i) as u8;
-    }
-    let encoded = address(b"slashfork-mixed").encode();
-    let parsed = parse_rule(&[legacy, &encoded]).unwrap();
-    assert_eq!(
-        parsed.terminated_finalizers,
-        vec![
-            PubKeyID(expected_key),
-            FinalizerAddress::decode_and_verify(&encoded).unwrap(),
-        ]
-    );
-    assert_eq!(
-        parse_rule(&[&legacy.to_uppercase()])
-            .unwrap()
-            .terminated_finalizers,
-        vec![PubKeyID(expected_key)]
-    );
-    let serialized = toml::to_string(&parsed).unwrap();
-    assert_eq!(
-        toml::from_str::<SlashForkConfig>(&serialized).unwrap(),
-        parsed
-    );
-}
+fn slashfork_configs_load_exactly_or_name_their_fault() {
+    let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
+        .ok()
+        .and_then(|seed| seed.parse().ok())
+        .unwrap_or_else(|| rand::rng().next_u64());
+    eprintln!("CROSSLINK_FUZZ_SEED={seed}");
+    let mut rng = ChaCha20Rng::seed_from_u64(seed);
 
-#[test]
-fn slashfork_duplicate_keys_rejected_across_formats() {
-    let address = address(b"slashfork-duplicate");
-    let encoded = address.encode();
-    let legacy = address.pub_key.to_string();
-    for entries in [
-        [&legacy, &encoded],
-        [&encoded, &legacy],
-        [&encoded, &encoded],
-        [&legacy, &legacy],
-    ] {
-        assert!(parse_rule(&entries.map(String::as_str))
-            .unwrap_err()
-            .to_string()
-            .contains("duplicate finalizer"));
-    }
-}
-
-#[test]
-fn slashfork_invalid_addresses_and_unsupported_lengths_rejected() {
-    let valid = address(b"slashfork-invalid");
-    let encoded = valid.encode();
-    let mut bad_signature = valid;
-    bad_signature.sig.0[0] ^= 1;
-    let mut bad_key = valid;
-    bad_key.pub_key.0[0] ^= 1;
-    for entry in [
-        bad_signature.encode(),
-        bad_key.encode(),
-        encoded.replacen("zfinv1", "zfinv2", 1),
-        format!("{}=", &encoded[..encoded.len() - 1]),
-        format!("{}+", &encoded[..encoded.len() - 1]),
-        format!("zfinv1{}", "é".repeat(64)),
-    ] {
-        assert!(parse_rule(&[&entry])
-            .unwrap_err()
-            .to_string()
-            .contains("invalid finalizer address"));
-    }
-    for entry in [
-        String::new(),
-        "a".repeat(63),
-        "a".repeat(65),
-        encoded[..encoded.len() - 1].to_owned(),
-        format!("{encoded}A"),
-        "a".repeat(192),
-    ] {
-        assert!(parse_rule(&[&entry])
-            .unwrap_err()
-            .to_string()
-            .contains("64 hex characters"));
-    }
-    for entry in ["g".repeat(64), "é".repeat(32)] {
-        assert!(parse_rule(&[&entry]).is_err());
-    }
-    assert!(toml::from_str::<SlashForkConfig>(&format!(
-        "pow_activation_height = {ACTIVATION_HEIGHT}\nbft_certificate_height = {CERTIFICATE_HEIGHT}\nterminated_finalizers = [1]\n",
-    )).is_err());
-}
-
-#[test]
-fn slashfork_signed_config_loads_and_merges_like_legacy() {
-    let address = address(b"slashfork-config-load");
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("zebrad.toml");
-    let mut loaded = Vec::new();
-    for entry in [address.encode(), address.pub_key.to_string()] {
-        std::fs::write(&path, format!(
-            "[[state.slashforks]]\npow_activation_height = {ACTIVATION_HEIGHT}\nbft_certificate_height = {CERTIFICATE_HEIGHT}\nterminated_finalizers = [{entry:?}]\n",
-        )).unwrap();
-        loaded.push(ZebradConfig::load(Some(path.clone())).unwrap());
-    }
-    assert_eq!(
-        loaded[0].state.slashforks,
-        loaded[1].state.slashforks
-    );
-}
+    let period = u64::from(STAKING_PERIOD);
+    let (mut loaded, mut several_rules) = (0, 0);
+    let mut refused = [0; FAULTS.len()];
 
-fn fixtures_dir() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/common/slashfork_configs")
-}
+    for case in 0..600 {
+        let pool: Vec<PubKeyID> = (0..rng.random_range(1..10)).map(|_| PubKeyID(rng.random())).collect();
+        let fault = rng.random_bool(0.7).then(|| rng.random_range(0..FAULTS.len()));
 
-#[test]
-fn slashfork_valid_config_loads() {
-    ZebradConfig::load(Some(fixtures_dir().join("valid.toml")))
-        .expect("valid slashfork config should load");
-}
+        let (mut pow_height, mut bft_height) = (0u64, 0u64);
+        let (mut rules, mut expected) = (Vec::new(), Vec::new());
+        for _ in 0..rng.random_range(usize::from(fault.is_some())..6) {
+            pow_height += period * rng.random_range(1..1_000u64);
+            bft_height += rng.random_range(0..3u64) * rng.random_range(0..100_000u64);
+            let count = rng.random_range(1..=pool.len());
+            let mut keys: Vec<PubKeyID> = pool.sample(&mut rng, count).copied().collect();
+            rules.push(Rule { pow_height, bft_height, finalizers: keys.iter().map(|key| text(key, &mut rng)).collect() });
 
-#[test]
-fn slashfork_invalid_configs_rejected() {
-    let cases = [
-        (
-            "misaligned-height.toml",
-            "must be a multiple of the staking period",
-        ),
-        ("zero-height.toml", "must be greater than zero"),
-        ("duplicate-finalizers.toml", "duplicate finalizer"),
-        ("empty-finalizers.toml", "must list at least one finalizer"),
-    ];
-
-    for (file, expected_msg) in cases {
-        let error = ZebradConfig::load(Some(fixtures_dir().join(file)))
-            .err()
-            .unwrap_or_else(|| panic!("{file} should have been rejected at config load"));
-
-        let mut rendered = format!("{error}\n{error:?}");
-        let mut source = std::error::Error::source(&error);
-        while let Some(inner) = source {
-            rendered.push('\n');
-            rendered.push_str(&inner.to_string());
-            source = inner.source();
+            keys.sort();
+            expected.push((pow_height, bft_height, keys));
         }
+        rules.shuffle(&mut rng);
+        let message = fault.map(|fault| {
+            let rule = rules.choose_mut(&mut rng).unwrap();
+            break_rule(rule, FAULTS[fault], &mut rng)
+        });
 
-        assert!(
-            rendered.contains(expected_msg),
-            "{file}: expected error containing {expected_msg:?}, got:\n{rendered}",
-        );
+        let file: String = rules
+            .iter()
+            .map(|rule| {
+                format!(
+                    "[[state.slashforks]]\npow_activation_height = {}\nbft_certificate_height = {}\nterminated_finalizers = {:?}\n",
+                    rule.pow_height, rule.bft_height, rule.finalizers,
+                )
+            })
+            .collect();
+        std::fs::write(&path, &file).unwrap();
+        let what = format!("seed {seed}, case {case}, fault {:?}:\n{file}", fault.map(|fault| FAULTS[fault]));
+
+        match (ZebradConfig::load(Some(path.clone())), message) {
+            (Ok(config), None) => {
+                assert_eq!(config.state.slashfork_schedule.rules(), &config.state.slashforks[..], "{what}");
+                assert_eq!(config.state.slashforks.len(), expected.len(), "{what}");
+                for (rule, (pow_height, bft_height, keys)) in config.state.slashforks.iter().zip(&expected) {
+                    assert_eq!(rule.pow_activation_height, BlockHeight64(*pow_height), "{what}");
+                    assert_eq!(rule.bft_certificate_height, BftHeight64(*bft_height), "{what}");
+                    assert_eq!(&rule.terminated_finalizers, keys, "{what}");
+
+                    let mut layout = pow_height.to_le_bytes().to_vec();
+                    layout.extend_from_slice(&bft_height.to_le_bytes());
+                    layout.extend_from_slice(&(keys.len() as u32).to_le_bytes());
+                    keys.iter().for_each(|key| layout.extend_from_slice(&key.0));
+                    let mut bytes = Vec::new();
+                    rule.zcash_serialize(&mut bytes).unwrap();
+                    assert_eq!(bytes, layout, "{what}");
+                    assert_eq!(&SlashForkConfig::zcash_deserialize(&bytes[..]).unwrap(), rule, "{what}");
+                }
+                loaded += 1;
+                several_rules += usize::from(expected.len() > 1);
+            }
+            (Err(error), Some(message)) => {
+                let mut rendered = format!("{error}\n{error:?}");
+                let mut source = std::error::Error::source(&error);
+                while let Some(inner) = source {
+                    rendered.push_str(&format!("\n{inner}"));
+                    source = inner.source();
+                }
+                assert!(rendered.contains(message), "expected {message:?}, got {rendered}\n{what}");
+                refused[fault.unwrap()] += 1;
+            }
+            (Ok(_), Some(message)) => panic!("loaded, expected {message:?}\n{what}"),
+            (Err(error), None) => panic!("refused a sound file: {error}\n{what}"),
+        }
     }
+
+    eprintln!("{loaded} loaded, {several_rules} with several rules; refused {:?}", FAULTS.iter().zip(refused).collect::<Vec<_>>());
+    assert!(loaded >= 100 && several_rules >= 50, "seed {seed}");
+    assert!(refused.iter().all(|&count| count >= 15), "seed {seed}");
 }

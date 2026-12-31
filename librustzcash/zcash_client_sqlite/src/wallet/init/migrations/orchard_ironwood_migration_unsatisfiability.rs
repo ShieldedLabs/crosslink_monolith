@@ -344,6 +344,9 @@ impl RusqliteMigration for Migration {
 
 #[cfg(test)]
 mod tests {
+    // Fixtures are pre-Revision-2 (no NU7 activation), where the fee is the 5000-zatoshi constant.
+    #![allow(deprecated)]
+
     use rusqlite::{Connection, named_params};
 
     use super::*;
@@ -599,11 +602,10 @@ mod tests {
         use orchard::note::{Note, NoteVersion, RandomSeed, Rho};
         use orchard::value::NoteValue;
         use rand_chacha::ChaCha8Rng;
-        use rand_core::{RngCore, SeedableRng};
-        use zcash_client_backend::data_api::testing::TestBuilder;
+        use rand_core::{Rng, SeedableRng};
         use zcash_pool_migration::build::build_transfer_pczt;
         use zcash_primitives::transaction::fees::zip317::MARGINAL_FEE;
-        use zcash_protocol::consensus::BlockHeight;
+        use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
         use zcash_protocol::local_consensus::LocalNetwork;
         use zcash_protocol::value::Zatoshis;
 
@@ -652,13 +654,8 @@ mod tests {
         // A network with NU6.3 active below the transfer's target height, so the V6 format that
         // permits deferred anchors is available.
         let activation = BlockHeight::from_u32(100);
-        let network = LocalNetwork {
-            nu6: Some(activation),
-            nu6_1: Some(activation),
-            nu6_2: Some(activation),
-            nu6_3: Some(activation),
-            ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-        };
+        let network = LocalNetwork::new(&[(NetworkUpgrade::Nu6_3, activation)])
+            .expect("a single step is in activation order");
 
         // A self-funding note: the crossing value plus the transfer's exact ZIP 317 fee (three
         // actions: the real spend, its Orchard padding dummy, and the Ironwood output).
@@ -711,7 +708,7 @@ mod tests {
             });
             (index, MerklePath::from_parts(0, auth_path))
         });
-        pczt::roles::updater::Updater::new(parsed)
+        pczt::roles::updater::Updater::new(parsed).expect("valid PCZT")
             .set_orchard_spend_witnesses(witnesses)
             .expect("the witnesses install on the deferred spends")
             .finish()
@@ -935,6 +932,18 @@ mod tests {
         )
         .unwrap();
         tx.commit().unwrap();
+        // Likewise the `orchard_change` column the reader selects, added by the unconditional
+        // descendant `..._transfer_change`, which also recreates `v_migration_transactions`: the
+        // view is created first, as the chain does, since this fixture lacks it.
+        conn.execute_batch(super::super::v_migration_transactions::CREATE_VIEW_SQL)
+            .unwrap();
+        let tx = conn.transaction().unwrap();
+        RusqliteMigration::up(
+            &super::super::orchard_ironwood_migration_transfer_change::Migration,
+            &tx,
+        )
+        .unwrap();
+        tx.commit().unwrap();
 
         let store = PoolMigrations::for_account((), (), &conn, AccountUuid::from_uuid(account))
             .expect("the account exists");
@@ -958,7 +967,7 @@ mod tests {
         );
         assert_eq!(
             state.transactions()[0].txid(),
-            derived,
+            Some(derived),
             "and the row itself carries the same id",
         );
     }

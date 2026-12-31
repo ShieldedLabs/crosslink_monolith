@@ -5,9 +5,14 @@ VARIABLE index
 Init == index = 1
 Next == IF index = Len(Rows) THEN UNCHANGED index ELSE index' = index + 1
 
+\* The engine reports the order it drew. The replay checks that it holds each seat once.
+EverySeat(a) ==
+    /\ Len(a.order) = Len(a.weights)
+    /\ {a.order[i] : i \in DOMAIN a.order} = DOMAIN a.weights
+
 ObservedTL2 ==
     LET a == Rows[index]
-    IN ProposalChoice(a.height, a.round, Len(a.weights), a.me, a.before.valid, a.p)
+    IN EverySeat(a) /\ ProposalChoice(a.order, a.round, a.me, a.before.valid, a.yes, a.p)
 
 ObservedTL3 ==
     LET a == Rows[index]
@@ -27,5 +32,5 @@ ObservedTL8 ==
 
 ObservedTL12 ==
     LET a == Rows[index]
-    IN Decision(a.height, a.weights, a.p, a.cert)
+    IN EverySeat(a) /\ Decision(a.order, a.weights, a.p, a.cert)
 =============================================================================

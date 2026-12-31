@@ -1,5 +1,6 @@
 use crate::{
     block::Commitment::{self, ChainHistoryActivationReserved},
+    parameters::test_networks,
     serialization::ZcashDeserializeInto,
 };
 
@@ -12,7 +13,7 @@ use eyre::Result;
 #[test]
 #[ignore] // [ACTIVATION HEIGHT PROBLEM]
 fn tree() -> Result<()> {
-    for network in Network::iter() {
+    for network in test_networks::public() {
         tree_for_network_upgrade(&network, NetworkUpgrade::Heartwood)?;
         tree_for_network_upgrade(&network, NetworkUpgrade::Canopy)?;
     }

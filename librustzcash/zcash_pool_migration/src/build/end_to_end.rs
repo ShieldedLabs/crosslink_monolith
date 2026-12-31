@@ -2,6 +2,9 @@
 //! It doubles as a usage example: plan the denomination plan, plan the preparation transactions, build and
 //! pre-sign one, then build and pre-sign a pool-crossing transfer.
 
+// Network-less planner arithmetic at the pre-Revision-2 marginal fee.
+#![allow(deprecated)]
+
 use orchard::keys::{FullViewingKey, SpendAuthorizingKey};
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
@@ -18,7 +21,7 @@ use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::value::Zatoshis;
 use zcash_protocol::zip318::{CROSSING_DESTINATION_ACTIONS, CROSSING_SOURCE_ACTIONS};
 
-use crate::denomination::plan_denominations;
+use crate::denomination::{MIGRATION_MAX_PREPARED_NOTES_PER_RUN, plan_denominations};
 use crate::preparation::{PREP_TX_ACTIONS, PrepInput, plan_preparation};
 
 /// denomination plan -> preparation plan -> build + sign a preparation transaction -> build + sign a
@@ -51,6 +54,7 @@ fn migration_pipeline_end_to_end() {
         plan_denominations(
             Zatoshis::const_from_u64(balance),
             balance_zats.len(),
+            MIGRATION_MAX_PREPARED_NOTES_PER_RUN,
             buffer,
             prep_fee,
             &prep_tx_count,
@@ -73,9 +77,10 @@ fn migration_pipeline_end_to_end() {
     let tx = &prep.layers()[0][0];
     assert!(matches!(tx.inputs(), [PrepInput::Wallet { index: 0, .. }]));
     let (note, _path, _anchor) = single_note_witness(&fvk, balance, seed);
-    let prep_expiry = u32::from(crate::scheduling::expiry_height(BlockHeight::from_u32(
-        TARGET_HEIGHT,
-    )));
+    let prep_expiry = u32::from(crate::scheduling::expiry_height(
+        &crate::scheduling::BlockSpacing::UNIFORM,
+        BlockHeight::from_u32(TARGET_HEIGHT),
+    ));
     let (prep_pczt, placed) = build_prep_tx(
         &params,
         TARGET_HEIGHT,
@@ -128,7 +133,8 @@ fn migration_pipeline_end_to_end() {
         u64::from(expected_prep_fee),
         "the built preparation transaction pays exactly the canonical fee"
     );
-    sign_pczt(prep_pczt, &ask).expect("pre-signing the preparation transaction");
+    sign_pczt(ChaCha8Rng::seed_from_u64(seed + 2), prep_pczt, &ask)
+        .expect("pre-signing the preparation transaction");
 
     // 4. Build + pre-sign a pool-crossing transfer for one funding note (witnessed directly here, as
     //    it would be once the preparation transaction is mined). It sends exactly the canonical
@@ -196,7 +202,8 @@ fn migration_pipeline_end_to_end() {
         u64::from(expected_transfer_fee),
         "the built transfer pays exactly the canonical fee"
     );
-    sign_pczt(transfer_pczt, &ask).expect("pre-signing the transfer");
+    sign_pczt(ChaCha8Rng::seed_from_u64(seed + 4), transfer_pczt, &ask)
+        .expect("pre-signing the transfer");
 }
 
 /// The total output value a PCZT bundle carries (padded dummy outputs hold zero). Spend values are

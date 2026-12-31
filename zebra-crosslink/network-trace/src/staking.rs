@@ -4,7 +4,7 @@
 use super::lines::Lines;
 use std::sync::LazyLock;
 
-static TRACE: LazyLock<Lines> = LazyLock::new(|| Lines::open("STAKING_TRACE", "Staking 1"));
+static TRACE: LazyLock<Lines> = LazyLock::new(|| Lines::open("STAKING_TRACE", "Staking 2"));
 
 /// Build an observation only while tracing is enabled.
 pub fn record(row: impl FnOnce() -> String) {

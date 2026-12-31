@@ -1,6 +1,7 @@
-"""Replay a prefix of a single writer's fork choice observations with TLC."""
+"""Replay fork choice observations or a complete Feedback capture with TLC."""
 
 import argparse
+import os
 from pathlib import Path
 import re
 import shutil
@@ -10,8 +11,36 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 
 
+def tlc_budget(rule, observations):
+    """Allow large captures to finish without dropping observations."""
+    if rule in ("B3", "B4") and observations >= 2000:
+        return 600
+    if rule == "L1" and observations >= 1000:
+        return 300
+    return 120
+
+
+def sealed_rows(data):
+    """Return the complete body of a capture with a counted footer."""
+    if not data.endswith("\n"):
+        raise ValueError("partial trace")
+    rows, sep, footer = data[:-1].rpartition("\n")
+    count = rows.count("\n") + 1
+    if not sep or footer != f"End {count}":
+        raise ValueError("missing or inconsistent trace completion")
+    return rows + "\n"
+
+
+def fork_capture(text):
+    """Validate the completion boundary before using the existing raw row checks."""
+    header, _, data = text.partition("\n")
+    legacy = {"ForkChoice 4": "ForkChoice 2", "ForkChoice 5": "ForkChoice 3"}.get(header)
+    return text if legacy is None else f"{legacy}\n" + sealed_rows(data)
+
+
 def observations(text, allow_undefined=False):
     """Validate raw identities and rebuild paths. Leave membership entirely to TLA+."""
+    text = fork_capture(text)
     if not text.endswith("\n") or not text.startswith(("FC-S001 1\n", "ForkChoice 2\n")):
         raise ValueError("wrong trace header or partial final row")
     heights, parents = {}, {}
@@ -87,6 +116,7 @@ def observations(text, allow_undefined=False):
 
 def transitions(text, rule, activation=None):
     """Rebuild both paths and cumulative work from successful admissions since genesis."""
+    text = fork_capture(text)
     if not text.startswith("ForkChoice 2\n"):
         raise ValueError(f"{rule} requires a version 2 writer capture")
     # Validate the shared sequence, parent links, heights, marker and suffix evidence.
@@ -188,6 +218,7 @@ def batches(text, bft):
     from participation import history
     if not bft:
         raise ValueError("L4 requires the matching BFT history")
+    text = fork_capture(text)
     steps = transitions(text, "L4")
     events = history(bft)
     commits = [r for r in events if r["commit"]]
@@ -233,6 +264,7 @@ def batches(text, bft):
 
 def decision_capture(text):
     """Check the mixed sequence before projecting its PoW admissions and decision rows."""
+    text = fork_capture(text)
     if not text.startswith("ForkChoice 3\n") or not text.endswith("\n"):
         raise ValueError("expected a complete version 3 fork trace")
     blocks, decisions = [], []
@@ -350,7 +382,11 @@ def replay(text, rule="F1", process_only=False, activation=None, bft=None, peer=
         raise ValueError("--process-only applies only to L2")
     if activation is not None and rule != "L3":
         raise ValueError("activation parameters apply only to L3")
-    if rule in ("B2", "B3", "B4", "R1") or (rule == "L1" and text.startswith(("BftFinality ", "Output "))):
+    if rule == "Feedback":
+        from feedback import feedback_rows
+        rows = feedback_rows(text)
+        module, config = "FeedbackReplay", "Feedback.cfg"
+    elif rule in ("B2", "B3", "B4", "R1") or (rule == "L1" and text.startswith(("BftFinality ", "Output "))):
         from participation import participation_rows
         rows = participation_rows(text, rule)
         module = "TransitionReplay" if rule == "L1" else "ParticipationReplay"
@@ -403,6 +439,8 @@ def replay(text, rule="F1", process_only=False, activation=None, bft=None, peer=
             spec = HERE.parent / "spec" / "DecisionIndependence.tla"
         else:
             spec = HERE.parents[1] / "consensus/spec/Finality.tla"
+        if rule == "Feedback":
+            shutil.copy(HERE.parent / "spec" / "DecisionIndependence.tla", tmp)
         for path in [spec, HERE / (module + ".tla"), HERE / config]:
             shutil.copy(path, tmp)
         data = ",\n".join(records)
@@ -410,9 +448,14 @@ def replay(text, rule="F1", process_only=False, activation=None, bft=None, peer=
             f"---- MODULE Replay ----\nEXTENDS {module}\n"
             f"Observations == <<\n{data}\n>>\n====\n"
         )
+        # TLC extracts its standard modules into the JVM temp directory.
+        # Keep concurrent replay processes from deleting each other's files.
+        env = os.environ.copy()
+        env["JAVA_TOOL_OPTIONS"] = env.get("JAVA_TOOL_OPTIONS", "") + f' -Djava.io.tmpdir="{tmp}"'
         result = subprocess.run(
             [shutil.which("tlc") or "tlc", "-workers", "1", "-config", config, "Replay.tla"],
-            cwd=tmp, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120,
+            cwd=tmp, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            timeout=tlc_budget(rule, len(rows)),
         )
     if rule == "C3" and result.returncode and "Assumption" in result.stdout:
         print("PoW Prefix Agreement failed. This trace pair cannot establish C3.")
@@ -429,7 +472,7 @@ def replay(text, rule="F1", process_only=False, activation=None, bft=None, peer=
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)
-    parser.add_argument("--rule", choices=("F1", "F2", "L1", "L2", "L3", "L4", "Decision", "B1", "B2", "B3", "B4", "R1", "C1", "C2", "C3", "C4", "S1"), default="F1")
+    parser.add_argument("--rule", choices=("F1", "F2", "L1", "L2", "L3", "L4", "Decision", "B1", "B2", "B3", "B4", "R1", "C1", "C2", "C3", "C4", "S1", "Feedback"), default="F1")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--status", type=Path, help="S1 BLOCK_STATUS_TRACE from the same node")
     source.add_argument("--peer", type=Path, help="C2 or C3 second node's BFT_FINALITY_TRACE")
@@ -441,7 +484,7 @@ if __name__ == "__main__":
                         help="L2 diagnostic only: assume the operating system survives")
     args = parser.parse_args()
     try:
-        text = args.trace.read_text()
+        text = args.trace if args.rule == "Feedback" else args.trace.read_text()
         if args.activation_log:
             from contract import activation_contract
             args.heights = activation_contract(text, args.activation_log.read_text())

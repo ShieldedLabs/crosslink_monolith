@@ -4,11 +4,25 @@
 //! factor out the current equality coordinate, so each message is quadratic.
 
 use crate::circuit::{TRIPLES, Triple, for_each_wire, for_each_wire_at, wires};
-use crate::{CARRY_BITS, USED_BITS, WORDS};
+use crate::{CARRY_BITS, USED_BITS};
 use anyhow::{Result, ensure};
-use primitives::field::{F192 as F, F192Unreduced, powers};
-use primitives::multilinear::{eq_table_serial, poly_eval};
+use primitives::field::{F192 as F, F192Unreduced};
+#[cfg(test)]
+use primitives::field::powers;
+use primitives::multilinear::eq_table_serial;
 use rayon::prelude::*;
+
+fn reduction_weights(rho: F, count: usize) -> Vec<F> {
+    let mut weights = Vec::with_capacity(count);
+    let mut weight = F::ONE;
+    let mut remaining = count;
+    while remaining != 0 {
+        weights.push(weight);
+        weight *= rho;
+        remaining -= 1;
+    }
+    weights
+}
 
 pub struct Reduction {
     pub point: Vec<F>,
@@ -28,7 +42,7 @@ impl Reduction {
     pub fn new(rho: F, selector: Vec<F>) -> Self {
         Self {
             point: Vec::with_capacity(selector.len()),
-            weights: powers(rho, TRIPLES),
+            weights: reduction_weights(rho, TRIPLES),
             selector,
             claim: F::ZERO,
         }
@@ -41,7 +55,7 @@ impl Reduction {
             self.claim == coeff[0] + r * (coeff[1] + coeff[2]),
             "invalid sumcheck round"
         );
-        self.claim = poly_eval(&coeff, t);
+        self.claim = (coeff[2] * t + coeff[1]) * t + coeff[0];
         self.point.push(t);
         Ok(())
     }
@@ -69,6 +83,8 @@ type Pair = [u64; 2];
 
 #[cfg(any(test, target_feature = "gfni", target_arch = "aarch64"))]
 mod columns;
+#[cfg(any(test, all(target_arch = "x86_64", target_feature = "avx2", target_feature = "gfni")))]
+mod projected;
 #[cfg(any(test, target_arch = "aarch64"))]
 mod sme;
 
@@ -328,6 +344,18 @@ fn planes(
     planes_from(read, 0, active, zero_pad, weights, rows)
 }
 
+// Only whole, zero-padded planes are handed to the GPU. Treat every pair
+// as damaged even if the driver failed before the final reduction.
+fn recover_prefix(
+    read: impl Fn(usize, usize) -> u64 + Sync,
+    active: usize,
+    weights: &[F],
+    storage: &mut [Pair],
+) -> Vec<PlaneSums> {
+    let rows = storage.chunks_exact_mut(CARRY_BITS).map(Some).collect();
+    planes_from(read, 0, active, true, weights, rows)
+}
+
 /// Where a plane's gate pairs go: a kept row, or a worker's scratch that the
 /// next plane overwrites when the pairs are recomputed later instead.
 type PairRows<'a> = Vec<Option<&'a mut [Pair]>>;
@@ -345,7 +373,7 @@ fn planes_from(
     let folds = columns::prepare(weights, rows.len());
     #[cfg(target_arch = "aarch64")]
     let sme = sme::prepare(weights, rows.len());
-    rows.into_par_iter()
+    let result: Vec<PlaneSums> = rows.into_par_iter()
         .enumerate()
         .map_init(
             || {
@@ -390,7 +418,21 @@ fn planes_from(
                 plane_sums(bits, mask, pairs, weights)
             },
         )
-        .collect()
+        .collect();
+    // Only report a completed pass. A successful feature probe alone
+    // does not establish that the matrix kernel handled any planes.
+    #[cfg(target_arch = "aarch64")]
+    if std::env::var_os("CROSSLINK_SME_TRACE").is_some() {
+        let backend = if sme.is_some() && !result.is_empty() {
+            "sme"
+        } else if folds.is_some() {
+            "columns"
+        } else {
+            "scalar"
+        };
+        eprintln!("blake3 planes: backend={backend} planes={}", result.len());
+    }
+    result
 }
 
 /// The active calls of plane `index`, as a lane mask.
@@ -645,10 +687,19 @@ fn early_curvature(
 // The low and high halves use byte offsets 0 and 4 respectively.
 // Share each weight load and scale both left factors with mul2.
 // Each right factor has its own histogram.
-#[inline(never)]
+#[inline]
 fn paired_products(gates: &[Pair], weights: &[F], tables: &[[F; 256]; 2]) -> [F; 2] {
+    paired_keys(gates, weights, tables, |v| (v ^ (v >> 16)).to_le_bytes())
+}
+
+#[inline(never)]
+fn paired_keys(
+    gates: &[Pair],
+    weights: &[F],
+    tables: &[[F; 256]; 2],
+    difference: impl Fn(u64) -> [u8; 8],
+) -> [F; 2] {
     let mut buckets = [[[Bucket::default(); 256]; 2]; 2];
-    let difference = |v: u64| (v ^ (v >> 16)).to_le_bytes();
     for (&[x, y], &weight) in gates.iter().zip(weights) {
         let x = difference(x);
         let y = difference(y);
@@ -668,14 +719,23 @@ fn paired_products(gates: &[Pair], weights: &[F], tables: &[[F; 256]; 2]) -> [F;
 // left factor by the gate weight, then group the result by each byte
 // of the right factor. This replaces a second multiplication per gate
 // with one dot product per byte position for the entire stripe.
-#[inline(never)]
+#[inline]
 fn packed_products<const N: usize>(
     gates: &[Pair],
     weights: &[F],
     tables: &[[F; 256]; N],
     shift: usize,
 ) -> F {
-    let difference = |bits: u64| ((bits ^ (bits >> (N * 8))) >> shift).to_le_bytes();
+    packed_keys(gates, weights, tables, |bits| ((bits ^ (bits >> (N * 8))) >> shift).to_le_bytes())
+}
+
+#[inline(never)]
+fn packed_keys<const N: usize>(
+    gates: &[Pair],
+    weights: &[F],
+    tables: &[[F; 256]; N],
+    difference: impl Fn(u64) -> [u8; 8],
+) -> F {
     let left = |bits: u64| {
         let x = difference(bits);
         let mut sum = F::ZERO;
@@ -887,26 +947,6 @@ fn curvature(p: &[&[Pair]], weights: &[F], prefix: &[F], pairs: usize, active: u
         .collect()
 }
 
-/// All transcript formats bind the three coefficients before the next challenge.
-pub fn prove(
-    challenge: impl FnMut(&[F]) -> F,
-    trace: &[[u64; WORDS]],
-    active: usize,
-) -> Result<(Reduction, Vec<F>)> {
-    let call_log = trace.len().ilog2() as usize;
-    Ok(prove_inner(
-        challenge,
-        |i, j| trace[i][j],
-        None,
-        active,
-        call_log,
-        None,
-        &mut [],
-        LowMemory::default(),
-    )?
-    .0)
-}
-
 // On ARM64, build the field rows before the 128-call lookup. Save
 // openings at exactly the same transcript boundaries on every target.
 const DENSE_LOG: usize = if cfg!(target_arch = "aarch64") { 7 } else { 8 };
@@ -945,7 +985,7 @@ const _: () = assert!(PLANE_BYTES.is_multiple_of(size_of::<F>()));
 const _: () = assert!(DENSE_LOG >= 7 && 9 * PLANE_BYTES >= 5 * ROW_BYTES);
 
 // Each column byte holds one witness bit from eight consecutive calls.
-// leanVM folds all 64 bits of a word against the same equality weights.
+// The packed witness folds all 64 bits of a word against the same equality weights.
 fn dense_row_builder<'a>(
     read: impl Fn(usize, usize) -> u64 + Sync + 'a,
     active: usize,
@@ -1280,7 +1320,11 @@ pub(super) fn prove_inner(
     // Standalone traces repeat the final row. Store an extra plane of
     // repetitions if space permits. Block traces share a zero plane.
     let chunks = (active.div_ceil(64) + usize::from(!zero_pad)).min((1 << call_log) / 64);
-    debug_assert!(storage.is_empty() || storage.len() == chunks * CARRY_BITS);
+    let projected = !storage.is_empty() && storage.len() != chunks * CARRY_BITS;
+    if projected {
+        assert!(zero_pad && active.is_multiple_of(256) && dense_log == 8 && !low.recompute_pairs);
+        assert_eq!(storage.len(), active / 64 * (USED_BITS / 2));
+    }
     // The Boolean witness rows all start with zero residual. The same
     // transcript and folded residuals span both representations.
     let mut values = Vec::new();
@@ -1307,7 +1351,12 @@ pub(super) fn prove_inner(
     // Finish every packed read before lending the same bytes to the
     // dense rows. Only the last, repeated plane is needed for padding
     // standalone traces. Block traces share a single zero plane.
-    {
+    if projected {
+        #[cfg(any(test, all(target_arch = "x86_64", target_feature = "avx2", target_feature = "gfni")))]
+        projected::rounds(&read, call_log, storage.as_flattened_mut(), &mut reduction, &mut advance)?;
+        #[cfg(not(any(test, all(target_arch = "x86_64", target_feature = "avx2", target_feature = "gfni"))))]
+        unreachable!("the transposed cache requires the Intel column path");
+    } else {
         let mut local = Vec::new();
         // A GPU takes the leading planes while the CPU does the rest; both
         // write their gate pairs into their own part of the storage.
@@ -1338,7 +1387,12 @@ pub(super) fn prove_inner(
                 all.extend(cpu_columns);
                 all
             }
-            Some(None) => panic!("the GPU accepted the trace but returned no sums"),
+            Some(None) => {
+                // The GPU has stopped. Rebuild both pairs and sums for its prefix.
+                let mut all = recover_prefix(&read, active, weights, gpu_storage);
+                all.extend(cpu_columns);
+                all
+            }
             None => cpu_columns,
         };
         let mut rows: Vec<&mut [Pair]> = gpu_storage.chunks_exact_mut(CARRY_BITS).collect();
@@ -1439,6 +1493,34 @@ pub(super) fn prove_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_gpu_prefix_rebuilds_every_pair_and_sum() {
+        let active = 3 * 64 + 13;
+        let trace: Vec<_> = (0..active).map(|i| {
+            let mut call = [0u32; 36];
+            call[0] = i as u32;
+            call[24..28].copy_from_slice(&[7, 0, 64, 27]);
+            let hash = crate::circuit::compress(call[..28].try_into().unwrap());
+            call[28..].copy_from_slice(&hash);
+            crate::circuit::try_witness(&call).unwrap()
+        }).collect();
+        let read = |i: usize, j: usize| trace[i][j];
+        let weights: Vec<_> = (1..=CARRY_BITS as u64).map(|i| F::new(i, i * i, 7 * i)).collect();
+        let mut clean = vec![[0; 2]; 3 * CARRY_BITS];
+        let mut rows: Vec<_> = clean.chunks_exact_mut(CARRY_BITS).collect();
+        let expected = planes(read, active, true, &weights, &mut rows);
+        let mut damaged = vec![[u64::MAX; 2]; 4 * CARRY_BITS];
+        let (prefix, suffix) = damaged.split_at_mut(clean.len());
+        let got = recover_prefix(read, active, &weights, prefix);
+        assert_eq!(prefix, clean.as_slice());
+        assert!(suffix.iter().all(|p| *p == [u64::MAX; 2]));
+        assert_eq!(got.len(), expected.len());
+        for (a, b) in got.iter().zip(expected) {
+            assert_eq!(a.first, b.first);
+            assert_eq!(a.products, b.products);
+        }
+    }
 
     #[test]
     fn packed_planes_fit_dense_rows_for_all_block_traces() {

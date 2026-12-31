@@ -7,7 +7,7 @@ can supply any vote. The parser, authentication, and completeness of the log
 remain outside Lean. This checker covers signing choices and decision quorums,
 not authorization to enter a particular round, host validity or persistence.
 -/
-namespace D28.Replay
+namespace Tenderlink.Replay
 
 structure Roster where
   weights : List Nat
@@ -231,9 +231,9 @@ theorem signed_agreement {es : List Event} (ok : accepts c es)
   obtain ⟨_, reached, _, out⟩ := run_ok ok.1 ok.2 init
   exact weighted_agreement (c.network ok.1) reached (out _ _ first) (out _ _ second)
 
-#print axioms D28.Replay.enabled_step
-#print axioms D28.Replay.run_ok
-#print axioms D28.Replay.signed_agreement
+#print axioms Tenderlink.Replay.enabled_step
+#print axioms Tenderlink.Replay.run_ok
+#print axioms Tenderlink.Replay.signed_agreement
 
 end
-end D28.Replay
+end Tenderlink.Replay

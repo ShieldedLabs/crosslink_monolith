@@ -1,10 +1,14 @@
 # Crosslink verification
 
+The [ZIP coverage assessment](coverage-assessment.md) maps the five draft ZIPs
+to the registry, existing evidence and gaps at recorded revisions. It also
+identifies the next bounded validation check.
+
 ## Consensus specification
 
 Start with the [shared TLA+ predicates](consensus/spec/Finality.tla) for F1, F2,
 L1–L4, B1–B4, R1, C1–C4 and S1–S2. [Voting](consensus/spec/Voting.tla)
-covers Rule 11 of the Bounded Tendermint draft and its vote-counting rules.
+covers Rule 11 of the BFT Protocol draft and its vote-counting rules.
 [Choices](consensus/spec/Choices.tla) covers the safety conditions for proposals,
 prevotes, precommits, locks and decisions under Rules 2–4, 7–8 and 12.
 [Timing](consensus/spec/Timing.tla) covers height and round entry, timer starts,
@@ -20,65 +24,31 @@ python3 -B formal/tools/verify.py --list-rules
 
 ### Signing and recovery (P-026 and P-068)
 
-Read [Signing.tla](consensus/spec/Signing.tla) for the six predicates. Run each suite with
-Cargo, Python and TLC from the repository root.
+Read the pass conditions in [Signing.tla](consensus/spec/Signing.tla) and the corresponding
+[Rust tests](../tenderlink/src/engine/tests/signing.rs).
 
 ```sh
 python3 -B formal/tools/verify.py --property P-026 --strict
 python3 -B formal/tools/verify.py --property P-068 --strict
 ```
 
-The [Rust test](../tenderlink/src/d28/tests/signing.rs) covers 84 single-round cases. It combines
-prevotes and precommits, block and nil votes, three emission modes and seven restart cases.
-It interrupts before or after signing, restarts after publication, or fails a write of
-the intent or signed vote. Each failed write either keeps the old bytes or installs the
-new bytes. Only the test backend knows which happened. The engine gets the same error.
-
-P-061 checks P-060 in all three emission modes. Give one validator 7 of 10 voting
-units and restart it with a pending nil prevote. In one recovery call, it signs that prevote,
-which forms a quorum, then signs a nil precommit. Each signature needs its own durable
-intent. Skipping the second checkpoint must fail `AuthorizedCalls`. The stronger
-[Lean premise](../tenderlink/formal/unbounded_local_refinement.lean) that each checkpoint
-corresponds to a legal sequence of voting steps remains open for Rust (P-109).
-
-P-064 adds 18 cases. After a nil prevote at height 4, round 1, the engine advances to
-round 2 or height 5. The write succeeds, fails with the old bytes intact, or fails after
-installing the new bytes. After restart, delayed prevotes may lead to a new round 1
-precommit only if the old bytes survived. TLC checks each fresh vote against every earlier
-durable position. The [Lean theorem](../tenderlink/formal/durability_unbounded.lean)
-`retired_never_current` establishes the underlying ordering in the abstract model.
-
-P-068 requires the failed engine to stop signing and publishing. The test tries to use
-it again, then discards it and reopens storage. If the signed vote survived, the new
-engine must reuse it. If only the intent survived, it may sign that same choice.
-
-P-060 checks the saved intent before signing. P-062 checks the intent and signed record
-before each handoff to `Sink::send`, including restart, periodic and targeted replays.
-P-063 checks the restored choices, signed records and lock. P-026 checks for conflicting
-signatures across the restart. The test also tries to override each recovered intent.
-
-The production probes use `SIGNING_TRACE` with a fresh path. The test adds case markers,
-decodes the installed bytes and records the votes received by the sink. Use a full
-`Signing 3` capture with all 105 cases for `check.py --replay PATH`. Traces use signature digests.
-Each history uses one signing key, a fixed roster and simulated atomic storage. The tests
-exclude physical disk failures, torn writes, rollback, key replacement and network delivery.
-P-059 and P-065 remain open obligations under P-026.
+For manual capture, set `SIGNING_TRACE` and `SIGNING_WITNESS_TRACE` to fresh paths.
+Replay all 105 cases with
+`python3 -B formal/consensus/signing/check.py --replay TRACE --witness MANIFEST`.
+The separate manifest checks completeness even if a checkpoint probe and its adjacent
+witness both disappear from the trace.
+The tests use one signing key, a fixed roster and simulated atomic storage. Physical disk
+failures, torn writes, rollback, key replacement and network delivery are outside their scope.
+P-059 and P-065 remain open obligations. P-109 tracks the stronger correspondence between
+[legal voting steps](../tenderlink/formal/unbounded_local_refinement.lean) and checkpoints.
 
 ### Atomic checkpoints (P-066)
 
-[AtomicCheckpoint](consensus/spec/Checkpoint.tla) checks the storage guarantee that
-P-026 and P-068 assume. After an interrupted write, recovery may return either complete
-image. After success, it must return the new one. Run from the repository root with
+Review [AtomicCheckpoint](consensus/spec/Checkpoint.tla).
 
 ```sh
 python3 -B formal/tools/verify.py --property P-066 --strict
 ```
-
-The model explores partial writes to two regions and recovery from a previous journal.
-The [Zebra test](../zebra-crosslink/zebra-state/src/new_network/d28_image.rs) runs the
-real replacement and load functions on simulated files. For each crash, TLC compares
-the old, attempted and recovered bytes using IDs assigned by exact byte equality.
-The raw image file may be incomplete when the journal can repair it.
 
 To keep a test capture, set `CHECKPOINT_TRACE` to a fresh absolute path and run the
 `zebra-state` library test `a_crash_anywhere_leaves_the_old_image_or_the_new_one`
@@ -88,9 +58,7 @@ emits this trace. These checks assume reliable sync and atomic file creation.
 
 ### Image validation (P-067)
 
-[ImageAdmission](consensus/spec/ImageValidation.tla) checks which files the store may
-open. A matching journal can repair an interrupted update. If a journal is torn, the
-remaining image must pass validation on its own. Only two absent files mean empty.
+Review [ImageAdmission](consensus/spec/ImageValidation.tla).
 
 ```sh
 python3 -B formal/tools/verify.py --property P-067 --strict
@@ -103,29 +71,84 @@ test `durable_store_reopens_from_the_files` to retain its trace. Replay with
 
 ### Storage slots and live references (P-072 and P-073)
 
-Read [Retention.tla](consensus/spec/Retention.tla). `PoolBound` checks fresh allocations.
-`LiveBodyAllocation` checks the three callers and requires a free position for each.
-An honest proposer using an exclusive key cannot receive its own proposal from the network
-while still reserving its bytes. This assumes that published signing state survives restart.
-`ReferenceIntegrity` checks each live header, body and certificate against the stored
-contents. They share the same trace and command.
+Review [Retention.tla](consensus/spec/Retention.tla) and the
+[Rust retention tests](../tenderlink/src/engine/tests/retention.rs).
+Both properties share a trace and command.
 
 ```sh
 python3 -B formal/tools/verify.py --property P-072 --strict
 ```
 
-The [Rust tests](../tenderlink/src/d28/tests/retention.rs) cover every assignment of
-roles to slots, including synthetic full pools. A separate engine test pauses local
-proposal signing after the new body replaces an old one. A delayed decision for the
-old proposal must use a separate slot. Recovery must preserve the decided block.
-The tests also reopen an older, inconsistent checkpoint in which both roles claim
-the same slot. Recovery must reject it, even when the block bytes are identical.
-
 Set `RETENTION_TRACE` to a fresh absolute path for one serial engine or Zebra scenario.
 Replay with `python3 -B formal/consensus/retention/check.py --replay PATH`. Retention 3
 records the allocation site, positions, counts and digests. Earlier captures lack the caller.
+The engine audit matches all 637 fixture allocations to the actual ordered returns.
+It independently reads the physical copy destination before a replacement header is
+installed. It also checks the retained headers and body hashes after publication and
+recovery. A separate fixture compares nine actual buffered writes and installs to
+their probes. This does not test disk durability at the point of staging. The witnesses must agree with recording
+enabled, disabled and failing to open.
 The [Lean proof](../tenderlink/formal/retention_unbounded_pool.lean)
 checks the abstract pool separately. The Rust tests check when a slot can be reused.
+
+### Decided-chain messages (P-090)
+
+The [wire tests](../zebra-crosslink/zebra-state/src/new_network/bft_sync.rs)
+check signed `0x42` fields against an independently assembled two-decision
+packet, including the compressed parent certificate. The payload serializers
+remain premises of that framing comparison.
+
+The [node fixture](../zebra-crosslink/zebrad/tests/crosslink.rs)
+`crosslink_malformed_decided_chain_message_keeps_the_applied_tip` sends a
+two-decision message with a trailing byte and a separate truncated message.
+Each must cause peer refusal while the exact genesis tip remains applied.
+A fresh peer then sends the complete unsolicited message, and the node must
+apply both consecutive heights and restore their final tip after an abort.
+The synthetic peers enter the production NewNet receive loop. The fixture
+covers syntactic message rejection and this next-height admission schedule.
+
+From `zebra-crosslink/`, run the node fixture with
+
+```sh
+cargo test -p zebrad --test crosslink crosslink_malformed_decided_chain_message_keeps_the_applied_tip -- --exact --nocapture
+```
+
+Set `CROSSLINK_TEST_TIMINGS` to a fresh JSONL path and
+`CROSSLINK_TEST_RUN_ID` to a run identity to retain the independent instruction
+outcomes, exact tip reads and completion record.
+
+### Live precommit completion through historical recovery (P-086)
+
+The node fixture
+`crosslink_live_precommit_is_completed_by_historical_peer_decisions`
+first observes a height-1 precommit for the exact live proposal. It leaves the
+live decision unavailable, then supplies valid historical decisions through
+synthetic peers entering NewNet. A message omitting height 1 leaves both the
+engine and applied tip unchanged. The complete three-height message advances
+the engine to height 4, and replay and abort/reopen preserve the exact tip.
+[Node fixture](../zebra-crosslink/zebrad/tests/crosslink.rs)
+
+A separate sender fixture,
+`crosslink_retired_decision_is_served_from_the_archive_after_reopen`,
+requests height 1 with the engine at height 4 and compares the complete
+outgoing reply to the fixture's height-1 decision before and after reopen.
+The observer reads the synthetic peer's output in NewNet. The wire format
+has a separate independent comparison under P-090.
+
+These fixtures supply complete archived decisions. The
+[handover model](consensus/catchup/RepairDraft.tla) assumes atomic transfer
+from live to historical ownership. Proving that the sender stays available
+through the transfer, including transport delivery, remains open.
+
+From `zebra-crosslink/`, run
+
+```sh
+cargo test -p zebrad --test crosslink crosslink_live_precommit_is_completed_by_historical_peer_decisions -- --exact --nocapture
+cargo test -p zebrad --test crosslink crosslink_retired_decision_is_served_from_the_archive_after_reopen -- --exact --nocapture
+```
+
+The harness timing capture records the observed precommit, engine positions,
+exact applied tips, replay outcomes and passing completion across the restart.
 
 ## Browse properties
 
@@ -147,9 +170,13 @@ such as `Signing predicates#SignOnce` selects an artifact on the parent property
 operator to extract from its TLA+ source. Use `next` for the next guide’s ID. Python
 pseudocode is a reading aid. The TLA+ predicate defines the check.
 
-The [public property browser](https://crosslink-consensus-rules.charmingblueberry4096.chatgpt.site)
-mirrors `formal/reports/index.html`. Update and publish both copies together. The Site source
-checkout is `~/crosslink_consensus_site`, with the generated page at `dist/index.html`.
+The [public property browser](https://shieldedlabs.github.io/crosslink_fv_human_reviews/)
+is published by [crosslink_fv_human_reviews](https://github.com/ShieldedLabs/crosslink_fv_human_reviews).
+The catalogue and generator remain on `dev` here. Its refresh script exports a committed
+revision, retains the machine reports with their original provenance and publishes
+`site/index.html` on pushes to that repository's `main`. The existing
+[ChatGPT mirror](https://crosslink-consensus-rules.charmingblueberry4096.chatgpt.site)
+uses the same generated HTML.
 
 Click **Crosslink Rules** and select a node to highlight its prerequisites and
 dependents. The overview hides redundant arrows. **Direct links** shows all immediate
@@ -188,6 +215,17 @@ Find the integrated `[[property]]` you care about.
 Its `[property.human_review]` section points to the formal statements that define success.
 
 ## Two human reviews
+
+For a guided session, ask your agent to use
+[crosslink-review](../skills/crosslink-review/SKILL.md). It presents one multiple-choice
+question at a time, accepts a custom answer and supports unsure, skip and resume.
+The records distinguish intent, ZIP alignment, formal specification and implementation
+correspondence. The two walkthroughs below cover the latter two aspects.
+
+Confirmed records live under [reviews/human](../reviews/human/README.md). Each judgement
+names its scope and revision. Independent reviewers can disagree, and a change can
+invalidate one part of a session while leaving the others useful. Reviewer counts have
+no required threshold. Human agreement and machine verification are separate evidence.
 
 ### 1. Does the specification express the intended behaviour?
 
@@ -264,67 +302,96 @@ model and evidence.
 
 ## Run locally
 
-From the repository root, select one property with Python 3.11 or newer.
-The [fork choice suites](fork_choice/README.md) each check the model and replay Rust writer
-traces. FC-S001 checks F1, FC-S002 checks F2, FC-S003 checks L1, FC-S004 checks L2,
-FC-S005 checks L3 and FC-S006 checks the effect of a BFT decision alone. FC-S008 through
-FC-S011 check B1 through B4 respectively. FC-S012 checks R1 and FC-S013 checks L4.
-FC-S014 and FC-S015 check C1 and C4 in opposite directions.
-FC-S016 checks C3 across two node histories. FC-S017 checks C2 by comparing the same
-tip change on two nodes holding different TFCs. FC-S018 checks S1 block status against fin.
-FC-S019 checks S2 by varying fin while keeping the consensus input fixed.
-The TL-S suite IDs end in the corresponding rule number.
-TL-S011 checks round synchronisation. TL-V001 checks vote counting and equivocation
-on the same frame observations. Its derived bound [P-071](consensus/spec/Voting.tla)
-allows one prevote and one precommit per signer in the active tally. Replay checks the
-tables before and after each frame. Repeated votes in the frame are allowed. TL-L001 checks
-[catch-up to one fixed round](consensus/spec/RoundProgress.tla) under fair service.
-Run them independently so a failure of one rule leaves the other results visible.
-Use the report to inspect the results in the property browser.
+From the repository root, use Python 3.11 or newer and select a property from
+[properties.toml](properties.toml). Each invocation runs one suite. Omitting `--property`
+selects NET-S001.
 
 ```sh
 python3 -B formal/tools/verify.py --property FC-S001 --strict
-python3 -B formal/tools/verify.py --property FC-S002 --strict
-python3 -B formal/tools/verify.py --property FC-S003 --strict
-python3 -B formal/tools/verify.py --property FC-S004 --strict
-python3 -B formal/tools/verify.py --property FC-S005 --strict
-python3 -B formal/tools/verify.py --property FC-S006 --strict
-python3 -B formal/tools/verify.py --property FC-S008 --strict
-python3 -B formal/tools/verify.py --property FC-S009 --strict
-python3 -B formal/tools/verify.py --property FC-S010 --strict
-python3 -B formal/tools/verify.py --property FC-S011 --strict
-python3 -B formal/tools/verify.py --property FC-S012 --strict
-python3 -B formal/tools/verify.py --property FC-S013 --strict
-python3 -B formal/tools/verify.py --property FC-S014 --strict
-python3 -B formal/tools/verify.py --property FC-S015 --strict
-python3 -B formal/tools/verify.py --property FC-S016 --strict
-python3 -B formal/tools/verify.py --property FC-S017 --strict
-python3 -B formal/tools/verify.py --property FC-S018 --strict
-python3 -B formal/tools/verify.py --property FC-S019 --strict
-python3 -B formal/tools/verify.py --property TL-S000 --strict
-python3 -B formal/tools/verify.py --property TL-S001 --strict
-python3 -B formal/tools/verify.py --property TL-S002 --strict
-python3 -B formal/tools/verify.py --property TL-S003 --strict
-python3 -B formal/tools/verify.py --property TL-S004 --strict
-python3 -B formal/tools/verify.py --property TL-S005 --strict
-python3 -B formal/tools/verify.py --property TL-S006 --strict
-python3 -B formal/tools/verify.py --property TL-S007 --strict
-python3 -B formal/tools/verify.py --property TL-S008 --strict
-python3 -B formal/tools/verify.py --property TL-S009 --strict
-python3 -B formal/tools/verify.py --property TL-S010 --strict
-python3 -B formal/tools/verify.py --property TL-S011 --strict
-python3 -B formal/tools/verify.py --property TL-V001 --strict
-python3 -B formal/tools/verify.py --property TL-S012 --strict
-python3 -B formal/tools/verify.py --property TL-A001 --strict
-python3 -B formal/tools/verify.py --property TL-L001 --strict
 python3 -B formal/tools/export.py --open --all-reports
 ```
 
-Omitting `--property` selects the NET-S001 seed retry suite.
+### Pointer-history probe audit (FC-S021)
 
 ```sh
-python3 -B formal/tools/verify.py
+python3 -B formal/tools/verify.py --property FC-S021 --strict
 ```
+
+The sibling-certificate and restart check compares the pointer-history recorder with
+the harness's submitted blocks, actual admission verdicts and state reads. In this
+scene the two PoW commitment checks report the same opening before and during
+admission. The activation-reserved block has no ZIP 244 opening. The audit checks
+which finalized branch supplies the restored frontier, the replay order of its retained
+descendants and TFCs, and the block mined after restart. It also checks the exact
+certificate identity, signer positions and commitment fields against the recorded leaf.
+
+The genesis and skipped-citation scene also compares the live proposal body to the
+decided chain read by the harness. It checks that BFT retains TFC 1 as TFC 2's
+predecessor while the PoW branch cites TFC 0 and then TFC 2. The restart joins the
+empty frontier to the node's reported finalized tip and compares the recovered PoW
+descendants and all three TFCs in order.
+
+The repeated-citation scene checks that the accepted repeat and mined descendant
+carry the same certificate. The harness observes both the alternative-signer refusal
+and the refusal of a block that omits the retained history root.
+
+Each scene runs with the recorder enabled, disabled and unable to open its destination.
+The comparison uses instruction outcomes and state reads and ignores wall-clock timings.
+The two restart scenes exercise clean recovery across both recorder lifetimes.
+Midstream I/O failures, crash recovery and other callers of the probes remain open.
+
+### Citation probe audit (FC-S020)
+
+```sh
+python3 -B formal/tools/verify.py --property FC-S020 --strict
+```
+
+The sibling-certificate and restart scene compares citation bindings, contextual
+checks, admissions, TFCs and boot tips with the ordered harness evidence from the
+pointer-history audit. The existing writer and snapshot joins still check lookup
+ownership and candidate observations before TLC replay. The probe controls remove,
+duplicate, reorder and substitute citation records. The same scene passes with the
+recorders enabled, disabled and unable to open. This audit covers the sibling scene's
+admission, live fork choice and clean restart. The other citation scenes retain their
+existing trace contracts.
+
+### Standalone checks
+
+From a clean checkout with the required tools on `PATH`, select groups explicitly.
+Use `--help` for available groups and repeat `--group` to select several.
+
+```sh
+python3 -B formal/tools/run_standalone.py --group admission
+python3 -B formal/tools/run_standalone.py --all
+```
+
+The standalone runner records results in `formal/reports/standalone.json`.
+The `p108` group runs its Python unit tests. Run its Rust, model and runtime-replay
+checks using the [P-108 commands](consensus/p108_pilot/README.md#run).
+Run the registered property suites separately to obtain their reports.
+
+### Plan reruns
+
+From a clean checkout, print its source identity, then use those values to select reruns.
+The planner prints commands for incomplete reports and their executable dependents.
+Changed input fingerprints select every affected report. Run the printed commands,
+then check report completeness.
+
+Normal planning reuses clean, stable, complete reports when checked inputs match,
+and prints their original tested revisions. Use `--exact-revision` for a plan tied
+to one commit. `check_reports.py` retains strict revision validation for measurements
+and attestations; planning never rewrites report provenance.
+
+```sh
+python3 -B formal/tools/plan_reruns.py --show-source
+python3 -B formal/tools/plan_reruns.py --source-head COMMIT --source-digest DIGEST
+python3 -B formal/tools/check_reports.py
+```
+
+Replace `COMMIT` and `DIGEST` with the full values printed by `--show-source`.
+Use `--run` to execute the plan and `--full` to run all suites in the batch.
+Both accept repeated `--property` filters and use the current clean source
+identity by default. Use `--help` for report selection and output options.
 
 ### Prerequisites
 
@@ -343,6 +410,24 @@ Windows, which has no such namespace, its two nodes run on the host network.
 
 Set `FORMAL_CARGO_PROFILE` to build with a Cargo profile other than the default one. A
 workspace that does not define that profile builds with `release`.
+
+Set `FORMAL_CANONICAL_TARGETS=1` to resolve Cargo's selected existing target directory through
+symlinks at execution time, reducing native cache misses from different path spellings.
+Cargo configuration, environment and explicit `--target-dir` still select the same
+physical directory. Missing or invalid directories, unfamiliar commands and failed
+metadata queries pass through unchanged. The adapter does not clean or refresh artifacts.
+
+On Linux, optional `ccache` can reuse C/C++ compilation across Cargo feature graphs.
+Use the same build environment for prebuilds and checks, and your intended C/C++ compilers:
+
+```sh
+CCACHE_DIR="$PWD/zebra-crosslink/target/formal-ccache" CCACHE_MAXSIZE=2G \
+CCACHE_COMPILERCHECK=content CCACHE_SLOPPINESS= CC="ccache cc" CXX="ccache c++" \
+FORMAL_CARGO_PROFILE=ci-test python3 -B formal/tools/verify.py --property FC-S011 --strict
+```
+
+Keep compiler checks enabled; do not ignore compiler flags or headers, or manually share
+RocksDB libraries between build graphs. Cached compilation does not replace any checks.
 
 On Windows, `tlc` is a `tlc.cmd` on the `PATH` that starts `tlc2.TLC` from `tla2tools.jar`.
 `pherify.bat`, in the repository root, takes the same options as `verify.py` and runs it with
@@ -372,11 +457,11 @@ python3 -B formal/tools/verify.py --check-prerequisites --tier fast
 | P-067 | 32 admission cases | 14 file fixtures | Four incorrect outcomes and missing observations |
 | P-068 | Four-event histories | 60 failed writes | Two forbidden actions and missing probes |
 | P-072, P-073 | 781 allocation and reference cases | Four Zebra scenarios | Engine replay and twelve corruptions |
-| TL-L001 | Temporal model | Two guided endpoints under six schedules | Seven infinite counterexamples |
+| TL-L001 | Temporal model | Two guided endpoints under eight schedules | Seven infinite counterexamples |
 
-TL-S006 exercises [both deadlines](../tenderlink/src/d28/tests/rounds.rs) with a
+TL-S006 exercises [both deadlines](../tenderlink/src/engine/tests/rounds.rs) with a
 complete proposal awaiting its first validation. Expiry requires a nil prevote even
-if the host approves one millisecond later. See [the timing argument](../tenderlink/D28-PROOF.md).
+if the host approves one millisecond later. See [the timing argument](../tenderlink/PROOF.md).
 
 To replay one uninterrupted engine, set `ROUND_TRACE` to an unused file and run
 `python3 -B formal/consensus/rounds/check.py --replay /path/to/trace`.
@@ -401,7 +486,7 @@ An isolated node capture cannot supply the other signers' histories.
 
 TL-L001 checks both a direct jump and entry through the previous round's precommit
 timer. Inspect the fairness clauses in [Pull.tla](consensus/catchup/Pull.tla).
-The model allows any finite delay. The [service argument](../tenderlink/D28-PROOF.md)
+The model allows any finite delay. The [service argument](../tenderlink/PROOF.md)
 requires bounded delivery and processing. The Rust tests inject messages at the
 transport boundary and check timer expiry separately from frame replay.
 
@@ -414,6 +499,21 @@ expects a single writer and complete calls. A crash, signing interruption or a t
 that starts during recovery can split an intent from its signature. Use a separate
 capture for each node. The format contains vote and proposal IDs, signer positions,
 weights and decisions. Keep captures local.
+
+The local proposal audit matches `Proposed` to the actual retained header and body in
+fresh and same-body reproposal fixtures. It checks that the same header reaches the sink
+and that the observations agree with tracing on, off and failing to open.
+The proof audit matches verified groups to the fixture's ordered inputs and observes the
+engine's actual justification and prevote. A `Proof` row can name an unrelated group.
+`Choice 2` records the verified group, roster weights, locally unrefused votes and
+remaining quorum. The refusal audit checks quorum loss, surviving quorum and competing
+groups using rotated hot keys. `Choice 1` captures lack local refusal evidence.
+A separate process reopens a serialized checkpoint in Propose. Its fresh capture
+starts at the verified proof and matches the signed vote actually emitted.
+The late-approval audit compares the recorded lock, valid proposal and nil precommit
+intent with retained descriptor reads. The veto control must emit no such change.
+The replacement audit checks the descriptor at lock adoption and the physical slot
+before and after reuse. The previously valid proposal stays in its own slot.
 
 The checks distinguish a proposal's validity from the host's willingness to vote.
 The latter may change. Each positive answer must authorize that exact proposal.
@@ -514,11 +614,14 @@ registry entries and runner errors always fail. No CI workflow runs the suite.
 
 The runner prints each result and timing, then saves the latest run in
 `formal/reports/results.json` and a copy in `formal/reports/<property-id>.json`.
-The `output` field points to a directory under
-`zebra-crosslink/target/formal-*/` containing logs, scenario inputs, traces and a copy of
-the results. The two-node test also stores local test identities there. Git ignores these
+The `output` field points to a retained directory under
+[formal/evidence/runs/](evidence/README.md) containing logs, suite-generated inputs,
+traces and a copy of the results. Older reports can still reference build directories. The two-node test also stores local test identities there. Git ignores these
 generated files.
 
-The JSON records the toolchain, revision, local changes, input digest and whether the
-environment supplied a RocksDB library directory. Times include process startup, compilation
+The JSON records resolved Cargo and rustc versions in the root, Zebra and Tenderlink
+directories, including any `RUSTUP_TOOLCHAIN` override; these snapshots do not identify
+the compiler of cached binaries or imply every context was used. It also records the
+revision, local changes, input digest and whether the environment supplied a RocksDB
+library directory. Times include process startup, compilation
 and waits for real timeouts. Compare runs on similar hardware with similar cache states.

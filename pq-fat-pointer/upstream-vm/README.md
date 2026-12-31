@@ -1,7 +1,7 @@
 # leanVM crates
 
 The crates of [leanVM revision 029b584](https://github.com/leanEthereum/leanVM/tree/029b584a0d74aa62dd1868b7aabda2a5ed406f16)
-that `recursion-vm`, `native-blake3` and `lean` build on. Outside, unaudited code.
+that `recursion-vm`, `recursion-blake3` and `certificate-list` build on. Outside, unaudited code.
 
 They differ from that revision in what building on Rust 1.94 needs:
 

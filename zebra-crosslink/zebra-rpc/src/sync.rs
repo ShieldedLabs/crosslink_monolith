@@ -1,6 +1,10 @@
 //! Syncer task for maintaining a non-finalized state in Zebra's ReadStateService and updating `ChainTipSender` via RPCs
 
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    net::SocketAddr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use tokio::task::JoinHandle;
 use tonic::{Status, Streaming};
@@ -22,6 +26,9 @@ use crate::indexer::{
     indexer_client::IndexerClient, BlockAndHash, BlockRequest, Empty,
     NonFinalizedStateChangeRequest,
 };
+
+#[cfg(test)]
+mod tests;
 
 /// How long to wait between calls to `subscribe_to_non_finalized_state_change` when it returns an error.
 const POLL_DELAY: Duration = Duration::from_secs(5);
@@ -48,6 +55,13 @@ const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(20);
 /// when the secondary finalized state hasn't yet caught up with the primary. Without this delay,
 /// re-subscribing immediately turns that into a full-speed busy loop that saturates the logs.
 const COMMIT_RETRY_DELAY: Duration = Duration::from_secs(1);
+
+/// How long to wait before re-subscribing after a subscription stream ends or returns an error.
+///
+/// A stream ending isn't necessarily a connection failure: the server can drop a subscription while
+/// it's still reachable, and re-subscribing then succeeds and is dropped again. Without this delay
+/// that becomes a full-speed subscribe/drop loop that saturates the logs on both sides.
+const STREAM_RESTART_DELAY: Duration = Duration::from_secs(1);
 
 /// How long to wait for a single `get_block` fetch while bridging the finalized gap before giving
 /// up. A single block fetch from a co-located node should return promptly, so this bounds a wedged
@@ -84,6 +98,7 @@ async fn update_finalized_chain_tip(
     mut started_sync_receiver: tokio::sync::watch::Receiver<bool>,
 ) {
     let mut chain_tip_change_stream = None;
+    let mut pending_tip_update = false;
 
     loop {
         // Stop as soon as `sync()` has received its first parseable non-finalized block. From then
@@ -127,27 +142,33 @@ async fn update_finalized_chain_tip(
         let message = tokio::select! {
             biased;
             _ = started_sync_receiver.changed() => return,
-            message = tokio::time::timeout(STREAM_MESSAGE_TIMEOUT, chain_tip_change.message()) => message,
+            _ = tokio::time::sleep(POLL_DELAY), if pending_tip_update => None,
+            message = tokio::time::timeout(STREAM_MESSAGE_TIMEOUT, chain_tip_change.message()),
+                if !pending_tip_update => Some(message),
         };
 
         match message {
-            Ok(Ok(Some(_block_hash_and_height))) => {}
-            Ok(Ok(None)) => {
+            None | Some(Ok(Ok(Some(_)))) => {}
+            Some(Ok(Ok(None))) => {
                 tracing::warn!("chain_tip_change stream ended unexpectedly");
                 chain_tip_change_stream = None;
+                tokio::time::sleep(STREAM_RESTART_DELAY).await;
                 continue;
             }
-            Ok(Err(err)) => {
+            Some(Ok(Err(err))) => {
                 tracing::warn!(?err, "error receiving chain tip change");
                 chain_tip_change_stream = None;
+                tokio::time::sleep(STREAM_RESTART_DELAY).await;
                 continue;
             }
-            Err(_) => {
+            Some(Err(_)) => {
                 tracing::debug!("chain tip change stream timed out, re-subscribing");
                 chain_tip_change_stream = None;
                 continue;
             }
         }
+        // Keep the consumed notification until a complete secondary tip can be published.
+        pending_tip_update = true;
 
         // Don't advance the secondary or publish once `sync()` has taken over (it may have done so
         // while we waited above), so we never catch up concurrently with `sync()`'s commits.
@@ -172,7 +193,10 @@ async fn update_finalized_chain_tip(
             continue;
         }
 
-        if let Some(tip_block) = finalized_chain_tip_block(&db).await {
+        if let Some(tip_block) = finalized_chain_tip_block(&db)
+            .await
+            .expect("`db` is a read-only secondary that returns `None` for incomplete blocks")
+        {
             // Re-check immediately before publishing, after the awaits above: `sync()` can take over
             // while we wait on `spawn_try_catch_up_with_primary` or `finalized_chain_tip_block`, so
             // checking any earlier would leave a window where we still publish the stale tip.
@@ -187,19 +211,29 @@ async fn update_finalized_chain_tip(
             }
 
             finalized_chain_tip_sender.set_finalized_tip(tip_block);
+            pending_tip_update = false;
+        }
+        #[cfg(test)]
+        if pending_tip_update {
+            let _ = tests::INCOMPLETE_TIP_READ.try_with(|notify| notify.notify_one());
         }
     }
 }
 
 /// Reads the finalized tip block from the secondary db instance and converts it to a
 /// [`ChainTipBlock`].
-async fn finalized_chain_tip_block(db: &ZebraDb) -> Option<ChainTipBlock> {
+async fn finalized_chain_tip_block(
+    db: &ZebraDb,
+) -> Result<Option<ChainTipBlock>, zebra_state::BlockReadError> {
     let db = db.clone();
     tokio::task::spawn_blocking(move || {
-        let (height, hash) = db.tip()?;
-        db.block(height.into())
+        let Some((height, hash)) = db.tip() else {
+            return Ok(None);
+        };
+        Ok(db
+            .block(height.into())?
             .map(|block| CheckpointVerifiedBlock::with_hash(block, hash))
-            .map(ChainTipBlock::from)
+            .map(ChainTipBlock::from))
     })
     .wait_for_panics()
     .await
@@ -274,7 +308,10 @@ impl TrustedChainSync {
         // Whether we've signalled `update_finalized_chain_tip` to stop, so we only send once.
         let mut signalled_started = false;
         self.try_catch_up_with_primary().await;
-        if let Some(finalized_tip_block) = finalized_chain_tip_block(&self.db).await {
+        if let Some(finalized_tip_block) = finalized_chain_tip_block(&self.db)
+            .await
+            .expect("`db` is a read-only secondary that returns `None` for incomplete blocks")
+        {
             self.chain_tip_sender.set_finalized_tip(finalized_tip_block);
         }
 
@@ -305,11 +342,13 @@ impl TrustedChainSync {
                 Ok(Ok(None)) => {
                     tracing::warn!("non-finalized state change stream ended unexpectedly");
                     non_finalized_blocks_listener = None;
+                    tokio::time::sleep(STREAM_RESTART_DELAY).await;
                     continue;
                 }
                 Ok(Err(err)) => {
                     tracing::warn!(?err, "error receiving non-finalized state change");
                     non_finalized_blocks_listener = None;
+                    tokio::time::sleep(STREAM_RESTART_DELAY).await;
                     continue;
                 }
                 Err(_) => {
@@ -322,6 +361,7 @@ impl TrustedChainSync {
             let Some((block, hash)) = message.decode() else {
                 tracing::warn!("received malformed non-finalized state change message");
                 non_finalized_blocks_listener = None;
+                tokio::time::sleep(STREAM_RESTART_DELAY).await;
                 continue;
             };
 
@@ -360,7 +400,10 @@ impl TrustedChainSync {
                 }
             }
 
-            let block = SemanticallyVerifiedBlock::with_hash(Arc::new(block), hash);
+            // Stamp the receipt time so equal-work ties resolve like the source node: the
+            // listener streams the best chain first, so arrival order mirrors its preference.
+            let mut block = SemanticallyVerifiedBlock::with_hash(Arc::new(block), hash);
+            block.received_time = Some(Instant::now());
             match self.try_commit(block.clone()).await {
                 Ok(()) => {
                     last_failed_commit_hash = None;
@@ -480,7 +523,8 @@ impl TrustedChainSync {
                 }
             };
 
-            let block = SemanticallyVerifiedBlock::with_hash(Arc::new(block), hash);
+            let mut block = SemanticallyVerifiedBlock::with_hash(Arc::new(block), hash);
+            block.received_time = Some(Instant::now());
             if let Err(error) = self.commit(block) {
                 tracing::warn!(
                     ?error,

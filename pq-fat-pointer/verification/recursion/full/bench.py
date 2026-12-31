@@ -81,12 +81,18 @@ def main():
     parser.add_argument("binary", type=Path)
     parser.add_argument("fixtures", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--reference-first", action="store_true",
+                        help="keep the reference verifier first in paired trials")
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--threads", type=int, default=min(6, os.cpu_count() or 1) if APPLE_ARM else 8)
     parser.add_argument("--tier", type=int, choices=range(3), default=0 if APPLE_ARM else 2)
     parser.add_argument("--compare", type=Path, help="alternate with this reference build and check both verifiers")
     parser.add_argument("--verifier", type=Path, help="independent build of the same parent profile")
+    parser.add_argument("--new-conf", help="Use these jemalloc settings only for the candidate on Linux")
     args = parser.parse_args()
+    if args.new_conf is not None:
+        require(args.compare and sys.platform == "linux" and args.new_conf,
+                "--new-conf needs nonempty candidate settings and a paired Linux run")
     require(args.runs > 0 and args.threads > 0, "Positive counts required")
     exe = args.binary.resolve(strict=True)
     reference = args.compare.resolve(strict=True) if args.compare else None
@@ -120,7 +126,17 @@ def main():
                 threads=args.threads, tier=args.tier, address_limit=None if DARWIN else LIMIT,
                 public_bytes=476, parent_sha256=expected, binary=digest(exe), verifier=digest(verifier),
                 allocator=os.environ.get("_RJEM_MALLOC_CONF"),
-                reference=digest(reference) if reference else None)
+                reference=digest(reference) if reference else None,
+                alternating_readers=bool(reference and not args.reference_first))
+    if args.new_conf is not None:
+        host["reference_allocator"] = host["allocator"]
+        host["allocator"] = args.new_conf
+
+    def select_allocator(binary):
+        if args.new_conf is not None:
+            key = "allocator" if binary == exe else "reference_allocator"
+            os.environ["_RJEM_MALLOC_CONF"] = host[key]
+
     (args.output / "host.json").write_text(json.dumps(host, indent=2) + "\n")
     print(json.dumps(host), flush=True)
     def trial(root, binary, index):
@@ -128,6 +144,7 @@ def main():
         for name in public:
             (root / name).write_bytes((cases / name).read_bytes())
         target = root / "parent.full"
+        select_allocator(binary)
         prove = measure(root, "prove", [binary, "prove", *public, *proofs, target.name])
         require(digest(target) == expected, f"Unexpected parent at {target}")
         length = target.stat().st_size
@@ -136,7 +153,10 @@ def main():
         checks = [("verify", verifier)]
         if reference and binary != reference:
             checks = [("reference_verify", reference), ("verify", binary)]
+            if index % 2 and not args.reference_first:
+                checks.reverse()
         for key, reader in checks:
+            select_allocator(reader)
             result[key] = measure(root, key, [reader, "verify", *public, target.name])
             require(result[key]["parent_bytes"] == length, f"Wrong verifier size at {target}")
             if index == 0:
@@ -163,8 +183,11 @@ def main():
                       for field in trials[0][key]} for key in trials[0]}
 
     trials = samples["candidate"]
-    summary = dict(runs=len(trials), below_five=sum(t["prove"]["seconds"] < 5 for t in trials),
-                   median=medians(trials), reversed_rejected=True)
+    def below(seconds):
+        return sum(t["prove"]["seconds"] < seconds for t in trials)
+
+    summary = dict(runs=len(trials), below_five=below(5), below_one=below(1),
+                   below_half=below(0.5), median=medians(trials), reversed_rejected=True)
     if reference:
         others = samples["reference"]
         deltas = [100 * (c["prove"]["seconds"] / b["prove"]["seconds"] - 1)

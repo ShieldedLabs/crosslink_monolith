@@ -1,7 +1,7 @@
 [package]
 name = "bond-accel"
 version = "0.0.0"
-description = "Models for surveying acceleration structures for bond rewards and finalizer voting power (#172). Not consensus code: nothing in the node depends on it."
+description = "The staking pool the node pays bonds and finalizer banks with (share_pool), and the models surveyed to choose it (#172)."
 publish = false
 edition.workspace = true
 rust-version.workspace = true

@@ -1,0 +1,188 @@
+--- a/CompactCaller.lean
++++ b/CompactCaller.lean
+@@ -1,5 +1,5 @@
+ module
+-public import CompactLengths
++public import NamedFrame
+
+ /-!
+ APP-11. The node supplies a trusted encoding of vote, roster length and
+@@ -10,7 +10,7 @@
+ @[expose] public section
+ namespace Compact.Portable.CallerCheck
+ open Aeneas Aeneas.Std Aeneas.Std.Result Aeneas.Std.WP RustPilot
+-open FlatSpec FlatContract FlatProtocol
++open NamedRoster.Frame
+
+ set_option maxHeartbeats 1500000
+
+@@ -96,78 +96,4 @@
+     · rename_i miss
+       simp [spec_ok, Pinned, ha, hb, free, mt firstIff.mpr miss]
+
+-def view (a : Statement) (pin : Bool) : Caller :=
+-  if pin then Caller.fixed a else Caller.submitted a
+-
+-def headerFields := fields voteWire (unsigned 2)
+-
+-theorem firstFields (s : Statement) :
+-    s.encode.take 78 = (headerFields (s.vote, s.seats)).val := by
+-  rw [statement_bytes, ← List.append_assoc]
+-  have size : ((voteWire s.vote).val ++ littleEndian 2 s.seats.val).length = 78 :=
+-    by simp [(voteWire s.vote).property]
+-  exact size ▸ List.take_left
+-
+-/-- The 110 always-pinned bytes are exactly the vote, roster length and
+-    commitment. A committed bitmap additionally fixes all 128 signer bytes. -/
+-theorem fields_iff (a s : Statement) (pin : Bool) :
+-    Pinned a.encode pin s.encode ↔ (view a pin).Matches s := by
+-  cases pin
+-  · simp only [Pinned, Statement.encode_length, true_and, Bool.false_eq_true, ↓reduceIte,
+-      firstFields, root_field, view, Caller.submitted_iff, ← Subtype.ext_iff,
+-      headerFields.injective.eq_iff, Prod.mk.injEq]
+-    exact ⟨fun h => ⟨h.1.1.symm, h.1.2.symm, h.2.symm⟩,
+-      fun h => ⟨⟨h.1.symm, h.2.1.symm⟩, h.2.2.symm⟩⟩
+-  · simp [Pinned, view, Caller.fixed_iff, Statement.encode_injective.eq_iff, eq_comm]
+-
+-def Intended (a : Bytes) (pin : Bool) (c : Config) (r : Request) : Prop :=
+-  ∃ expected : Statement, a = expected.encode ∧
+-    FlatProtocol.Delivered (view expected pin) c r
+-
+-theorem intended_iff (a : Bytes) (pin : Bool) (c : Config) (r : Request) :
+-    Intended a pin c r ↔ Pinned a pin r.statement ∧ Accepts candidate c r := by
+-  constructor
+-  · rintro ⟨expected, rfl, ⟨s, read⟩, ok⟩
+-    obtain ⟨wire, checked, _⟩ := ((view expected pin).accepted_iff s r).mp ⟨read, ok⟩
+-    exact ⟨wire.symm ▸ (fields_iff expected s pin).mpr checked, ok⟩
+-  · rintro ⟨pins, ok⟩
+-    let e := statementWire.symm ⟨a, pins.1⟩
+-    have encoded : a = e.encode := (decode_iff a e).mp (by
+-      unfold decodeStatement
+-      rw [dite_eq_left pins.1])
+-    obtain ⟨s, ⟨wire, _⟩, _⟩ := accepts_header _ _ ok
+-    rw [encoded, wire] at pins
+-    have out := ((view e pin).accepted_iff s r).mpr ⟨wire, (fields_iff e s pin).mp pins, ok⟩
+-    exact ⟨e, encoded, ⟨s, out.1⟩, ok⟩
+-
+-variable {K T : Type} {k : RustRoster.Kernel K T} {rel : TapeRelation T}
+-
+-/-- The translated node entry point is total and agrees with the intended
+-    delivery relation, including malformed expected contexts and proofs. -/
+-theorem verify_for (laws : Laws k rel) (v f : Usize) (params a : Slice U8)
+-    (pin : Bool) (st proof : Slice U8) :
+-    RustRoster.verify_for k v f params a pin st proof ⦃ yes =>
+-      yes = true ↔ Intended (bytes a) pin (config v f params) ⟨bytes st, bytes proof⟩ ⦄ := by
+-  unfold RustRoster.verify_for
+-  dsimp only
+-  rw [dimensions]
+-  simp only [Slice.len_val, Slice.length, bind_ok, intended_iff, candidate, ← verify_iff Honest.emit]
+-  split
+-  · apply spec_bind (compare a st pin)
+-    intro hit pins
+-    split
+-    · rename_i got
+-      apply spec_mono (driver laws v f params st proof)
+-      intro b h
+-      rw [h, and_iff_right (pins.mp got)]
+-    · rename_i failed
+-      simp [spec_ok, mt pins.mpr failed]
+-  · rename_i bad
+-    simp [spec_ok, verify, bad]
+-
+-theorem mixed (v f : Usize) (params a : Slice U8) (pin : Bool) (st proof : Slice U8) :
+-    RustRoster.verify_for leanKernel v f params a pin st proof ⦃ yes =>
+-      yes = true ↔ Intended (bytes a) pin (config v f params) ⟨bytes st, bytes proof⟩ ⦄ :=
+-  verify_for lean_laws v f params a pin st proof
+-
+ end Compact.Portable.CallerCheck
+--- a/CompactRoot.lean
++++ b/CompactRoot.lean
+@@ -1,26 +1,14 @@
+ module
+
+-public import CompactPortable
++public import NamedFrame
++public import StandardBlock
+
+ /-! The extracted reader compares all 32 commitment bytes at offset 206. -/
+
+ @[expose] public section
+ namespace Compact.Portable
+ open Aeneas Aeneas.Std Aeneas.Std.Result Aeneas.Std.WP RustPilot
+-open FlatSpec
+-
+-abbrev Root := Aeneas.Std.Array U8 32#usize
+-
+-def rootBytes (root : Root) : Bytes := root.val.map (fun b => UInt8.ofBitVec b.bv)
+-
+-def asRoot (d : Digest) : Root :=
+-  .from (d.val.map (fun x => (⟨x.toBitVec⟩ : U8))) (by simp [d.property])
+-
+-@[simp] theorem root_bytes (d : Digest) : rootBytes (asRoot d) = d.val := by
+-  simp [asRoot, rootBytes, Function.comp_def]
+-
+-@[simp] theorem root_size (r : Root) : (rootBytes r).length = 32 := by
+-  simp [rootBytes]
++open NamedRoster.Frame Compact.Portable.Standard
+
+ set_option maxHeartbeats 1000000
+
+@@ -82,7 +70,7 @@
+   have size : ((bytes s).drop 206).length = 32 := by simp [n]
+   constructor
+   · intro eq
+-    apply List.ext_getElem (size.trans (root_size r).symm)
++    apply List.ext_getElem (size.trans (rootBytes_length r).symm)
+     intro i lt rt
+     apply UInt8.toNat_inj.mp
+     rw [List.getElem_drop]
+--- a/StandardParts.lean
++++ b/StandardParts.lean
+@@ -8,7 +8,8 @@
+ @[expose] public section
+ namespace Compact.Portable.Standard
+ open Aeneas Aeneas.Std Aeneas.Std.Result Aeneas.Std.WP RustPilot
+-open FlatSpec FlatProtocol
++
++abbrev Bytes := List UInt8
+
+ set_option maxHeartbeats 2000000
+ set_option maxRecDepth 4096
+--- a/StandardChunk.lean
++++ b/StandardChunk.lean
+@@ -1,6 +1,7 @@
+ module
+
+ public import StandardParts
++public import SeedReference
+
+ /-! A keyed BLAKE3 chunk. The final block, including an exact 64-byte
+ block, is handled once with CHUNK_END. The two outputs determine the
+@@ -9,7 +10,7 @@
+ @[expose] public section
+ namespace Compact.Portable.Standard
+ open Aeneas Aeneas.Std Aeneas.Std.Result Aeneas.Std.WP RustPilot
+-open FlatSpec FlatProtocol
++open FlatProtocol
+
+ set_option maxHeartbeats 2000000
+ set_option maxRecDepth 4096
+--- a/StandardTree.lean
++++ b/StandardTree.lean
+@@ -1,6 +1,7 @@
+ module
+
+ public import StandardChunk
++import Mathlib.Tactic.IntervalCases
+
+ /-! The extracted tree processes each child with its own chunk counter. Only the root carries the ROOT flag. -/
+
+@@ -7,7 +8,7 @@
+ @[expose] public section
+ namespace Compact.Portable.Standard
+ open Aeneas Aeneas.Std Aeneas.Std.Result Aeneas.Std.WP RustPilot
+-open FlatSpec FlatProtocol
++open FlatProtocol
+
+ set_option maxHeartbeats 2000000
+ set_option maxRecDepth 4096

@@ -1,12 +1,10 @@
 //! Native flat proofs and reusable recursive verification for Crosslink.
-//! Call one prover at a time per process. leanVM uses a shared thread pool.
+//! Call one prover at a time per process.
+mod checked_eq;
 pub mod flat;
-pub mod spans;
 mod gkr;
+#[doc(hidden)]
+pub mod pcs;
 pub mod reduction;
-pub use flat::recursion::MergePlan;
-
-#[cfg(test)]
-fn select_test_guest() {
-    crosslink_lean::use_batch().unwrap();
-}
+pub mod spans;
+pub mod signature_trace;

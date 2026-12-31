@@ -13,8 +13,7 @@ from . import anchors, examples, rosters
 from .__main__ import check, delta, preserve_history, write
 from .build import catalog, modules, original_declarations, packets
 from .core import closure, digest
-from .capture import completed_inputs, patched_tree, reference, sha, ROOT, V, read
-from .performance import measurement
+from .capture import completed_inputs, reference, sha, ROOT, V, read
 
 # Synthetic inputs only. These examples are never published by the driver.
 SRC = "3" * 40
@@ -462,35 +461,22 @@ class JoinedCases(unittest.TestCase):
             self.verify()
 
 
-class PatchedCheckout(unittest.TestCase):
-    def test_performance_uses_the_same_executable(self):
-        base = read(V / "baseline.toml")
-        self.assertEqual(24, measurement(ROOT, base)["profile"]["rows_per_build"])
-        base["measurement"]["binary_sha256"] = "0" * 64
-        with self.assertRaisesRegex(ValueError, "executables"):
-            measurement(ROOT, base)
-
-    def test_frozen_performance_cannot_drift(self):
-        base = read(V / "baseline.toml")
-        base["measurement"]["prove_seconds"] = 1.0
-        with self.assertRaisesRegex(ValueError, "baseline mismatch in prove_seconds"):
-            measurement(ROOT, base)
-
-    def test_rust_comparison_includes_external_file(self):
+class ReplayInputs(unittest.TestCase):
+    def test_rust_comparison_includes_the_local_reference(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp) / "pq-fat-pointer"
             config = project / "blincs/reference/Cargo.toml"
             config.parent.mkdir(parents=True)
-            path = "crosslink_zkp_epoch/src/blincs.rs"
-            file = Path(tmp) / path
-            config.write_text('[lib]\npath = "../../../' + path + '"\n')
-            base = {"blincs_reference": path, "blincs_reference_sha256": ""}
-            with self.assertRaisesRegex(ValueError, "Check out"):
+            path = "blincs/reference/src/lib.rs"
+            file = project / path
+            config.write_text('[lib]\npath = "src/lib.rs"\n')
+            base = {"blincs_reference_sha256": ""}
+            with self.assertRaisesRegex(ValueError, "Missing local"):
                 reference(project, base)
             file.parent.mkdir(parents=True)
             file.write_text("original comparison code")
             base["blincs_reference_sha256"] = sha(file)
-            self.assertEqual(("../" + path, sha(file)), reference(project, base))
+            self.assertEqual((path, sha(file)), reference(project, base))
             file.write_text("different comparison code")
             with self.assertRaisesRegex(ValueError, "baseline"):
                 reference(project, base)
@@ -515,38 +501,6 @@ class PatchedCheckout(unittest.TestCase):
             completed_inputs(work, state)
             with self.assertRaisesRegex(ValueError, "beginning"):
                 completed_inputs(work, {"ok": 2})
-
-    def test_exact_patch_stack_and_working_source(self):
-        with tempfile.TemporaryDirectory() as name:
-            upstream = Path(name) / "upstream"
-            upstream.mkdir()
-
-            def git(*args):
-                return fixture_git(upstream, *args)
-
-            git("init", "--quiet")
-            code = upstream / "file.rs"
-            code.write_text("old\n")
-            git("add", "file.rs")
-            git("commit", "--quiet", "-m", "test")
-            code.write_text("patched\n")
-            (upstream.parent / "model.patch").write_text(git("diff") + "\n")
-            git("add", "file.rs")
-            tree = git("write-tree")
-            base = {"leanvm": git("rev-parse", "HEAD"), "leanvm_patches": ["model"],
-                    "leanvm_patched_tree": tree}
-            self.assertEqual(tree, patched_tree(upstream, base))
-            self.assertEqual(tree, git("write-tree"))
-            with self.assertRaisesRegex(ValueError, "Regenerated"):
-                patched_tree(upstream, dict(base, leanvm_patched_tree="0" * 40))
-            code.write_text("other\n")
-            with self.assertRaisesRegex(ValueError, "Local leanVM"):
-                patched_tree(upstream, base)
-            code.write_text("patched\n")
-            (upstream / "extra.rs").write_text("unapproved\n")
-            with self.assertRaisesRegex(ValueError, "Local leanVM"):
-                patched_tree(upstream, base)
-
 
 class DecisionEvidence(unittest.TestCase):
     """Only disposable objects are committed. No approval data touches the real repository."""

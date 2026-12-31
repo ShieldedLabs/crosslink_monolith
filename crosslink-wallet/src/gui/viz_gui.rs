@@ -203,8 +203,8 @@ pub struct VizState {
     pub bc_ack_height: u64,
 
     pub ironwood_pool_balance: i64,
-    pub staking_bonded_pool_balance: i64,
-    pub staking_unbonded_pool_balance: i64,
+    pub staking_delegated_pool_balance: i64,
+    pub staking_undelegated_pool_balance: i64,
     pub finalizer_banks: Vec<(wallet::PubKeyID, u64)>,
 
     pub peer_strings: Vec<String>,
@@ -406,8 +406,6 @@ pub fn apply_viz_op(state: &VizState, block: BlockId, op: InteractiveVizOp) -> V
         return Vec::new();
     }
 
-    // A copy of `bc_confirmation_depth_sigma` that has to change with it.
-    const TMP_SIGMA: u64 = 3;
     match op {
         InteractiveVizOp::None => {},
 
@@ -426,7 +424,8 @@ pub fn apply_viz_op(state: &VizState, block: BlockId, op: InteractiveVizOp) -> V
                 return Vec::new();
             }
 
-            let sigma_block = bc_at_h(state, state.bc_tip_height.saturating_sub(TMP_SIGMA));
+            let sigma = wallet::bft::PROTOTYPE_PARAMETERS.bc_confirmation_depth_sigma;
+            let sigma_block = bc_at_h(state, state.bc_tip_height.saturating_sub(sigma));
 
             let BlockId::Pow(snap_pow) = snap[0] else {
                 return Vec::new();
@@ -478,7 +477,7 @@ pub enum FakeChain {
 }
 
 /// A staking-day start, so the stalled chain's tip is in a staking day as the short one's is.
-pub const FAKE_STALL_BASE: u64 = 3 * 10_368;
+pub const FAKE_STALL_BASE: u64 = 31_104 - 31_104 % STAKING_PERIOD;
 pub const FAKE_STALL_LAG: u64 = 4_000;
 pub const FAKE_SYNC_BASE: u64 = 160_000;
 pub const FAKE_SYNC_TARGET: u64 = 262_880;
@@ -549,8 +548,8 @@ pub fn viz_gui_init(fake_chain: FakeChain, same_every_run: bool, feed: Option<Vi
         bc_ack_height: 0,
 
         ironwood_pool_balance: 0,
-        staking_bonded_pool_balance: 0,
-        staking_unbonded_pool_balance: 0,
+        staking_delegated_pool_balance: 0,
+        staking_undelegated_pool_balance: 0,
         finalizer_banks: Vec::new(),
         peer_strings: Vec::new(),
         pow_peer_count: 0,
@@ -762,8 +761,8 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
         viz_state.instr_failed = message.instr_failed;
 
         viz_state.ironwood_pool_balance = message.ironwood_pool_balance;
-        viz_state.staking_bonded_pool_balance = message.staking_bonded_pool_balance;
-        viz_state.staking_unbonded_pool_balance = message.staking_unbonded_pool_balance;
+        viz_state.staking_delegated_pool_balance = message.staking_delegated_pool_balance;
+        viz_state.staking_undelegated_pool_balance = message.staking_undelegated_pool_balance;
         viz_state.finalizer_banks = message.finalizer_banks.clone();
 
         // At each height this message ACTUALLY served a best-chain block for, the
@@ -1705,7 +1704,8 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
     world_mouse_y = viz_state.camera_y + ((input_ctx.mouse_pos().1.clamp(0, draw_ctx.window_height) - draw_ctx.window_height/2) as f32) / screen_unit;
 
     {
-        let sday = (viz_state.bc_finalized_tip_height) / STAKING_PERIOD;
+        // The finalized height stays 0 until finality starts, which is after the first days that take staking actions.
+        let sday = viz_state.bc_finalized_tip_height.max(STAKING_FROM_H) / STAKING_PERIOD;
         let mut draw_staking_day_section = | day | {
             let y2 = y_for_height((day*STAKING_PERIOD) as f32 - 0.25) * screen_unit;
             let y1 = y_for_height((day*STAKING_PERIOD + STAKING_DAY_WINDOW) as f32 - 0.75) * screen_unit;

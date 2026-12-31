@@ -31,6 +31,12 @@ def check_names(audit: Path, output: str) -> None:
     # A bare '#check failure' resolves to Alternative.failure. Require the
     # full name, and find the declaration in the intended section in order.
     remaining = output
+    prefixes = ("RecursiveV3.", "FlatSpec.")
+    if audit.name == "FullAudit.lean":
+        prefixes = tuple(f"Compact.{ns}." for ns in (
+            "Staging", "Tensor", "Packed", "Correlation", "PackOp", "Projection",
+            "Translation", "Align", "TopWeights", "SplitLanes", "Emission",
+        ))
     section = ""
     for kind, arg in re.findall(r"^#(eval|print|check) (.+)$", audit.read_text(), re.M):
         if kind == "eval":
@@ -39,9 +45,9 @@ def check_names(audit: Path, output: str) -> None:
             section = arg
             continue
         name = arg.removeprefix("axioms ")
-        require(name.startswith(("RecursiveV3.", "FlatSpec.")), f"Unqualified name {name}")
+        require(name.startswith(prefixes), f"Unqualified name {name}")
         if name != arg:
-            header = "^'" + re.escape(name) + "' depends on axioms:"
+            header = "^'" + re.escape(name) + "' (?:depends on axioms:|does not depend on any axioms)"
         elif kind == "check":
             header = "^" + re.escape(name) + r"(?=\s)"
         else:
@@ -73,22 +79,34 @@ def check_index() -> None:
         local = {file.stem for file in folder.glob("*.lean")
                  if file.name not in {filename, "RecCases.lean"}}
         require(local <= modules, f"No declaration count for {local - modules}")
-    print("14 review links and the names in both audits match the checked declarations")
+    full = HERE / "full"
+    audit = (full / "declarations.txt").read_text()
+    check_names(full / "FullAudit.lean", audit)
+    modules = set(re.findall(r"^([A-Za-z0-9]+) checked [1-9]\d* declarations$",
+                             audit, re.M))
+    needed = {f.stem for f in full.glob("Full*.lean") if f.stem != "FullAudit"} | {"Wiring"}
+    require(needed == modules, "Full-parent audit modules do not match the source list")
+    review = (full / "REVIEW.md").read_text()
+    links = re.findall(r"^\| \[(REC-\d+)\]\(declarations.txt#L(\d+)\)", review, re.M)
+    headers = [(m[1], str(i)) for i, line in enumerate(audit.splitlines(), 1)
+               if (m := re.match(r'^"(REC-\d+)  ', line))]
+    require(links == headers and headers, "Full-parent review links miss the checked declarations")
+    print("14 recursive review links, full-parent evidence links and all three declaration lists checked")
 
 
 def inputs() -> set[str]:
     names = {
-        "blincs/reference/src/lib.rs", "engine/setup.sh",
-        "engine/tests/vectors/flat-1024.proof", "lean/tests/vectors/packed-1024.public",
-        "lean/tests/vectors/pair.batch", "formal/merge.tsv", "formal/unrank.tsv",
+        "blincs/reference/src/lib.rs", "verification/fixtures/full.sha256",
+        "verification/fixtures/flat-1024.proof", "verification/fixtures/flat-1024.public",
+        "formal/merge.tsv", "formal/unrank.tsv",
         "formal/lean-toolchain", "formal/lakefile.toml", "formal/lake-manifest.json",
-        "verification/rust/extract.py", "verification/rust/extraction.toml",
+        "verification/copy-engine.sh", "verification/rust/extract.py", "verification/rust/extraction.toml",
         "verification/rust/proofs/lean-toolchain", "verification/rust/proofs/lakefile.toml",
         "verification/rust/proofs/lake-manifest.json",
     }
     # Include all local Lean imports, even if only an intermediate definition
     # changed. External dependencies are pinned by the Lake manifests.
-    work = list(HERE.glob("Rec*.lean"))
+    work = list(HERE.glob("Rec*.lean")) + list((HERE / "full").glob("Full*.lean"))
     while work:
         source = work.pop()
         for name in re.findall(r"^(?:public |meta |private )*import ([A-Za-z0-9_.]+)",
@@ -99,11 +117,12 @@ def inputs() -> set[str]:
                 names.add(local)
                 work.append(dep)
     sources = subprocess.check_output(
-        ["git", "ls-files", "-z", "--", "engine", "blincs", "lean", "native-blake3", "statement"],
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "engine", "blincs", "native-blake3", "statement"],
         cwd=ROOT, text=True,
     )
     for path in sources.split("\0"):
-        if path.endswith((".rs", ".patch", ".toml", "Cargo.lock")):
+        if path.endswith((".rs", ".toml", "Cargo.lock", ".lean", "LICENSE-APACHE", "LICENSE-MIT")) \
+                and (ROOT / path).is_file():
             names.add(path)
     return names
 

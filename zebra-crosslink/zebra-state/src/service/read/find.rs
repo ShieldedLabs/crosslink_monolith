@@ -28,7 +28,7 @@ use zebra_chain::{
 use crate::{
     constants,
     service::{
-        block_iter::any_ancestor_blocks,
+        block_iter::{any_ancestor_blocks, any_chain_ancestor_iter},
         check::{difficulty::POW_MEDIAN_BLOCK_SPAN, AdjustedDifficulty},
         finalized_state::ZebraDb,
         non_finalized_state::{Chain, NonFinalizedState},
@@ -67,7 +67,12 @@ where
 
 /// Returns the tip block of `chain`.
 /// If there is no chain, returns the tip of `db`.
-pub fn tip_block<C>(chain: Option<C>, db: &ZebraDb) -> Option<Arc<Block>>
+///
+/// Returns an error if primary data is incomplete. An incomplete secondary view returns `None`.
+pub fn tip_block<C>(
+    chain: Option<C>,
+    db: &ZebraDb,
+) -> Result<Option<Arc<Block>>, crate::BlockReadError>
 where
     C: AsRef<Chain>,
 {
@@ -79,7 +84,7 @@ where
     // so it is acceptable to return either tip.
     chain
         .and_then(|chain| chain.as_ref().tip_block().map(|b| b.block.clone()))
-        .or_else(|| db.tip_block())
+        .map_or_else(|| db.tip_block(), |block| Ok(Some(block)))
 }
 
 /// Returns the tip [`Height`] of `chain`.
@@ -145,13 +150,13 @@ where
 
     // # Correctness
     //
-    // It is ok to do this lookup in two different calls. Finalized state updates
-    // can only add overlapping blocks, and hashes are unique.
+    // The database can advance beyond the captured chain while a read is
+    // delayed. A block above the sampled tip has no depth in this view.
 
     let tip = tip_height(chain, db)?;
     let height = height_by_hash(chain, db, hash)?;
 
-    Some(tip.0 - height.0)
+    tip.0.checked_sub(height.0)
 }
 
 /// Returns the location of the block if present in the non-finalized state.
@@ -405,10 +410,13 @@ where
 
     // Now find the start and maximum heights
     let (start_height, max_height) = match intersection_height {
+        Some(intersection_height) if intersection_height >= chain_tip_height => return EMPTY_RANGE,
         // start after the intersection_height, and return max_len hashes or headers
+        // A large limit can exceed the remaining height space. The result is
+        // still bounded by the sampled chain tip below.
         Some(intersection_height) => (
             Height(intersection_height.0 + 1),
-            Height(intersection_height.0 + max_len),
+            Height(intersection_height.0.saturating_add(max_len)),
         ),
         // start at genesis, and return max_len hashes or headers
         None => (Height(0), Height(max_len - 1)),
@@ -693,6 +701,8 @@ pub fn block_sequence(
     let mut seq: Vec<(Height, block::Hash, Arc<Block>)> =
         any_ancestor_blocks(non_finalized_state, db, hi_hash)
             .take(len)
+            // An unreadable finalized block ends the run.
+            .map_while(Result::ok)
             .enumerate()
             .map(|(i, block)| {
                 // The iterator yields exactly one block per height, descending from hi.
@@ -777,7 +787,7 @@ pub fn next_median_time_past(
 
 /// Do a consistency check by checking the finalized tip before and after all other database queries.
 ///
-/// Returns recent blocks in reverse height order from the tip.
+/// Returns recent header times in reverse height order from the tip.
 /// Returns an error if the tip obtained before and after is not the same.
 ///
 /// # Panics
@@ -786,17 +796,19 @@ pub fn next_median_time_past(
 fn best_relevant_chain(
     non_finalized_state: &NonFinalizedState,
     db: &ZebraDb,
-) -> Result<Vec<Arc<Block>>, BoxError> {
+) -> Result<Vec<DateTime<Utc>>, BoxError> {
     let state_tip_before_queries = read::best_tip(non_finalized_state, db).ok_or_else(|| {
         BoxError::from("Zebra's state is empty, wait until it syncs to the chain tip")
     })?;
 
-    let best_relevant_chain =
-        any_ancestor_blocks(non_finalized_state, db, state_tip_before_queries.1);
-    let best_relevant_chain: Vec<_> = best_relevant_chain
-        .into_iter()
-        .take(POW_MEDIAN_BLOCK_SPAN)
-        .collect();
+    let best_relevant_chain = any_chain_ancestor_iter::<block::Header>(
+        non_finalized_state,
+        db,
+        state_tip_before_queries.1,
+    )
+    .take(POW_MEDIAN_BLOCK_SPAN)
+    .map(|header| header.time)
+    .collect::<Vec<_>>();
 
     if best_relevant_chain.is_empty() {
         return Err("missing genesis block, wait until it is committed".into());
@@ -814,22 +826,17 @@ fn best_relevant_chain(
     Ok(best_relevant_chain)
 }
 
-/// Returns the median-time-past for the provided `relevant_chain`.
+/// Returns the median-time-past for the provided header times.
 ///
-/// The `relevant_chain` has blocks in reverse height order.
+/// The `relevant_times` has header times in reverse height order.
 ///
 /// See [`next_median_time_past()`] for details.
-pub(crate) fn calculate_median_time_past(relevant_chain: Vec<Arc<Block>>) -> DateTime32 {
-    let relevant_data: Vec<DateTime<Utc>> = relevant_chain
-        .iter()
-        .map(|block| block.header.time)
-        .collect();
-
+pub(crate) fn calculate_median_time_past(relevant_times: Vec<DateTime<Utc>>) -> DateTime32 {
     // > Define the median-time-past of a block to be the median of the nTime fields of the
     // > preceding PoWMedianBlockSpan blocks (or all preceding blocks if there are fewer than
     // > PoWMedianBlockSpan). The median-time-past of a genesis block is not defined.
     // https://zips.z.cash/protocol/protocol.pdf#blockheader
-    let median_time_past = AdjustedDifficulty::median_time(relevant_data);
+    let median_time_past = AdjustedDifficulty::median_time(relevant_times);
 
     DateTime32::try_from(median_time_past).expect("valid blocks have in-range times")
 }

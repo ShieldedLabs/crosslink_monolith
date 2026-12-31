@@ -3,6 +3,28 @@
 //! `zcash_proofs` contains the zk-SNARK circuits used by Zcash, and the APIs for creating
 //! and verifying proofs.
 //!
+//! ## Scope
+//!
+//! This crate provides:
+//!
+//! - the Sprout circuit ([`circuit::sprout`]);
+//! - the creation and the verification of Sprout proofs ([`sprout`]);
+//! - loaders for the Sapling parameters and the Sprout parameters ([`load_parameters`],
+//!   [`parse_parameters`]);
+//! - a Sapling prover that holds loaded Sapling parameters (`prover::LocalTxProver`);
+//! - the default folder for the parameter files, with functions to download the files
+//!   into this folder.
+//!
+//! The following belong in other crates:
+//!
+//! - the Sapling circuits, with the creation and the verification of Sapling proofs:
+//!   `sapling-crypto`;
+//! - the Orchard circuit, with the creation and the verification of Orchard proofs:
+//!   `orchard`.
+//!
+//! This crate depends on no other crate in this workspace. This crate depends on the
+//! external crate `sapling-crypto`.
+//!
 //! ## Feature flags
 #![doc = document_features::document_features!()]
 //!
@@ -12,8 +34,8 @@
 // Catch documentation errors caused by code changes.
 #![deny(rustdoc::broken_intra_doc_links)]
 
-use bellman::groth16::{PreparedVerifyingKey, VerifyingKey, prepare_verifying_key};
 use bls12_381::Bls12;
+use groth16::{PreparedVerifyingKey, VerifyingKey, prepare_verifying_key};
 use sapling::circuit::{
     OutputParameters, PreparedOutputVerifyingKey, PreparedSpendVerifyingKey, SpendParameters,
 };
@@ -346,7 +368,7 @@ pub fn load_parameters(
 ///
 /// This function will panic if it encounters unparsable data.
 ///
-/// [`groth16::Parameters::write`]: bellman::groth16::Parameters::write
+/// [`groth16::Parameters::write`]: groth16::Parameters::write
 pub fn parse_parameters<R: io::Read>(
     spend_fs: R,
     output_fs: R,

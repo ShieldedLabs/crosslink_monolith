@@ -12,7 +12,7 @@ mkdir -- "$1"
 work=$(realpath "$1")
 pinned() {
     (cd "$fixtures"
-     head -6 "$root/engine/measurements/blake3/full.sha256" | sha256sum --quiet -c -
+     head -6 "$root/verification/fixtures/full.sha256" | sha256sum --quiet -c -
      sha256sum --quiet -c "$here/../small.sha256" "$here/../v4.sha256")
 }
 if [[ $# == 2 ]]; then
@@ -30,7 +30,7 @@ git -C "$root/.." archive --format=tar "$rev" -- \
     tar -xf - -C "$work/source"
 snapshot="$work/source/pq-fat-pointer"
 cd "$snapshot/engine"
-LEANVM_SOURCE="file://$root/engine/upstream" bash setup.sh
+bash setup.sh
 sha256sum --quiet -c "$here/engine.sha256"
 cp "$here/../fixtures/vectors.rs" src/flat/vectors.rs
 printf '\npub mod vectors;\n' >> src/flat/mod.rs

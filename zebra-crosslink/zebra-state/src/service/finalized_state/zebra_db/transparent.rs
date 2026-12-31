@@ -1,7 +1,8 @@
 //! Provides high-level access to database:
 //! - unspent [`transparent::Output`]s (UTXOs),
-//! - spent [`transparent::Output`]s, and
-//! - transparent address indexes.
+//! - spent [`transparent::Output`]s,
+//! - transparent address indexes, and
+//! - the post-quantum (PQ) key index, in [`pq_index`].
 //!
 //! This module makes sure that:
 //! - all disk writes happen inside a RocksDB transaction, and
@@ -24,7 +25,7 @@ use zebra_chain::{
     block::Height,
     parameters::Network,
     transaction::{self, Transaction},
-    transparent::{self, Input},
+    transparent,
 };
 
 use crate::{
@@ -35,7 +36,7 @@ use crate::{
             transparent::{
                 AddressBalanceLocation, AddressBalanceLocationChange, AddressBalanceLocationInner,
                 AddressBalanceLocationUpdates, AddressLocation, AddressTransaction,
-                AddressUnspentOutput, OutputLocation,
+                AddressUnspentOutput, OutputLocation, PqKeyBalanceLocationUpdates, StoredCoin,
             },
             TransactionLocation,
         },
@@ -45,6 +46,10 @@ use crate::{
 };
 
 use super::super::TypedColumnFamily;
+
+pub(crate) mod pq_index;
+
+pub use pq_index::BALANCE_BY_PQ_KEY;
 
 /// The name of the transaction hash by spent outpoints column family.
 pub const TX_LOC_BY_SPENT_OUT_LOC: &str = "tx_loc_by_spent_out_loc";
@@ -174,84 +179,92 @@ impl ZebraDb {
     ) -> Option<transparent::OrderedUtxo> {
         let utxo_by_out_loc = self.db.cf_handle("utxo_by_out_loc").unwrap();
 
-        let output = self.db.zs_get(&utxo_by_out_loc, &output_location)?;
+        let coin: StoredCoin = self.db.zs_get(&utxo_by_out_loc, &output_location)?;
 
-        let utxo = transparent::OrderedUtxo::new(
-            output,
-            output_location.height(),
-            output_location.transaction_index().as_usize(),
-        );
-
-        Some(utxo)
+        Some(coin.into_ordered_utxo(output_location))
     }
 
-    /// Returns the unspent transparent outputs for a [`transparent::Address`],
-    /// if they are in the finalized state.
+    /// Returns the unspent transparent outputs for a [`transparent::Address`] in the finalized
+    /// chain `query_height_range`, at most `limit` of them.
+    ///
+    /// If the address has no finalized UTXOs, or the `query_height_range` is totally outside
+    /// the finalized block range, returns an empty list.
     pub fn address_utxos(
         &self,
         address: &transparent::Address,
+        query_height_range: RangeInclusive<Height>,
+        limit: Option<usize>,
     ) -> BTreeMap<OutputLocation, transparent::Output> {
+        let output_locations =
+            self.address_unspent_output_locations(address, query_height_range, limit);
+
+        self.utxos_by_locations(output_locations)
+    }
+
+    /// Returns the unspent output locations for a [`transparent::Address`] in the finalized
+    /// chain `query_height_range`, at most `limit` of them.
+    fn address_unspent_output_locations(
+        &self,
+        address: &transparent::Address,
+        query_height_range: RangeInclusive<Height>,
+        limit: Option<usize>,
+    ) -> BTreeSet<OutputLocation> {
         let address_location = match self.address_location(address) {
             Some(address_location) => address_location,
-            None => return BTreeMap::new(),
+            None => return BTreeSet::new(),
         };
 
-        let output_locations = self.address_utxo_locations(address_location);
+        // Skip this address if its first UTXO is after the end height.
+        if address_location.height() > *query_height_range.end() {
+            return BTreeSet::new();
+        }
 
+        self.address_utxo_locations(address_location, query_height_range, limit)
+            .iter()
+            .map(|addr_out_loc| addr_out_loc.unspent_output_location())
+            .collect()
+    }
+
+    /// Returns the outputs at `output_locations`.
+    fn utxos_by_locations(
+        &self,
+        output_locations: BTreeSet<OutputLocation>,
+    ) -> BTreeMap<OutputLocation, transparent::Output> {
         // Ignore any outputs spent by blocks committed during this query
         output_locations
-            .iter()
-            .filter_map(|&addr_out_loc| {
+            .into_iter()
+            .filter_map(|output_location| {
                 Some((
-                    addr_out_loc.unspent_output_location(),
-                    self.utxo_by_location(addr_out_loc.unspent_output_location())?
-                        .utxo
-                        .output,
+                    output_location,
+                    self.utxo_by_location(output_location)?.utxo.output,
                 ))
             })
             .collect()
     }
 
-    /// Returns the unspent transparent output locations for a [`transparent::Address`],
-    /// if they are in the finalized state.
+    /// Returns the unspent transparent output locations for a [`transparent::Address`] in the
+    /// finalized chain `query_height_range`, at most `limit` of them.
     pub fn address_utxo_locations(
         &self,
         address_location: AddressLocation,
+        query_height_range: RangeInclusive<Height>,
+        limit: Option<usize>,
     ) -> BTreeSet<AddressUnspentOutput> {
         let utxo_loc_by_transparent_addr_loc = self
             .db
             .cf_handle("utxo_loc_by_transparent_addr_loc")
             .unwrap();
 
-        // Manually fetch the entire addresses' UTXO locations
-        let mut addr_unspent_outputs = BTreeSet::new();
+        // A potentially invalid key representing the first UTXO sent to the address,
+        // or the query start height.
+        let unspent_output_range =
+            AddressUnspentOutput::address_iterator_range(address_location, query_height_range);
 
-        // An invalid key representing the minimum possible output
-        let mut unspent_output = AddressUnspentOutput::address_iterator_start(address_location);
-
-        loop {
-            // Seek to a valid entry for this address, or the first entry for the next address
-            unspent_output = match self
-                .db
-                .zs_next_key_value_from(&utxo_loc_by_transparent_addr_loc, &unspent_output)
-            {
-                Some((unspent_output, ())) => unspent_output,
-                // We're finished with the final address in the column family
-                None => break,
-            };
-
-            // We found the next address, so we're finished with this address
-            if unspent_output.address_location() != address_location {
-                break;
-            }
-
-            addr_unspent_outputs.insert(unspent_output);
-
-            // A potentially invalid key representing the next possible output
-            unspent_output.address_iterator_next();
-        }
-
-        addr_unspent_outputs
+        self.db
+            .zs_forward_range_iter(&utxo_loc_by_transparent_addr_loc, unspent_output_range)
+            .map(|(unspent_output, ())| unspent_output)
+            .take(limit.unwrap_or(usize::MAX))
+            .collect()
     }
 
     /// Returns the transaction hash for an [`TransactionLocation`].
@@ -263,7 +276,7 @@ impl ZebraDb {
     }
 
     /// Returns the transaction IDs that sent or received funds to `address`,
-    /// in the finalized chain `query_height_range`.
+    /// in the finalized chain `query_height_range`, at most `limit` of them.
     ///
     /// If address has no finalized sends or receives,
     /// or the `query_height_range` is totally outside the finalized block range,
@@ -272,10 +285,24 @@ impl ZebraDb {
         &self,
         address: &transparent::Address,
         query_height_range: RangeInclusive<Height>,
+        limit: Option<usize>,
     ) -> BTreeMap<TransactionLocation, transaction::Hash> {
+        let transaction_locations = self.address_tx_locations(address, query_height_range, limit);
+
+        self.tx_ids_by_locations(transaction_locations)
+    }
+
+    /// Returns the locations of transactions that sent or received funds to `address`,
+    /// in the finalized chain `query_height_range`, at most `limit` of them.
+    fn address_tx_locations(
+        &self,
+        address: &transparent::Address,
+        query_height_range: RangeInclusive<Height>,
+        limit: Option<usize>,
+    ) -> BTreeSet<TransactionLocation> {
         let address_location = match self.address_location(address) {
             Some(address_location) => address_location,
-            None => return BTreeMap::new(),
+            None => return BTreeSet::new(),
         };
 
         // Skip this address if it was first used after the end height.
@@ -283,18 +310,26 @@ impl ZebraDb {
         // The address location is the output location of the first UTXO sent to the address,
         // and addresses can not spend funds until they receive their first UTXO.
         if address_location.height() > *query_height_range.end() {
-            return BTreeMap::new();
+            return BTreeSet::new();
         }
 
-        let transaction_locations =
-            self.address_transaction_locations(address_location, query_height_range);
-
-        transaction_locations
+        self.address_transaction_locations(address_location, query_height_range, limit)
             .iter()
-            .map(|&tx_loc| {
+            .map(|tx_loc| tx_loc.transaction_location())
+            .collect()
+    }
+
+    /// Returns the transaction IDs at `transaction_locations`.
+    fn tx_ids_by_locations(
+        &self,
+        transaction_locations: BTreeSet<TransactionLocation>,
+    ) -> BTreeMap<TransactionLocation, transaction::Hash> {
+        transaction_locations
+            .into_iter()
+            .map(|tx_loc| {
                 (
-                    tx_loc.transaction_location(),
-                    self.tx_id_by_location(tx_loc.transaction_location())
+                    tx_loc,
+                    self.tx_id_by_location(tx_loc)
                         .expect("transactions whose locations are stored must exist"),
                 )
             })
@@ -302,11 +337,12 @@ impl ZebraDb {
     }
 
     /// Returns the locations of any transactions that sent or received from a [`transparent::Address`],
-    /// if they are in the finalized state.
+    /// in the finalized chain `query_height_range`, at most `limit` of them.
     pub fn address_transaction_locations(
         &self,
         address_location: AddressLocation,
         query_height_range: RangeInclusive<Height>,
+        limit: Option<usize>,
     ) -> BTreeSet<AddressTransaction> {
         let tx_loc_by_transparent_addr_loc =
             self.db.cf_handle("tx_loc_by_transparent_addr_loc").unwrap();
@@ -319,6 +355,7 @@ impl ZebraDb {
         self.db
             .zs_forward_range_iter(&tx_loc_by_transparent_addr_loc, transaction_location_range)
             .map(|(tx_loc, ())| tx_loc)
+            .take(limit.unwrap_or(usize::MAX))
             .collect()
     }
 
@@ -338,25 +375,35 @@ impl ZebraDb {
         &self,
         addresses: &HashSet<transparent::Address>,
     ) -> (Amount<NonNegative>, u64) {
-        let balance: amount::Result<(Amount<NonNegative>, u64)> = addresses
-            .iter()
-            .filter_map(|address| self.address_balance(address))
-            .try_fold(
-                (Amount::zero(), 0),
-                |(a_balance, a_received): (Amount<NonNegative>, u64), (b_balance, b_received)| {
-                    let received = a_received.saturating_add(b_received);
-                    Ok(((a_balance + b_balance)?, received))
-                },
-            );
-
-        balance.expect(
+        self.try_partial_finalized_transparent_balance(addresses)
+            .expect(
             "unexpected amount overflow: value balances are valid, so partial sum should be valid",
         )
     }
 
-    /// Returns the UTXOs for `addresses` in the finalized chain.
+    /// Returns the total transparent balance and received balance for `addresses` in the
+    /// finalized chain, or an error if the balances add up to more than `MAX_MONEY`.
+    ///
+    /// The total can only exceed `MAX_MONEY` if a block commit changed some of the balances
+    /// during the read, so callers should check the finalized tip and retry.
+    pub(crate) fn try_partial_finalized_transparent_balance(
+        &self,
+        addresses: &HashSet<transparent::Address>,
+    ) -> amount::Result<(Amount<NonNegative>, u64)> {
+        try_sum_balances(
+            addresses
+                .iter()
+                .filter_map(|address| self.address_balance(address)),
+        )
+    }
+
+    /// Returns the UTXOs for `addresses` in the finalized chain `query_height_range`,
+    /// at most `limit` of them in total, the first in chain order.
     ///
     /// If none of the addresses has finalized UTXOs, returns an empty list.
+    ///
+    /// Scanning each address up to `limit` is enough: the first `limit` UTXOs across all
+    /// addresses can only contain UTXOs that are among the first `limit` for their own address.
     ///
     /// # Correctness
     ///
@@ -370,15 +417,27 @@ impl ZebraDb {
     pub fn partial_finalized_address_utxos(
         &self,
         addresses: &HashSet<transparent::Address>,
+        query_height_range: RangeInclusive<Height>,
+        limit: Option<usize>,
     ) -> BTreeMap<OutputLocation, transparent::Output> {
-        addresses
-            .iter()
-            .flat_map(|address| self.address_utxos(address))
-            .collect()
+        // Truncate the locations before looking up outputs, so the lookups are bounded by
+        // `limit` across all addresses.
+        let mut output_locations = BTreeSet::new();
+        for address in addresses {
+            output_locations.extend(self.address_unspent_output_locations(
+                address,
+                query_height_range.clone(),
+                limit,
+            ));
+            truncate_to_limit(&mut output_locations, limit);
+        }
+
+        self.utxos_by_locations(output_locations)
     }
 
     /// Returns the transaction IDs that sent or received funds to `addresses`,
-    /// in the finalized chain `query_height_range`.
+    /// in the finalized chain `query_height_range`, at most `limit` of them in total,
+    /// the first in chain order.
     ///
     /// If none of the addresses has finalized sends or receives,
     /// or the `query_height_range` is totally outside the finalized block range,
@@ -402,11 +461,48 @@ impl ZebraDb {
         &self,
         addresses: &HashSet<transparent::Address>,
         query_height_range: RangeInclusive<Height>,
+        limit: Option<usize>,
     ) -> BTreeMap<TransactionLocation, transaction::Hash> {
-        addresses
-            .iter()
-            .flat_map(|address| self.address_tx_ids(address, query_height_range.clone()))
-            .collect()
+        // Truncate the locations before looking up hashes, so the lookups are bounded by
+        // `limit` across all addresses.
+        let mut transaction_locations = BTreeSet::new();
+        for address in addresses {
+            transaction_locations.extend(self.address_tx_locations(
+                address,
+                query_height_range.clone(),
+                limit,
+            ));
+            truncate_to_limit(&mut transaction_locations, limit);
+        }
+
+        self.tx_ids_by_locations(transaction_locations)
+    }
+}
+
+/// Returns the total of finalized `balances` and received totals, or an error if the balances
+/// add up to more than `MAX_MONEY`.
+///
+/// The received total saturates at `u64::MAX`, because coins sent back to the same address or
+/// key count again each time.
+fn try_sum_balances(
+    balances: impl IntoIterator<Item = (Amount<NonNegative>, u64)>,
+) -> amount::Result<(Amount<NonNegative>, u64)> {
+    balances.into_iter().try_fold(
+        (Amount::zero(), 0),
+        |(a_balance, a_received): (Amount<NonNegative>, u64), (b_balance, b_received)| {
+            let received = a_received.saturating_add(b_received);
+            Ok(((a_balance + b_balance)?, received))
+        },
+    )
+}
+
+/// Drops the last entries of `set` until it has at most `limit`, so memory and lookups stay
+/// bounded by the limit across all addresses or keys, not just per address or key.
+fn truncate_to_limit<T: Ord>(set: &mut BTreeSet<T>, limit: Option<usize>) {
+    if let Some(limit) = limit {
+        while set.len() > limit {
+            set.pop_last();
+        }
     }
 }
 
@@ -414,8 +510,9 @@ impl DiskWriteBatch {
     /// Prepare a database batch containing `finalized.block`'s transparent transaction indexes,
     /// and return it (without actually writing anything).
     ///
-    /// If this method returns an error, it will be propagated,
-    /// and the batch should not be written to the database.
+    /// The indexes are the address index, the spender index, and the post-quantum (PQ) key
+    /// index. `address_balances` and `pq_key_balances` hold the balances of the addresses and
+    /// PQ keys that the block changes, before the block.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_transparent_transaction_batch(
         &mut self,
@@ -430,6 +527,7 @@ impl DiskWriteBatch {
             OutputLocation,
         >,
         mut address_balances: AddressBalanceLocationUpdates,
+        pq_key_balances: PqKeyBalanceLocationUpdates,
     ) {
         let db = &zebra_db.db;
         let FinalizedBlock { block, height, .. } = finalized;
@@ -479,6 +577,17 @@ impl DiskWriteBatch {
         }
 
         self.prepare_transparent_balances_batch(db, address_balances);
+
+        // Index the PQ coins this block creates and spends, by key.
+        self.prepare_pq_key_index_batch(
+            db,
+            *height,
+            &block.transactions,
+            new_outputs_by_out_loc,
+            spent_utxos_by_outpoint,
+            spent_utxos_by_out_loc,
+            pq_key_balances,
+        );
     }
 
     /// Update `address_balances` in memory for the transparent transfers in `transactions`,
@@ -515,8 +624,8 @@ impl DiskWriteBatch {
         ) {
             for (tx_index, transaction) in transactions.iter().enumerate() {
                 // Debit transparent inputs first. Coinbase inputs have no outpoint, so
-                // `filter_map(Input::outpoint)` skips them.
-                for spent_outpoint in transaction.inputs().iter().filter_map(Input::outpoint) {
+                // `spent_outpoints()` skips them. Post-quantum coins have no address.
+                for spent_outpoint in transaction.spent_outpoints() {
                     let spent_utxo = spent_utxos_by_outpoint
                         .get(&spent_outpoint)
                         .expect("spent outpoint must already be resolved");
@@ -633,10 +742,11 @@ impl DiskWriteBatch {
                 self.zs_insert(&tx_loc_by_transparent_addr_loc, address_transaction, ());
             }
 
-            // Use the OutputLocation to store a copy of the new Output in the database.
+            // Use the OutputLocation to store a copy of the new Output in the database, with
+            // the lock of a post-quantum coin.
             // (For performance reasons, we don't want to deserialize the whole transaction
             // to get an output.)
-            self.zs_insert(&utxo_by_out_loc, new_output_location, unspent_output);
+            self.zs_insert(&utxo_by_out_loc, new_output_location, utxo);
         }
     }
 
@@ -729,10 +839,11 @@ impl DiskWriteBatch {
         let tx_loc_by_transparent_addr_loc =
             db.cf_handle("tx_loc_by_transparent_addr_loc").unwrap();
 
-        // Index the transparent addresses that spent in this transaction.
+        // Index the transparent addresses that spent in this transaction, and the spenders of
+        // its legacy and post-quantum inputs. Post-quantum coins have no address.
         //
         // Coinbase inputs represent new coins, so there are no UTXOs to mark as spent.
-        for spent_outpoint in transaction.inputs().iter().filter_map(Input::outpoint) {
+        for spent_outpoint in transaction.spent_outpoints() {
             let spent_utxo = spent_utxos_by_outpoint
                 .get(&spent_outpoint)
                 .expect("unexpected missing spent output");

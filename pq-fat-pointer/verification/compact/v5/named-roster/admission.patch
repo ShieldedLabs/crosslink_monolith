@@ -1,0 +1,296 @@
+--- a/PilotDecoded.lean
++++ b/PilotDecoded.lean
+@@ -21,9 +21,9 @@
+   unfold selected
+   infer_instance
+ def u64 (b : List UInt8) (j : Nat) : Nat := u32 b j + 4294967296 * u32 b (j + 4)
+-def stake (p : List UInt8) (i : Nat) : Nat := u64 p (56 * i + 48)
+-def sameKey (p : List UInt8) (i j : Nat) : Prop :=
+-  ∀ k < 48, byte p (56 * i + k) = byte p (56 * j + k)
++def stake (p : List UInt8) (i : Nat) : Nat := u64 p (88 * i + 48)
++def sameFinalizer (p : List UInt8) (i j : Nat) : Prop :=
++  ∀ k, 56 ≤ k → k < 88 → byte p (88 * i + k) = byte p (88 * j + k)
+ def signed (s p : List UInt8) (n : Nat) : Nat :=
+   ∑ i ∈ Finset.range n, if selected s i then stake p i else 0
+ def total (p : List UInt8) (n : Nat) : Nat := ∑ i ∈ Finset.range n, stake p i
+@@ -37,8 +37,8 @@
+   s.length = 238 ∧ p.length ≤ 1048576 ∧
+   (∃ j < 8, byte s (64 + j) ≠ 0) ∧ byte s 75 ≥ 128 ∧
+   0 < n ∧ n ≤ 1024 ∧ (∀ i, n ≤ i → i < 1024 → ¬ selected s i) ∧
+-  (∀ i < n, stake p i ≠ 0) ∧ (∀ i < n, ∀ j < i, ¬ sameKey p i j) ∧
++  (∀ i < n, stake p i ≠ 0) ∧ (∀ i < n, ∀ j < i, ¬ sameFinalizer p i j) ∧
+   3 * signed s p n > 2 * total p n ∧
+-  used = 56 * n + 80 * count s n ∧ used ≤ p.length
++  used = 88 * n + 80 * count s n ∧ used ≤ p.length
+
+ end Pilot
+--- a/Pilot/Read.lean
++++ b/Pilot/Read.lean
+@@ -35,8 +35,8 @@
+
+ theorem stake_lt (s : List UInt8) (i : Nat) : stake s i < 18446744073709551616 := by
+   unfold stake u64
+-  have := u32_lt s (56 * i + 48)
+-  have := u32_lt s (56 * i + 48 + 4)
++  have := u32_lt s (88 * i + 48)
++  have := u32_lt s (88 * i + 48 + 4)
+   omega
+
+ theorem u16_at_spec (s : Slice U8) (i : Usize) (h : i.val + 1 < s.val.length) :
+@@ -69,7 +69,7 @@
+   simp only [u32, hr, ha, high, low, hj]
+
+ theorem stake_spec (p : Slice U8) (i : Usize) (hi : i.val < 1024)
+-    (hp : 56 * i.val + 56 ≤ p.val.length) :
++    (hp : 88 * i.val + 88 ≤ p.val.length) :
+     RustRoster.stake p i ⦃ r => r.val = stake (bytes p) i.val ⦄ := by
+   unfold RustRoster.stake
+   step as ⟨base, hb⟩
+--- a/Pilot/Rows.lean
++++ b/Pilot/Rows.lean
+@@ -5,8 +5,8 @@
+ /-!
+ # Roster rows
+
+-Compare all 48 bytes of each key with every preceding key. Neither the
+-well-formedness of stakes nor key uniqueness depends on signer selection.
++Compare the 32-byte finalizer name at the end of each row with every
++preceding name. Check positive stake and distinct names for all rows.
+ The postconditions cover early returns and the successful full scans.
+ -/
+
+@@ -15,13 +15,13 @@
+ namespace RustPilot
+ set_option maxHeartbeats 1000000
+
+-private theorem same_key_loop_spec (p : Slice U8) (i j k : Usize)
+-    (hi : i.val < 1024) (hj : j.val < i.val) (hp : 56 * i.val + 56 ≤ p.val.length) :
+-    RustRoster.same_key_loop p i j k ⦃ b => (b = true ↔ ∀ r, k.val ≤ r → r < 48 →
+-        byte (bytes p) (56 * i.val + r) = byte (bytes p) (56 * j.val + r)) ⦄ := by
+-  unfold RustRoster.same_key_loop
++private theorem same_finalizer_loop_spec (p : Slice U8) (i j k : Usize)
++    (hi : i.val < 1024) (hj : j.val < i.val) (hp : 88 * i.val + 88 ≤ p.val.length) :
++    RustRoster.same_finalizer_loop p i j k ⦃ b => (b = true ↔ ∀ r, k.val ≤ r → r < 88 →
++        byte (bytes p) (88 * i.val + r) = byte (bytes p) (88 * j.val + r)) ⦄ := by
++  unfold RustRoster.same_finalizer_loop
+   split
+-  · have hk : k.val < 48 := by scalar_tac
++  · have hk : k.val < 88 := by scalar_tac
+     step as ⟨x, hx⟩
+     step as ⟨u, hu⟩
+     step as ⟨a, ha⟩
+@@ -29,7 +29,7 @@
+     step as ⟨v, hv⟩
+     step as ⟨b, hb⟩
+     have eq : a = b ↔
+-        byte (bytes p) (56 * i.val + k.val) = byte (bytes p) (56 * j.val + k.val) := by
++        byte (bytes p) (88 * i.val + k.val) = byte (bytes p) (88 * j.val + k.val) := by
+       rw [byte_eq _ _ (by omega), byte_eq _ _ (by omega)]
+       constructor
+       · intro e
+@@ -45,7 +45,7 @@
+     · rename_i same
+       have e := eq.mp (UScalar.eq_of_val_eq (by simpa using same))
+       step as ⟨next, hnext⟩
+-      apply spec_mono (same_key_loop_spec p i j next hi hj hp)
++      apply spec_mono (same_finalizer_loop_spec p i j next hi hj hp)
+       intro ok ih
+       rw [ih]
+       constructor
+@@ -54,28 +54,28 @@
+         · exact he.symm ▸ e
+         · exact h r (by omega) hr'
+       · exact fun h r hr => h r (by omega)
+-  · have hk : 48 ≤ k.val := by scalar_tac
++  · have hk : 88 ≤ k.val := by scalar_tac
+     simp only [spec_ok, true_iff]
+     intro r hr hr'
+     omega
+-termination_by 48 - k.val
++termination_by 88 - k.val
+ decreasing_by scalar_decr_tac
+
+-theorem same_key_spec (p : Slice U8) (i j : Usize)
+-    (hi : i.val < 1024) (hj : j.val < i.val) (hp : 56 * i.val + 56 ≤ p.val.length) :
+-    RustRoster.same_key p i j ⦃ b => (b = true ↔ sameKey (bytes p) i.val j.val) ⦄ := by
+-  apply spec_mono (same_key_loop_spec p i j 0#usize hi hj hp)
++theorem same_finalizer_spec (p : Slice U8) (i j : Usize)
++    (hi : i.val < 1024) (hj : j.val < i.val) (hp : 88 * i.val + 88 ≤ p.val.length) :
++    RustRoster.same_finalizer p i j ⦃ b => (b = true ↔ sameFinalizer (bytes p) i.val j.val) ⦄ := by
++  apply spec_mono (same_finalizer_loop_spec p i j 56#usize hi hj hp)
+   intro b h
+-  simpa [sameKey] using h
++  simpa [sameFinalizer] using h
+
+-private theorem fresh_key_loop_spec (p : Slice U8) (i j : Usize)
+-    (hi : i.val < 1024) (hp : 56 * i.val + 56 ≤ p.val.length) :
+-    RustRoster.fresh_key_loop p i j ⦃ b => (b = true ↔
+-      ∀ r, j.val ≤ r → r < i.val → ¬ sameKey (bytes p) i.val r) ⦄ := by
+-  unfold RustRoster.fresh_key_loop
++private theorem fresh_finalizer_loop_spec (p : Slice U8) (i j : Usize)
++    (hi : i.val < 1024) (hp : 88 * i.val + 88 ≤ p.val.length) :
++    RustRoster.fresh_finalizer_loop p i j ⦃ b => (b = true ↔
++      ∀ r, j.val ≤ r → r < i.val → ¬ sameFinalizer (bytes p) i.val r) ⦄ := by
++  unfold RustRoster.fresh_finalizer_loop
+   split
+   · have hj : j.val < i.val := by scalar_tac
+-    apply spec_bind (same_key_spec p i j hi hj hp)
++    apply spec_bind (same_finalizer_spec p i j hi hj hp)
+     intro same eq
+     split
+     · rename_i dupe
+@@ -84,7 +84,7 @@
+     · rename_i fresh
+       have hne := mt eq.mpr fresh
+       step as ⟨next, hnext⟩
+-      apply spec_mono (fresh_key_loop_spec p i next hi hp)
++      apply spec_mono (fresh_finalizer_loop_spec p i next hi hp)
+       intro ok ih
+       rw [ih]
+       constructor
+@@ -100,19 +100,19 @@
+ termination_by i.val - j.val
+ decreasing_by scalar_decr_tac
+
+-theorem fresh_key_spec (p : Slice U8) (i : Usize)
+-    (hi : i.val < 1024) (hp : 56 * i.val + 56 ≤ p.val.length) :
+-    RustRoster.fresh_key p i ⦃ b => (b = true ↔
+-        ∀ j < i.val, ¬ sameKey (bytes p) i.val j) ⦄ := by
+-  apply spec_mono (fresh_key_loop_spec p i 0#usize hi hp)
++theorem fresh_finalizer_spec (p : Slice U8) (i : Usize)
++    (hi : i.val < 1024) (hp : 88 * i.val + 88 ≤ p.val.length) :
++    RustRoster.fresh_finalizer p i ⦃ b => (b = true ↔
++        ∀ j < i.val, ¬ sameFinalizer (bytes p) i.val j) ⦄ := by
++  apply spec_mono (fresh_finalizer_loop_spec p i 0#usize hi hp)
+   intro b h
+   simpa using h
+
+ private theorem valid_rows_loop_spec (p : Slice U8) (n i : Usize)
+-    (hn : n.val ≤ 1024) (hp : 56 * n.val ≤ p.val.length) :
++    (hn : n.val ≤ 1024) (hp : 88 * n.val ≤ p.val.length) :
+     RustRoster.valid_rows_loop p n i ⦃ b => (b = true ↔
+       ∀ r, i.val ≤ r → r < n.val → stake (bytes p) r ≠ 0 ∧
+-        ∀ j < r, ¬ sameKey (bytes p) r j) ⦄ := by
++        ∀ j < r, ¬ sameFinalizer (bytes p) r j) ⦄ := by
+   unfold RustRoster.valid_rows_loop
+   split
+   · have hi : i.val < n.val := by scalar_tac
+@@ -126,7 +126,7 @@
+     · rename_i pos
+       have nz : stake (bytes p) i.val ≠ 0 :=
+         fun h => pos (UScalar.eq_of_val_eq (hw.trans h))
+-      apply spec_bind (fresh_key_spec p i (by omega) (by omega))
++      apply spec_bind (fresh_finalizer_spec p i (by omega) (by omega))
+       intro fresh hf
+       split
+       · rename_i hfresh
+@@ -152,12 +152,12 @@
+ decreasing_by scalar_decr_tac
+
+ /-- The two row checks are equivalent to positive stake and pairwise
+-    distinct public keys across the whole roster, including non-signers. -/
++    distinct finalizer names across the whole roster, including non-signers. -/
+ theorem valid_rows_spec (p : Slice U8) (n : Usize)
+-    (hn : n.val ≤ 1024) (hp : 56 * n.val ≤ p.val.length) :
++    (hn : n.val ≤ 1024) (hp : 88 * n.val ≤ p.val.length) :
+     RustRoster.valid_rows p n ⦃ b => (b = true ↔
+        ((∀ i < n.val, stake (bytes p) i ≠ 0) ∧
+-        ∀ i < n.val, ∀ j < i, ¬ sameKey (bytes p) i j)) ⦄ := by
++        ∀ i < n.val, ∀ j < i, ¬ sameFinalizer (bytes p) i j)) ⦄ := by
+   apply spec_mono (valid_rows_loop_spec p n 0#usize hn hp)
+   intro b h
+   rw [h]
+--- a/Pilot/Tally.lean
++++ b/Pilot/Tally.lean
+@@ -24,7 +24,7 @@
+
+ set_option maxHeartbeats 1000000 in
+ theorem tally_loop_spec (s p : Slice U8) (n : Usize)
+-    (hs : s.val.length = 238) (hn : n.val ≤ 1024) (hp : 56 * n.val ≤ p.val.length)
++    (hs : s.val.length = 238) (hn : n.val ≤ 1024) (hp : 88 * n.val ≤ p.val.length)
+     (t a : U128) (c i : Usize) (hi : i.val ≤ n.val)
+     (ht : t.val = total (bytes p) i.val)
+     (ha : a.val = signed (bytes s) (bytes p) i.val)
+@@ -69,7 +69,7 @@
+ decreasing_by all_goals scalar_decr_tac
+
+ theorem tally_spec (s p : Slice U8) (n : Usize)
+-    (hs : s.val.length = 238) (hn : n.val ≤ 1024) (hp : 56 * n.val ≤ p.val.length) :
++    (hs : s.val.length = 238) (hn : n.val ≤ 1024) (hp : 88 * n.val ≤ p.val.length) :
+     RustRoster.tally s p n ⦃ x y z =>
+       x.val = total (bytes p) n.val ∧
+       y.val = signed (bytes s) (bytes p) n.val ∧
+--- a/Pilot.lean
++++ b/Pilot.lean
+@@ -82,7 +82,7 @@
+     obtain ⟨_, hplen, _, _, _, _, _, _, _, _, hk, hlen⟩ := had
+     rw [bytes_length] at hlen
+     omega
+-  have hp' : 56 * n.val ≤ p.val.length := by scalar_tac
++  have hp' : 88 * n.val ≤ p.val.length := by scalar_tac
+   apply spec_bind (clean_tail_spec s n hs)
+   intro clean hcl
+   split
+@@ -102,8 +102,8 @@
+     intro k had
+     unfold Admits at had
+     rw [n_eq] at had
+-    obtain ⟨_, _, _, _, _, _, _, weights, keys, _⟩ := had
+-    exact h (hv.mpr ⟨weights, keys⟩)
++    obtain ⟨_, _, _, _, _, _, _, weights, names, _⟩ := had
++    exact h (hv.mpr ⟨weights, names⟩)
+   rename_i h
+   obtain ⟨hw, hk⟩ := hv.mp h
+   apply spec_bind (tally_spec s p n hs hn' hp')
+@@ -122,7 +122,7 @@
+   have hq : 3 * signed (bytes s) (bytes p) n.val > 2 * total (bytes p) n.val := by scalar_tac
+   step as ⟨hints, hhints⟩
+   step as ⟨used, hu⟩
+-  have heq : used.val = 56 * n.val + 80 * count (bytes s) n.val := by omega
++  have heq : used.val = 88 * n.val + 80 * count (bytes s) n.val := by omega
+   split
+   · have h : p.val.length < used.val := by scalar_tac
+     apply reject
+@@ -174,9 +174,9 @@
+ theorem prefix_len_bounds (s p : Slice U8) :
+     RustRoster.prefix_len s p ⦃ r =>
+       r.val = 0 ∨
+-      (136 ≤ r.val ∧ r.val ≤ 139264 ∧ r.val ≤ p.val.length ∧
++      (168 ≤ r.val ∧ r.val ≤ 172032 ∧ r.val ≤ p.val.length ∧
+        ∃ rows hints : List UInt8,
+-         rows.length = 56 * u16 (bytes s) 76 ∧
++         rows.length = 88 * u16 (bytes s) 76 ∧
+          hints.length = 80 * count (bytes s) (u16 (bytes s) 76) ∧
+          r.val = rows.length + hints.length ∧
+          bytes p = rows ++ hints ++ (bytes p).drop r.val ∧
+@@ -194,9 +194,9 @@
+     have := zero_voters (bytes s) (bytes p) n none
+     omega
+   have hbound := (totals_bound (bytes s) (bytes p) n).2.2
+-  let rows := ((bytes p).take r.val).take (56 * n)
+-  let hints := ((bytes p).take r.val).drop (56 * n)
+-  have hrows : rows.length = 56 * n := by
++  let rows := ((bytes p).take r.val).take (88 * n)
++  let hints := ((bytes p).take r.val).drop (88 * n)
++  have hrows : rows.length = 88 * n := by
+     simp only [rows, List.length_take]
+     omega
+   have hhints : hints.length = 80 * count (bytes s) n := by
+@@ -269,7 +269,7 @@
+ def partition (s p : List UInt8) (used : Nat) :
+     Option (List UInt8 × List UInt8 × List UInt8) :=
+   if used = 0 then none else
+-    let width := 56 * u16 s 76
++    let width := 88 * u16 s 76
+     some ((p.take used).take width, (p.take used).drop width, p.drop used)
+
+ /-- A correct offset is sufficient to justify both Rust slice operations.
+@@ -294,7 +294,7 @@
+   intro i hi
+   have size : i.val = u16 (bytes s) 76 := by simpa using hi
+   step as ⟨width, product⟩
+-  have cut : width.val = 56 * u16 (bytes s) 76 := by scalar_tac
++  have cut : width.val = 88 * u16 (bytes s) 76 := by scalar_tac
+   step as ⟨rows, hints, _, _, front, back⟩
+   refine ⟨used.val, right, ?_⟩
+   simp only [readParts, partition, Nat.ne_of_gt pos, ↓reduceIte, bytes, front, back,

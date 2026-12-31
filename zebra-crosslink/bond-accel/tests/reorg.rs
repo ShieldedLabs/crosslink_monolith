@@ -5,7 +5,7 @@
 use bond_accel::share_pool::{BankRep, Options, SharePool};
 use bond_accel::workload::{apply_action, Block, Spec};
 use bond_accel::{BankEarns, Dust, Policy};
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 
 const DEPTH: usize = 1000;
@@ -20,12 +20,13 @@ fn apply(m: &mut SharePool, block: &Block) {
 
 #[test]
 fn undo_restores_every_block_exactly() {
-    let configs = [
-        (Policy::FU1, Options { commission_in_shares: true, ..Options::new(40, Dust::Burn, BankRep::RosterShares) }),
-        (Policy::FU1, Options { commission_in_shares: true, total_frac_bits: 32, ..Options::new(40, Dust::Burn, BankRep::RosterShares) }),
-        (Policy::FU1, Options { commission_in_shares: true, kinetic_idle: true, ..Options::new(40, Dust::Burn, BankRep::RosterShares) }),
+    let configs: [(Policy, Options); 5] = [
+        (Policy::NODE, Options { commission_in_shares: true, ..Options::new(40, Dust::Burn, BankRep::RosterShares) }),
+        (Policy::NODE, Options { commission_in_shares: true, total_frac_bits: 32, ..Options::new(40, Dust::Burn, BankRep::RosterShares) }),
+        (Policy::NODE, Options { commission_in_shares: true, kinetic_idle: true, ..Options::new(40, Dust::Burn, BankRep::RosterShares) }),
+        (Policy::NODE, Options::node()),
         (
-            Policy { bank_earns: BankEarns::Always, ..Policy::FU1 },
+            Policy { bank_earns: BankEarns::Always, ..Policy::NODE },
             Options { commission_in_shares: true, ..Options::new(40, Dust::Burn, BankRep::Shares) },
         ),
     ];
@@ -43,8 +44,8 @@ fn undo_restores_every_block_exactly() {
                 apply(&mut m, block);
                 states.push(m.clone());
                 max_bytes = max_bytes.max(m.journal_bytes());
-                if rng.gen::<f64>() < 0.05 {
-                    let d = rng.gen_range(1..=30).min(h + 1);
+                if rng.random::<f64>() < 0.05 {
+                    let d = rng.random_range(1..=30).min(h + 1);
                     for _ in 0..d {
                         m.undo_block();
                     }

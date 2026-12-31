@@ -1,0 +1,36 @@
+version = 1
+reviewer = "weijiekoh"
+started = "2026-12-24T07:38:07.054903+00:00"
+completed = "2026-12-24T07:45:16.621777+00:00"
+revision = "e0e89a71a3976862c1f21b6c2bfd56c16964e8b2"
+book_tree = "54fdb50d9c09724b75516674eed21388616beab3"
+mode = "scatter"
+origin = "interactive"
+seed = 1082510358478669254
+session = "72836a25c433"
+
+[[review]]
+property = "P-068"
+aspect = "intent"
+target = ""
+verdict = "disagree"
+fingerprint = "d776f2471b4c2e309882905a69559636692e29572453752f2aa514a11e0659f3"
+question_id = ""
+question_prompt = "Does this requirement describe the behaviour you want?"
+question_options = ["Agree", "I have a question", "Disagree", "Other — enter an answer", "I'm unsure", "Skip"]
+question_digest = "07f318aa4b2fb8799e99c9396a33116c5e38c5dec78f4e765424a36f5e8f95b1"
+answer = "C"
+note = "Selected C: The current engine may retry the write and resume if the retry succeeds, without a separate recovery step."
+
+[[review]]
+property = "P-042"
+aspect = "intent"
+target = ""
+verdict = "agree"
+fingerprint = "a4a6059cfcbc42c6bc90c387124a83e57b59be0738e6b993fecf2249a3cd159e"
+question_id = ""
+question_prompt = "Does this requirement describe the behaviour you want?"
+question_options = ["Agree", "I have a question", "Disagree", "Other — enter an answer", "I'm unsure", "Skip"]
+question_digest = "07f318aa4b2fb8799e99c9396a33116c5e38c5dec78f4e765424a36f5e8f95b1"
+answer = "A"
+note = "Selected A: The node can finalize the block despite its earlier opposition."

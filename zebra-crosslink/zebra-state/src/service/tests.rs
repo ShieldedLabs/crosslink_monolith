@@ -7,7 +7,7 @@
 use std::{env, sync::Arc, time::Duration};
 
 use tokio::runtime::Runtime;
-use tower::{buffer::Buffer, util::BoxService};
+use tower::{buffer::Buffer, util::BoxService, Service, ServiceExt as _};
 
 use zebra_chain::{
     amount::DeferredPoolBalanceChange,
@@ -25,12 +25,228 @@ use zebra_test::{prelude::*, transcript::Transcript};
 use crate::{
     arbitrary::Prepare,
     init_test,
-    service::{arbitrary::populated_state, chain_tip::TipAction, StateService},
+    service::{
+        arbitrary::{populated_state, populated_state_with_debug},
+        chain_tip::TipAction,
+        StateService,
+    },
     tests::setup::{partial_nu5_chain_strategy, transaction_v4_from_coinbase},
-    BoxError, CheckpointVerifiedBlock, Config, Request, Response, SemanticallyVerifiedBlock,
+    BoxError, CheckpointVerifiedBlock, Config, ReadRequest,
+    Request, Response, SemanticallyVerifiedBlock,
 };
 
+mod prop;
+
 const LAST_BLOCK_HEIGHT: u32 = 10;
+
+/// The ordinary read resamples when normal FIN publication overlaps its snapshot capture.
+#[test]
+fn block_status_read_retries_across_a_finality_advance() {
+    const NAME: &str = "service::tests::block_status_read_retries_across_a_finality_advance";
+    let Ok(mode) = env::var("ZEBRA_FIN_STATUS_TEST") else {
+        let directory = tempfile::tempdir().unwrap();
+        let mut witnesses = Vec::new();
+        for mode in ["on", "off", "open-failure"] {
+            let mut command = std::process::Command::new(env::current_exe().unwrap());
+            command
+                .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+                .env("ZEBRA_FIN_STATUS_TEST", mode)
+                .env("TMPDIR", directory.path())
+                .env("RUST_MIN_STACK", "16777216")
+                .env_remove("BLOCK_STATUS_TRACE");
+            match mode {
+                "on" => {
+                    command.env("BLOCK_STATUS_TRACE", directory.path().join("status.trace"));
+                }
+                "open-failure" => {
+                    command.env("BLOCK_STATUS_TRACE", directory.path());
+                }
+                _ => {}
+            }
+            let output = command.output().expect("isolated block status test starts");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed; 0 failed;"),
+                "isolated block status test failed with recorder {mode}:\n{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let witness = stdout
+                .lines()
+                .find(|line| line.starts_with("BLOCK_STATUS_OVERLAP "))
+                .expect("the isolated test completed the controlled read");
+            println!("\n{witness} recorder={mode}");
+            witnesses.push(witness.to_owned());
+        }
+        assert!(witnesses.windows(2).all(|pair| pair[0] == pair[1]));
+        return;
+    };
+    use crate::{crosslink::TFLBlockFinality, new_network::fin, ReadResponse};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc, Mutex,
+    };
+
+    let _guard = zebra_test::init();
+    network_trace::status::start();
+    assert_eq!(network_trace::status::enabled(), mode == "on");
+    Runtime::new().unwrap().block_on(async {
+        let blocks: Vec<Arc<Block>> = zebra_test::vectors::CONTINUOUS_MAINNET_BLOCKS
+            .values()
+            .take(3)
+            .map(|bytes| bytes.zcash_deserialize_into().unwrap())
+            .collect();
+        let old = (blocks[0].coinbase_height().unwrap(), blocks[0].hash());
+        let next = (blocks[1].coinbase_height().unwrap(), blocks[1].hash());
+        let (_state, mut read, _, _) = populated_state(blocks, &Network::Mainnet).await;
+        assert_eq!(fin::fin(), None);
+        fin::advance(&read.db, old.0, old.1).unwrap();
+        assert!(matches!(
+            read.clone()
+                .oneshot(ReadRequest::CrosslinkBlockFinality(next.1))
+                .await
+                .unwrap(),
+            ReadResponse::CrosslinkBlockFinality(TFLBlockFinality::NotYetFinalized)
+        ));
+        let mut watch = fin::fin_change_rx();
+        let (entered, waiting) = mpsc::sync_channel(1);
+        let (resume, paused) = mpsc::sync_channel(1);
+        let barrier = Arc::new(super::StatusViewTestPause {
+            samples: AtomicUsize::new(0),
+            entered,
+            resume: Mutex::new(paused),
+        });
+        read.status_view_test_pause = Some(barrier.clone());
+        let db = read.db.clone();
+        let query = tokio::spawn(read.oneshot(ReadRequest::CrosslinkBlockFinality(next.1)));
+        waiting
+            .recv_timeout(Duration::from_secs(5))
+            .expect("ordinary read reaches first snapshot sample");
+        fin::advance(&db, next.0, next.1).unwrap();
+        assert!(watch.has_changed().unwrap());
+        assert_eq!(*watch.borrow_and_update(), Some(next));
+        resume.send(()).unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(5), query)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            answer,
+            ReadResponse::CrosslinkBlockFinality(TFLBlockFinality::Finalized)
+        ));
+        let samples = barrier.samples.load(Ordering::SeqCst);
+        assert_eq!(samples, 2, "marker change forces a new snapshot sample");
+        assert_eq!(fin::fin(), Some(next));
+        assert_eq!(db.crosslink_fin(), Some(next));
+        if mode == "on" {
+            network_trace::status::seal()
+                .expect("recorder started")
+                .wait()
+                .unwrap();
+            let path = env::var_os("BLOCK_STATUS_TRACE").expect("trace path set by parent");
+            let trace = std::fs::read_to_string(path).unwrap();
+            assert_eq!(
+                trace,
+                format!(
+                    "BlockStatus 2\n1 {} {} NotYetFinalized\n2 {} {} Finalized\nEnd 2\n",
+                    next.1, old.1, next.1, next.1
+                )
+            );
+        } else {
+            assert!(network_trace::status::seal().is_none());
+        }
+        println!(
+            "\nBLOCK_STATUS_OVERLAP old={} next={} snapshots={samples}",
+            old.1, next.1
+        );
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn state_propagates_incomplete_block_body_errors() {
+    use crate::{BlockReadError, DiskWriteBatch, TransactionLocation, WriteDisk};
+
+    let _init_guard = zebra_test::init();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let blocks: Vec<Arc<Block>> = zebra_test::vectors::CONTINUOUS_MAINNET_BLOCKS
+            .values()
+            .take(2)
+            .map(|bytes| bytes.zcash_deserialize_into().unwrap())
+            .collect();
+        let block = blocks.last().unwrap().clone();
+        let height = block.coinbase_height().unwrap();
+        let (state, read_state, _, _) =
+            populated_state_with_debug(blocks, &Network::Mainnet, true).await;
+        let db = read_state.db();
+        let mut batch = DiskWriteBatch::new();
+        batch.zs_delete_range(
+            &db.cf_handle("tx_by_loc").unwrap(),
+            TransactionLocation::min_for_height(height),
+            TransactionLocation::min_for_height(height.next().unwrap()),
+        );
+        // Exercise the size fallback used before block-info backfilling has finished.
+        batch.zs_delete(&db.cf_handle("block_info").unwrap(), height);
+        db.write_batch(batch).unwrap();
+
+        let expected = BlockReadError::BlockBodyUnavailable { height };
+        for query in [height.into(), block.hash().into()] {
+            for request in [
+                ReadRequest::Block(query),
+                ReadRequest::AnyChainBlock(query),
+                ReadRequest::BlockAndSize(query),
+                ReadRequest::RawBlock(query),
+                ReadRequest::SpentOutputs(query),
+                ReadRequest::TipBlockSize,
+            ] {
+                let error = read_state.clone().oneshot(request).await.unwrap_err();
+                assert_eq!(error.downcast_ref::<BlockReadError>(), Some(&expected));
+            }
+            let error = state
+                .clone()
+                .oneshot(Request::Block(query))
+                .await
+                .unwrap_err();
+            assert_eq!(error.downcast_ref::<BlockReadError>(), Some(&expected));
+        }
+
+        for tx in &block.transactions {
+            let error = read_state
+                .clone()
+                .oneshot(ReadRequest::AnyChainRawTransaction(tx.hash()))
+                .await
+                .unwrap_err();
+            assert_eq!(error.downcast_ref::<BlockReadError>(), Some(&expected));
+        }
+
+        let ancestors = super::block_iter::any_ancestor_blocks(
+            &read_state.latest_non_finalized_state(),
+            db,
+            block.hash(),
+        );
+        let error =
+            super::check::legacy_chain(Height(0), ancestors, &Network::Mainnet, 10).unwrap_err();
+        assert_eq!(error.downcast_ref::<BlockReadError>(), Some(&expected));
+
+        // On a primary database, deleting `block_header_by_height` for a known `(height, hash)`
+        // reports `BlockReadError::CorruptBlock` from `ReadRequest::BlockHeader`.
+        let mut header_batch = DiskWriteBatch::new();
+        header_batch.zs_delete(&db.cf_handle("block_header_by_height").unwrap(), height);
+        db.write_batch(header_batch).unwrap();
+        for query in [height.into(), block.hash().into()] {
+            let error = read_state
+                .clone()
+                .oneshot(ReadRequest::BlockHeader(query))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<BlockReadError>(),
+                Some(&BlockReadError::CorruptBlock { height })
+            );
+        }
+    })
+    .await
+    .unwrap();
+}
 
 async fn test_populated_state_responds_correctly(
     mut state: Buffer<BoxService<Request, Response, BoxError>, Request>,
@@ -116,11 +332,7 @@ async fn test_populated_state_responds_correctly(
                 for (index, output) in transaction.outputs().iter().cloned().enumerate() {
                     let outpoint = transparent::OutPoint::from_usize(transaction_hash, index);
 
-                    let utxo = transparent::Utxo {
-                        output,
-                        height,
-                        from_coinbase,
-                    };
+                    let utxo = transparent::Utxo::new(output, height, from_coinbase);
 
                     transcript.push((Request::AwaitUtxo(outpoint), Ok(Response::Utxo(utxo))));
                 }
@@ -320,7 +532,7 @@ proptest! {
     fn some_block_less_than_network_upgrade(
         (network, nu_activation_height, chain) in partial_nu5_chain_strategy(4, true, UNDER_LEGACY_CHAIN_LIMIT, NetworkUpgrade::Canopy)
     ) {
-        let response = crate::service::check::legacy_chain(nu_activation_height, chain.into_iter().rev(), &network, TEST_LEGACY_CHAIN_LIMIT)
+        let response = crate::service::check::legacy_chain(nu_activation_height, chain.into_iter().rev().map(Ok), &network, TEST_LEGACY_CHAIN_LIMIT)
             .map_err(|error| error.to_string());
 
         prop_assert_eq!(response, Ok(()));
@@ -337,7 +549,7 @@ proptest! {
             .coinbase_height()
             .expect("chain contains valid blocks");
 
-        let response = crate::service::check::legacy_chain(nu_activation_height, chain.into_iter().rev(), &network, TEST_LEGACY_CHAIN_LIMIT)
+        let response = crate::service::check::legacy_chain(nu_activation_height, chain.into_iter().rev().map(Ok), &network, TEST_LEGACY_CHAIN_LIMIT)
             .map_err(|error| error.to_string());
 
         prop_assert_eq!(
@@ -375,7 +587,7 @@ proptest! {
 
         let response = crate::service::check::legacy_chain(
             nu_activation_height,
-            chain.clone().into_iter().rev(),
+            chain.clone().into_iter().rev().map(Ok),
             &network,
             TEST_LEGACY_CHAIN_LIMIT,
         ).map_err(|error| error.to_string());
@@ -395,7 +607,7 @@ proptest! {
     fn at_least_one_transaction_with_valid_network_upgrade(
         (network, nu_activation_height, chain) in partial_nu5_chain_strategy(5, true, UNDER_LEGACY_CHAIN_LIMIT, NetworkUpgrade::Nu5)
     ) {
-        let response = crate::service::check::legacy_chain(nu_activation_height, chain.into_iter().rev(), &network, TEST_LEGACY_CHAIN_LIMIT)
+        let response = crate::service::check::legacy_chain(nu_activation_height, chain.into_iter().rev().map(Ok), &network, TEST_LEGACY_CHAIN_LIMIT)
             .map_err(|error| error.to_string());
 
         prop_assert_eq!(response, Ok(()));
@@ -439,7 +651,7 @@ proptest! {
             // which is not included in the UTXO set
             if block.height > block::Height(0) {
                 let utxos = &block.new_outputs.iter().map(|(k, ordered_utxo)| (*k, ordered_utxo.utxo.clone())).collect();
-                let block_value_pool = &block.block.chain_value_pool_change(utxos, DeferredPoolBalanceChange::zero())?;
+                let block_value_pool = &block.block.chain_value_pool_change(utxos, DeferredPoolBalanceChange::zero(), &network, expected_finalized_value_pool.clone()?.constrain()?)?;
                 expected_finalized_value_pool += *block_value_pool;
             }
 
@@ -465,7 +677,7 @@ proptest! {
         let mut expected_non_finalized_value_pool = Ok(expected_finalized_value_pool?);
         for block in non_finalized_blocks {
             let utxos = block.new_outputs.clone();
-            let block_value_pool = &block.block.chain_value_pool_change(&transparent::utxos_from_ordered_utxos(utxos), DeferredPoolBalanceChange::zero())?;
+            let block_value_pool = &block.block.chain_value_pool_change(&transparent::utxos_from_ordered_utxos(utxos), DeferredPoolBalanceChange::zero(), &network, expected_non_finalized_value_pool.clone()?.constrain()?)?;
             expected_non_finalized_value_pool += *block_value_pool;
 
             let result = block_writer.handle_commit(block.clone());
@@ -489,7 +701,6 @@ proptest! {
     }
 }
 
-// This test sleeps for every block, so we only ever want to run it once
 proptest! {
     #![proptest_config(
         proptest::test_runner::Config::with_cases(1)
@@ -499,7 +710,7 @@ proptest! {
     ///
     /// 1. Generate a finalized chain and some non-finalized blocks.
     /// 2. Check that initially the best tip height is empty.
-    /// 3. Commit the finalized blocks and check that the best tip height is updated accordingly.
+    /// 3. Commit the finalized blocks, await each tip notification, and check the best tip height.
     /// 4. Commit the non-finalized blocks and check that the best tip height is also updated
     ///    accordingly.
     #[ignore] // [ACTIVATION HEIGHT PROBLEM]
@@ -511,13 +722,9 @@ proptest! {
         let _init_guard = zebra_test::init();
 
         // We're waiting to verify each block here, so we don't need the maximum checkpoint height.
-        // @Note: this test is still #[ignore]d for the activation-height problem.
-        // commit_checkpoint_verified() publishes the chain tip again (as the old
-        // queue_and_commit_to_finalized_state() did), so the latest_chain_tip /
-        // chain_tip_change assertions in the first loop hold as written once more.
-        // Ported to keep the crate's test target building, not revived.
-        let (_state_service, _read_only_state_service, latest_chain_tip, mut chain_tip_change, mut block_writer) =
-            Runtime::new().unwrap().block_on(async {
+        let runtime = Runtime::new().unwrap();
+        let (_state_service, _read_only_state_service, mut latest_chain_tip, mut chain_tip_change, mut block_writer) =
+            runtime.block_on(async {
                 StateService::new(Config::ephemeral(), &network, Height::MAX, 0).await
             });
 
@@ -544,9 +751,13 @@ proptest! {
 
             prop_assert!(result.is_ok(), "unexpected failed finalized block commit: {:?}", result);
 
-            // Wait for the channels to be updated by the block commit task.
-            // TODO: add a blocking method on ChainTipChange
-            std::thread::sleep(Duration::from_secs(1));
+            // Await publication without consuming the tip action checked below.
+            runtime.block_on(async {
+                tokio::time::timeout(Duration::from_secs(30), latest_chain_tip.best_tip_changed())
+                    .await
+                    .expect("the committed block's tip notification should arrive")
+                    .expect("the state service keeps the tip channel open");
+            });
 
             prop_assert_eq!(latest_chain_tip.best_tip_height(), Some(expected_block.height));
             prop_assert_eq!(chain_tip_change.last_tip_change(), Some(expected_action));
@@ -567,9 +778,13 @@ proptest! {
 
             prop_assert!(result.is_ok(), "unexpected failed non-finalized block commit: {:?}", result);
 
-            // Wait for the channels to be updated by the block commit task.
-            // TODO: add a blocking method on ChainTipChange
-            std::thread::sleep(Duration::from_secs(1));
+            // Await publication without consuming the tip action checked below.
+            runtime.block_on(async {
+                tokio::time::timeout(Duration::from_secs(30), latest_chain_tip.best_tip_changed())
+                    .await
+                    .expect("the committed block's tip notification should arrive")
+                    .expect("the state service keeps the tip channel open");
+            });
 
             prop_assert_eq!(latest_chain_tip.best_tip_height(), Some(expected_block.height));
             prop_assert_eq!(chain_tip_change.last_tip_change(), Some(expected_action));

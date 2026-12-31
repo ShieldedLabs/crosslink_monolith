@@ -4,7 +4,7 @@ use incrementalmerkletree::Retention;
 use sapling::note_encryption::{CompactOutputDescription, SaplingDomain};
 use subtle::ConditionallySelectable;
 
-use tracing::{debug, trace};
+use tracing::{debug, trace, warn};
 use zcash_note_encryption::batch;
 use zcash_primitives::transaction::components::sapling::zip212_enforcement;
 use zcash_protocol::{
@@ -12,12 +12,23 @@ use zcash_protocol::{
     consensus::{self, BlockHeight, NetworkUpgrade, TxIndex},
 };
 
-use super::{Nullifiers, PositionTracker, ScanError, ScanningKeys, find_received, find_spent};
+use super::{
+    PositionTracker, ScanBlockError, ScanError, ScanningKeys, SpendIdentifiers, find_received,
+    find_spent,
+};
 use crate::{
     data_api::{BlockMetadata, ScannedBlock, ScannedBundles},
     proto::compact_formats::{ChainMetadata, CompactBlock, CompactTx},
     scan::{Batch, BatchRunner, CompactDecryptor, Tasks},
     wallet::{WalletSpend, WalletTx},
+};
+
+#[cfg(feature = "transparent-inputs")]
+use {
+    super::find_transparent_spends,
+    crate::wallet::{TransparentAddressObservation, WalletTransparentOutput},
+    ::transparent::{address::TransparentAddress, bundle::OutPoint},
+    zcash_keys::keys::transparent::TransparentKeyScope,
 };
 
 #[cfg(feature = "orchard")]
@@ -189,7 +200,7 @@ where
                             }
                         })
                     })
-                    .collect::<Result<Vec<_>, _>>()?,
+                    .collect::<Result<Vec<_>, ScanError>>()?,
             );
 
             #[cfg(feature = "orchard")]
@@ -208,7 +219,7 @@ where
                             index: i,
                         })
                     })
-                    .collect::<Result<Vec<_>, _>>()?,
+                    .collect::<Result<Vec<_>, ScanError>>()?,
             );
 
             #[cfg(feature = "orchard")]
@@ -227,7 +238,7 @@ where
                             index: i,
                         })
                     })
-                    .collect::<Result<Vec<_>, _>>()?,
+                    .collect::<Result<Vec<_>, ScanError>>()?,
             );
         }
 
@@ -236,14 +247,20 @@ where
 }
 
 #[tracing::instrument(skip_all, fields(height = block.height))]
-pub(crate) fn scan_block_with_runners<P, AccountId, IvkTag, TS, TO, TI>(
+pub(crate) fn scan_block_with_runners<P, AccountId, IvkTag, TS, TO, TI, E>(
     params: &P,
     block: CompactBlock,
     scanning_keys: &ScanningKeys<AccountId, IvkTag>,
-    nullifiers: &Nullifiers<AccountId>,
+    spend_ids: &SpendIdentifiers<AccountId>,
     prior_block_metadata: Option<&BlockMetadata>,
     mut batch_runners: Option<&mut BatchRunners<IvkTag, TS, TO, TI>>,
-) -> Result<ScannedBlock<AccountId>, ScanError>
+    #[cfg(feature = "transparent-inputs")] find_account_for_address: impl Fn(
+        &TransparentAddress,
+    ) -> Result<
+        Option<(AccountId, Option<TransparentKeyScope>)>,
+        E,
+    >,
+) -> Result<ScannedBlock<AccountId>, ScanBlockError<E>>
 where
     P: consensus::Parameters + Send + 'static,
     AccountId: Default + Eq + Hash + ConditionallySelectable + Send + Sync + 'static,
@@ -281,7 +298,7 @@ where
     }
 
     if let Some(scan_error) = check_hash_continuity(&block, prior_block_metadata) {
-        return Err(scan_error);
+        return Err(scan_error.into());
     }
 
     trace!("Block continuity okay at {:?}", block.height());
@@ -307,6 +324,9 @@ where
     #[cfg(feature = "orchard")]
     let mut ironwood_note_commitments: Vec<(MerkleHashOrchard, Retention<BlockHeight>)> = vec![];
 
+    #[cfg(feature = "transparent-inputs")]
+    let mut transparent_spend_map = Vec::with_capacity(block.vtx.len());
+
     for tx in block.vtx.into_iter() {
         let txid = tx.txid();
         let tx_index =
@@ -327,10 +347,10 @@ where
                     index,
                 })
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, ScanError>>()?;
         let (sapling_spends, sapling_unlinked_nullifiers) = find_spent(
             &sapling_spend_nfs,
-            &nullifiers.sapling,
+            spend_ids.shielded().sapling(),
             |nf| *nf,
             WalletSpend::from_parts,
         );
@@ -351,10 +371,10 @@ where
                         index,
                     })
                 })
-                .collect::<Result<Vec<_>, _>>()?;
+                .collect::<Result<Vec<_>, ScanError>>()?;
             let (orchard_spends, orchard_unlinked_nullifiers) = find_spent(
                 &orchard_spend_nfs,
-                &nullifiers.orchard,
+                spend_ids.shielded().orchard(),
                 |nf| *nf,
                 WalletSpend::from_parts,
             );
@@ -376,10 +396,10 @@ where
                         index,
                     })
                 })
-                .collect::<Result<Vec<_>, _>>()?;
+                .collect::<Result<Vec<_>, ScanError>>()?;
             let (ironwood_spends, ironwood_unlinked_nullifiers) = find_spent(
                 &ironwood_spend_nfs,
-                &nullifiers.ironwood,
+                spend_ids.shielded().ironwood(),
                 |nf| *nf,
                 WalletSpend::from_parts,
             );
@@ -387,8 +407,36 @@ where
             ironwood_spends
         };
 
+        // Detect spends of transparent outputs the wallet is tracking. A compact transaction
+        // omits the coinbase transaction's single null-outpoint input, so every `vin` entry
+        // present here refers to a real prior output.
+        #[cfg(feature = "transparent-inputs")]
+        let (transparent_spends, unlinked_prevouts) = {
+            let prevouts = tx
+                .vin
+                .iter()
+                .enumerate()
+                .map(|(index, txin)| {
+                    txin.prevout()
+                        .map_err(|_| ScanError::TransparentPrevoutInvalid {
+                            at_height: cur_height,
+                            txid,
+                            index,
+                        })
+                })
+                .collect::<Result<Vec<_>, ScanError>>()?;
+
+            find_transparent_spends(prevouts, spend_ids.transparent())
+        };
+
+        #[cfg(feature = "transparent-inputs")]
+        transparent_spend_map.push((tx_index, txid, unlinked_prevouts));
+
         // Collect the set of accounts that were spent from in this transaction
         let spent_from_accounts = sapling_spends.iter().map(|spend| spend.account_id());
+        #[cfg(feature = "transparent-inputs")]
+        let spent_from_accounts =
+            spent_from_accounts.chain(transparent_spends.iter().map(|spend| spend.account_id()));
         #[cfg(feature = "orchard")]
         let spent_from_accounts =
             spent_from_accounts.chain(orchard_spends.iter().map(|spend| spend.account_id()));
@@ -420,7 +468,7 @@ where
                         })?,
                     ))
                 })
-                .collect::<Result<Vec<_>, _>>()?,
+                .collect::<Result<Vec<_>, ScanError>>()?,
             batch_runners
                 .as_mut()
                 .map(|runners| |txid| runners.sapling.collect_results(cur_hash, txid)),
@@ -458,7 +506,7 @@ where
                     })?;
                     Ok((OrchardDomain::for_compact_action(&action), action))
                 })
-                .collect::<Result<Vec<_>, _>>()?,
+                .collect::<Result<Vec<_>, ScanError>>()?,
             batch_runners
                 .as_mut()
                 .map(|runners| |txid| runners.orchard.collect_results(cur_hash, txid)),
@@ -496,7 +544,7 @@ where
                     })?;
                     Ok((IronwoodDomain::for_compact_action(&action), action))
                 })
-                .collect::<Result<Vec<_>, _>>()?,
+                .collect::<Result<Vec<_>, ScanError>>()?,
             batch_runners
                 .as_mut()
                 .map(|runners| |txid| runners.ironwood.collect_results(cur_hash, txid)),
@@ -512,6 +560,70 @@ where
         #[cfg(feature = "orchard")]
         ironwood_note_commitments.append(&mut ironwood_nc);
 
+        // Detect transparent outputs of this transaction that pay a wallet account. An output
+        // whose script does not describe a supported address, or whose value is not a valid
+        // amount, cannot be one the wallet controls, so it is skipped rather than treated as a
+        // scan failure; a malformed prevout above is not, because there the wallet would be
+        // unable to tell whether its own funds were being spent.
+        //
+        // Every output that names an address is also recorded as an involvement observation,
+        // whether or not the wallet controls the address: a transaction that pays the wallet
+        // may pay a second address the wallet learns to control only later, and the record is
+        // what makes that recognizable then. The observations are attached to the transaction
+        // only if it turns out to involve the wallet, below.
+        #[cfg(feature = "transparent-inputs")]
+        let (transparent_outputs, transparent_address_observations) = {
+            let mut detected = vec![];
+            let mut observations = vec![];
+            for (output_index, vout) in tx.vout.iter().enumerate() {
+                let output_index =
+                    u32::try_from(output_index).expect("a transaction has fewer than 2^32 outputs");
+
+                let Ok(txout) = vout.to_txout() else {
+                    warn!(
+                        "Ignoring transparent output {output_index} of transaction {txid}: value is not a valid amount of zatoshis"
+                    );
+                    continue;
+                };
+
+                let Some(address) = txout
+                    .script_kind()
+                    .as_ref()
+                    .and_then(TransparentAddress::from_script_kind)
+                else {
+                    continue;
+                };
+
+                observations.push(TransparentAddressObservation::output(
+                    output_index,
+                    address,
+                    txout.value(),
+                ));
+
+                if let Some((account_id, key_scope)) =
+                    find_account_for_address(&address).map_err(ScanBlockError::AddressLookup)?
+                {
+                    detected.push(
+                        WalletTransparentOutput::from_parts(
+                            OutPoint::new(txid.into(), output_index),
+                            txout,
+                            Some(cur_height),
+                            Some(account_id),
+                            key_scope,
+                            None,
+                        )
+                        .expect("recipient address extraction previously checked"),
+                    );
+                }
+            }
+            (detected, observations)
+        };
+
+        #[cfg(feature = "transparent-inputs")]
+        let has_transparent = !(transparent_spends.is_empty() && transparent_outputs.is_empty());
+        #[cfg(not(feature = "transparent-inputs"))]
+        let has_transparent = false;
+
         #[cfg(feature = "orchard")]
         let has_orchard = !(orchard_spends.is_empty() && orchard_outputs.is_empty());
         #[cfg(not(feature = "orchard"))]
@@ -522,13 +634,20 @@ where
         #[cfg(not(feature = "orchard"))]
         let has_ironwood = false;
 
-        if has_sapling || has_orchard || has_ironwood {
+        if has_transparent || has_sapling || has_orchard || has_ironwood {
             wtxs.push(WalletTx::new(
                 txid,
                 tx_index,
-                // TODO: Scan transparent data in CompactTx if present.
-                // https://github.com/zcash/librustzcash/issues/2187
+                #[cfg(feature = "transparent-inputs")]
+                transparent_spends,
+                #[cfg(not(feature = "transparent-inputs"))]
                 vec![],
+                #[cfg(feature = "transparent-inputs")]
+                transparent_outputs,
+                #[cfg(not(feature = "transparent-inputs"))]
+                vec![],
+                #[cfg(feature = "transparent-inputs")]
+                transparent_address_observations,
                 sapling_spends,
                 sapling_outputs,
                 #[cfg(feature = "orchard")]
@@ -569,6 +688,8 @@ where
             ironwood_note_commitments,
             ironwood_nullifier_map,
         ),
+        #[cfg(feature = "transparent-inputs")]
+        transparent_spend_map,
     ))
 }
 
@@ -605,8 +726,8 @@ impl PositionTracker {
                         || {
                             // If we're below the protocol's activation height, or it is
                             // not set, the tree size is zero.
-                            params.activation_height(activation_nu).map_or_else(
-                                || Ok(0),
+                            params.activation_height(activation_nu).map_or(
+                                Ok(0),
                                 |activation_height| {
                                     if at_height < activation_height {
                                         Ok(0)
@@ -754,35 +875,37 @@ impl PositionTracker {
         #[cfg(feature = "orchard")]
         assert_eq!(self.ironwood_tree_position, self.ironwood_final_tree_size);
 
-        if let Some(chain_meta) = chain_metadata {
-            if chain_meta.sapling_commitment_tree_size != self.sapling_tree_position {
-                return Err(ScanError::TreeSizeMismatch {
-                    protocol: ShieldedPool::Sapling,
-                    at_height,
-                    given: chain_meta.sapling_commitment_tree_size,
-                    computed: self.sapling_tree_position,
-                });
-            }
+        let Some(chain_meta) = chain_metadata else {
+            return Ok(());
+        };
 
-            #[cfg(feature = "orchard")]
-            if chain_meta.orchard_commitment_tree_size != self.orchard_tree_position {
-                return Err(ScanError::TreeSizeMismatch {
-                    protocol: ShieldedPool::Orchard,
-                    at_height,
-                    given: chain_meta.orchard_commitment_tree_size,
-                    computed: self.orchard_tree_position,
-                });
-            }
+        if chain_meta.sapling_commitment_tree_size != self.sapling_tree_position {
+            return Err(ScanError::TreeSizeMismatch {
+                protocol: ShieldedPool::Sapling,
+                at_height,
+                given: chain_meta.sapling_commitment_tree_size,
+                computed: self.sapling_tree_position,
+            });
+        }
 
-            #[cfg(feature = "orchard")]
-            if chain_meta.ironwood_commitment_tree_size != self.ironwood_tree_position {
-                return Err(ScanError::TreeSizeMismatch {
-                    protocol: ShieldedPool::Ironwood,
-                    at_height,
-                    given: chain_meta.ironwood_commitment_tree_size,
-                    computed: self.ironwood_tree_position,
-                });
-            }
+        #[cfg(feature = "orchard")]
+        if chain_meta.orchard_commitment_tree_size != self.orchard_tree_position {
+            return Err(ScanError::TreeSizeMismatch {
+                protocol: ShieldedPool::Orchard,
+                at_height,
+                given: chain_meta.orchard_commitment_tree_size,
+                computed: self.orchard_tree_position,
+            });
+        }
+
+        #[cfg(feature = "orchard")]
+        if chain_meta.ironwood_commitment_tree_size != self.ironwood_tree_position {
+            return Err(ScanError::TreeSizeMismatch {
+                protocol: ShieldedPool::Ironwood,
+                at_height,
+                given: chain_meta.ironwood_commitment_tree_size,
+                computed: self.ironwood_tree_position,
+            });
         }
 
         Ok(())
@@ -794,9 +917,12 @@ mod tests {
 
     use std::convert::Infallible;
 
+    #[cfg(feature = "transparent-inputs")]
+    use std::collections::HashMap;
+
     #[cfg(feature = "orchard")]
     use {
-        super::ScanError,
+        super::{ScanBlockError, ScanError},
         crate::proto::compact_formats::{
             ChainMetadata, CompactBlock, CompactOrchardAction, CompactTx,
         },
@@ -811,7 +937,8 @@ mod tests {
             pallas,
         },
         proptest::prelude::*,
-        rand_core::{OsRng, RngCore},
+        rand::rngs::SysRng,
+        rand_core::{Rng, UnwrapErr},
         zcash_note_encryption::Domain,
         zcash_protocol::ShieldedPool,
     };
@@ -829,7 +956,9 @@ mod tests {
     use super::{BatchRunners, scan_block_with_runners};
     use crate::{
         data_api::BlockMetadata,
-        scanning::{Nullifiers, ScanningKeys, scan_block, testing::fake_compact_block},
+        scanning::{
+            Nullifiers, ScanningKeys, SpendIdentifiers, scan_block, testing::fake_compact_block,
+        },
     };
 
     #[test]
@@ -866,11 +995,11 @@ mod tests {
                 None
             };
 
-            let scanned_block = scan_block_with_runners(
+            let scanned_block = scan_block_with_runners::<_, _, _, _, _, _, Infallible>(
                 &network,
                 cb,
                 &scanning_keys,
-                &Nullifiers::empty(),
+                &SpendIdentifiers::empty(),
                 Some(&BlockMetadata::from_parts(
                     BlockHeight::from(0),
                     BlockHash([0u8; 32]),
@@ -881,6 +1010,8 @@ mod tests {
                     Some(0),
                 )),
                 batch_runners.as_mut(),
+                #[cfg(feature = "transparent-inputs")]
+                |_addr| Ok::<_, Infallible>(None),
             )
             .unwrap();
             let txs = scanned_block.transactions();
@@ -946,7 +1077,7 @@ mod tests {
             let scanning_keys = ScanningKeys::from_account_ufvks([(account, ufvk)]);
 
             let scope = if internal { Scope::Internal } else { Scope::External };
-            let mut rng = OsRng;
+            let mut rng = UnwrapErr(SysRng);
             let recipient = orchard_fvk.address_at(diversifier_index, scope);
 
             // Build a version 3 (Ironwood) compact action. `rho` is derived from the revealed
@@ -986,7 +1117,7 @@ mod tests {
                 nullifier: nf_old.to_bytes().to_vec(),
                 cmx: cmx.to_bytes().to_vec(),
                 ephemeral_key: ephemeral_key.0.to_vec(),
-                ciphertext: enc_ciphertext[..52].to_vec(),
+                ciphertext: enc_ciphertext.0[..::orchard::note_encryption::COMPACT_NOTE_SIZE].to_vec(),
             };
 
             let mut ctx = CompactTx::default();
@@ -1018,11 +1149,11 @@ mod tests {
             runners.add_block(&network, cb.clone()).unwrap();
             runners.flush();
 
-            let scanned_block = scan_block_with_runners(
+            let scanned_block = scan_block_with_runners::<_, _, _, _, _, _, Infallible>(
                 &network,
                 cb,
                 &scanning_keys,
-                &Nullifiers::empty(),
+                &SpendIdentifiers::empty(),
                 Some(&BlockMetadata::from_parts(
                     BlockHeight::from(0),
                     BlockHash([0u8; 32]),
@@ -1031,6 +1162,8 @@ mod tests {
                     Some(0),
                 )),
                 Some(&mut runners),
+                #[cfg(feature = "transparent-inputs")]
+                |_addr| Ok::<_, Infallible>(None),
             )
             .unwrap();
 
@@ -1089,11 +1222,11 @@ mod tests {
         });
 
         // Single-threaded scan (no batch runners); the spend-side nullifier check runs first.
-        let result = scan_block_with_runners::<_, _, _, (), (), ()>(
+        let result = scan_block_with_runners::<_, _, _, (), (), (), Infallible>(
             &network,
             cb,
             &scanning_keys,
-            &Nullifiers::empty(),
+            &SpendIdentifiers::empty(),
             Some(&BlockMetadata::from_parts(
                 BlockHeight::from(0),
                 BlockHash([0u8; 32]),
@@ -1102,15 +1235,17 @@ mod tests {
                 Some(0),
             )),
             None,
+            #[cfg(feature = "transparent-inputs")]
+            |_addr| Ok::<_, Infallible>(None),
         );
         assert!(
             matches!(
                 result,
-                Err(ScanError::EncodingInvalid {
+                Err(ScanBlockError::Scan(ScanError::EncodingInvalid {
                     pool_type: ShieldedPool::Ironwood,
                     index: 0,
                     ..
-                })
+                }))
             ),
             "a malformed Ironwood spend nullifier must produce a handleable ScanError",
         );
@@ -1150,13 +1285,15 @@ mod tests {
                 None
             };
 
-            let scanned_block = scan_block_with_runners(
+            let scanned_block = scan_block_with_runners::<_, _, _, _, _, _, Infallible>(
                 &network,
                 cb,
                 &scanning_keys,
-                &Nullifiers::empty(),
+                &SpendIdentifiers::empty(),
                 None,
                 batch_runners.as_mut(),
+                #[cfg(feature = "transparent-inputs")]
+                |_addr| Ok::<_, Infallible>(None),
             )
             .unwrap();
             let txs = scanned_block.transactions();
@@ -1201,12 +1338,16 @@ mod tests {
         let scanning_keys = ScanningKeys::<AccountId, Infallible>::empty();
 
         let nf = Nullifier([7; 32]);
-        let nullifiers = Nullifiers::new(
-            vec![(account, nf)],
-            #[cfg(feature = "orchard")]
-            vec![],
-            #[cfg(feature = "orchard")]
-            vec![],
+        let spend_ids = SpendIdentifiers::new(
+            Nullifiers::new(
+                vec![(account, nf)],
+                #[cfg(feature = "orchard")]
+                vec![],
+                #[cfg(feature = "orchard")]
+                vec![],
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            HashMap::new(),
         );
 
         let cb = fake_compact_block(
@@ -1220,7 +1361,16 @@ mod tests {
         );
         assert_eq!(cb.vtx.len(), 2);
 
-        let scanned_block = scan_block(&network, cb, &scanning_keys, &nullifiers, None).unwrap();
+        let scanned_block = scan_block::<_, _, _, Infallible>(
+            &network,
+            cb,
+            &scanning_keys,
+            &spend_ids,
+            None,
+            #[cfg(feature = "transparent-inputs")]
+            |_addr| Ok::<_, Infallible>(None),
+        )
+        .unwrap();
         let txs = scanned_block.transactions();
         assert_eq!(txs.len(), 1);
 
