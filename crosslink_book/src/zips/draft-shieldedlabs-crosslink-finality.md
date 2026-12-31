@@ -648,6 +648,9 @@ only if all of the following hold.
 5. No bit of its bitmap is set at position $\mathsf{ROSTER\_SIZE}$ or above (the voting roster
    [^crosslink-staking-voting-roster]).
 
+A node may establish rule 4 without the signatures, from a certificate proof (proofs of certificates
+[^crosslink-networking-proofs-of-certificates]).
+
 If $S$ is 0, because $V$ is empty, the only valid fat pointer is the one for the genesis TFC.
 
 The round is the round whose precommits the pointer carries. It is not required to be the round in
@@ -781,8 +784,10 @@ null too. Carrying the fat pointer of $P$ always satisfies these rules, since $P
 #### Determinability
 
 A block is not yet determinable while its fat pointer names a TFC the node does not hold, the node
-does not have the signatures of its fat pointer, or the node cannot place its snapshot or its
-parent's snapshot on a chain, and no rule the node can already evaluate refuses it. The node holds
+has neither the signatures of its fat pointer nor a certificate proof that covers it (proofs of
+certificates [^crosslink-networking-proofs-of-certificates]), or the node cannot place its snapshot
+or its parent's snapshot on a chain, and no rule the node can already evaluate refuses it. The node
+holds
 such a block, neither accepting nor refusing it, and evaluates it again when what it lacks arrives.
 The decision of a rule that depends on the cited TFC is the same for every node that holds it. A
 block that violates a rule from data that is immutable once held, such as Activation, the block commitments, Extension between two pointers that resolve,
@@ -1555,6 +1560,8 @@ Zcash Trailing Finality Layer book [^tfl-book].
 [^crosslink-bft-protocol-equivocation]: [Draft ZIP: Crosslink: BFT Protocol, section "Equivocation"](draft-shieldedlabs-crosslink-bft-protocol.md#equivocation)
 
 [^crosslink-bft-protocol-votes]: [Draft ZIP: Crosslink: BFT Protocol, section "Votes"](draft-shieldedlabs-crosslink-bft-protocol.md#votes)
+
+[^crosslink-networking-proofs-of-certificates]: [Draft ZIP: Crosslink: Network Protocol, section "Proofs of certificates"](draft-shieldedlabs-crosslink-networking.md#proofs-of-certificates)
 
 [^crosslink-networking-proofs-of-chain-work]: [Draft ZIP: Crosslink: Network Protocol, section "Proofs of chain work"](draft-shieldedlabs-crosslink-networking.md#proofs-of-chain-work)
 

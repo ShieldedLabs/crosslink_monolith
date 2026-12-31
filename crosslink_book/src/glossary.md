@@ -37,6 +37,8 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Candidate ($\mathsf{candidate}(H)$).** For a proof-of-work block $H$ with a fat pointer, the lower of the snapshot of the TFC it names and the block $\sigma$ below $H$. Defined in [Trailing Finality § Local finality](zips/draft-shieldedlabs-crosslink-finality.md#local-finality).
 
+**Certificate proof.** A proof that each fat pointer of a list, from the first on, has a precommit quorum by the signers its bitmap names, checked without the signatures. Defined in [Network Protocol § Proofs of certificates](zips/draft-shieldedlabs-crosslink-networking.md#proofs-of-certificates).
+
 **Co-signature.** A second signature on a vote or proposal, by a newer hot key of its signer than the roster names; a finalizer whose decided chain carries that newer key counts the vote or proposal only with it. Defined in [BFT Protocol § Finalizer discovery and connections](zips/draft-shieldedlabs-crosslink-bft-protocol.md#finalizer-discovery-and-connections). Code: `CoSig`, `cosig`.
 
 **Cold key.** A finalizer's long-lived identity key, under a hash-based signature scheme; it signs hot-key certificates only. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).
@@ -108,6 +110,8 @@ reference implementation uses where it differs; it appears nowhere else in the b
 **One-third bound.** An assumption about the BFT protocol: for every BFT height, fewer than one third of the voting units are ever cast non-honestly. Defined in [Trailing Finality § Model and assumptions](zips/draft-shieldedlabs-crosslink-finality.md#the-bft-subprotocol).
 
 **Precommit certificate.** For a round and a value, the precommits for that value in that round by distinct roster members that together are a quorum; it decides the value. Defined in [BFT Protocol § Terminology](zips/draft-shieldedlabs-crosslink-bft-protocol.md#terminology).
+
+**Precommit quorum.** For a TFC, valid precommits for it in one round by roster members that together hold more than two thirds of the roster's stake. Defined in [Network Protocol § Terminology](zips/draft-shieldedlabs-crosslink-networking.md#terminology).
 
 **Prefix Agreement.** An assumption about proof of work: honest nodes agree, whenever they look, on their confirmed prefixes, those pruned by $\sigma$ blocks. Defined in [Trailing Finality § Model and assumptions](zips/draft-shieldedlabs-crosslink-finality.md#the-proof-of-work-subprotocol).
 

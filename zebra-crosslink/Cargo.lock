@@ -121,10 +121,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "allocator"
-version = "0.1.0"
-
-[[package]]
 name = "allocator-api2"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -772,6 +768,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "certificate-list"
+version = "0.1.0"
+dependencies = [
+ "keccak256",
+ "pq-statement",
+]
+
+[[package]]
 name = "cexpr"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1324,50 +1328,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "crosslink-compact"
-version = "0.1.0"
-
-[[package]]
-name = "crosslink-engine"
-version = "0.1.0"
-dependencies = [
- "allocator",
- "anyhow",
- "bincode",
- "blake3",
- "crosslink-compact",
- "crosslink-metal",
- "crosslink-proof-hash",
- "crosslink-sme",
- "fiat_shamir_prover",
- "native-blake3",
- "parallel",
- "pcs",
- "pq-statement",
- "primitives",
- "rayon",
- "tracing",
- "verifier",
-]
-
-[[package]]
-name = "crosslink-host-clmul"
-version = "0.1.0"
-
-[[package]]
 name = "crosslink-metal"
 version = "0.1.0"
 dependencies = [
  "metal",
-]
-
-[[package]]
-name = "crosslink-proof-hash"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "crosslink-compact",
- "crosslink-sme",
 ]
 
 [[package]]
@@ -1722,6 +1686,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dispatch"
+version = "0.1.0"
+dependencies = [
+ "isa",
+ "lean_vm_core",
+ "verifier",
+]
+
+[[package]]
 name = "dispatch2"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1954,7 +1927,7 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 name = "fiat_shamir_prover"
 version = "0.1.0"
 dependencies = [
- "crosslink-proof-hash",
+ "keccak256",
  "parallel",
  "primitives",
  "verifier",
@@ -3055,6 +3028,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
+name = "isa"
+version = "0.1.0"
+dependencies = [
+ "verifier",
+]
+
+[[package]]
 name = "itertools"
 version = "0.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3281,6 +3261,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "keccak256"
+version = "0.1.0"
+dependencies = [
+ "rust_compat",
+]
+
+[[package]]
+name = "keccak_gkr"
+version = "0.1.0"
+dependencies = [
+ "fiat_shamir_prover",
+ "parallel",
+ "pcs",
+ "primitives",
+ "rust_compat",
+ "tracing",
+ "verifier",
+]
+
+[[package]]
 name = "kem"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3321,6 +3321,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
 dependencies = [
  "spin",
+]
+
+[[package]]
+name = "lean_vm_core"
+version = "0.1.0"
+dependencies = [
+ "fiat_shamir_prover",
+ "isa",
+ "keccak_gkr",
+ "parallel",
+ "pcs",
+ "primitives",
+ "rust_compat",
+ "tracing",
+ "verifier",
 ]
 
 [[package]]
@@ -3697,8 +3712,13 @@ dependencies = [
  "blake3",
  "crosslink-metal",
  "crosslink-sme",
+ "fiat_shamir_prover",
+ "keccak256",
+ "packed-verifier",
+ "pcs",
  "primitives",
  "rayon",
+ "verifier",
 ]
 
 [[package]]
@@ -4199,6 +4219,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d211803b9b6b570f68772237e415a029d5a50c65d382910b879fb19d3271f94d"
 
 [[package]]
+name = "packed-verifier"
+version = "0.1.0"
+
+[[package]]
 name = "pairing"
 version = "0.24.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4298,8 +4322,6 @@ checksum = "df94ce210e5bc13cb6651479fa48d14f601d9858cfe0467f43ae157023b938d3"
 name = "pcs"
 version = "0.1.0"
 dependencies = [
- "crosslink-metal",
- "crosslink-proof-hash",
  "fiat_shamir_prover",
  "parallel",
  "primitives",
@@ -4596,7 +4618,9 @@ dependencies = [
 name = "primitives"
 version = "0.1.0"
 dependencies = [
+ "keccak256",
  "parallel",
+ "rust_compat",
  "verifier",
 ]
 
@@ -5057,6 +5081,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "recursion-vm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "certificate-list",
+ "dispatch",
+ "fiat_shamir_prover",
+ "isa",
+ "keccak256",
+ "lean_vm_core",
+ "native-blake3",
+ "pq-blincs",
+ "pq-statement",
+ "primitives",
+ "tracing",
+ "verifier",
+ "zkdsl_compiler",
+]
+
+[[package]]
 name = "reddsa"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5333,6 +5377,10 @@ name = "route-recognizer"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "afab94fb28594581f62d981211a9a4d53cc8130bbcbbb89a0440d9b8e81a7746"
+
+[[package]]
+name = "rust_compat"
+version = "0.1.0"
 
 [[package]]
 name = "rustc-demangle"
@@ -7319,11 +7367,6 @@ dependencies = [
 [[package]]
 name = "verifier"
 version = "0.1.0"
-dependencies = [
- "crosslink-compact",
- "crosslink-host-clmul",
- "crosslink-proof-hash",
-]
 
 [[package]]
 name = "version_check"
@@ -8702,6 +8745,7 @@ dependencies = [
  "bincode",
  "blake3",
  "bond-accel",
+ "certificate-list",
  "chrono",
  "color-eyre",
  "crossbeam-channel",
@@ -8817,6 +8861,7 @@ dependencies = [
  "bip39",
  "blake3",
  "bytes",
+ "certificate-list",
  "chrono",
  "clap",
  "color-eyre",
@@ -8825,7 +8870,6 @@ dependencies = [
  "cosmo-build",
  "cosmo-compat",
  "criterion",
- "crosslink-engine",
  "crosslink-visualizer-link",
  "crosslink-wallet",
  "derive-new",
@@ -8869,6 +8913,7 @@ dependencies = [
  "rand_chacha 0.10.0",
  "rayon",
  "rcgen",
+ "recursion-vm",
  "regex",
  "reqwest 0.12.28",
  "ripemd 0.1.3",
@@ -9054,6 +9099,15 @@ dependencies = [
  "percent-encoding",
  "zcash_address",
  "zcash_protocol",
+]
+
+[[package]]
+name = "zkdsl_compiler"
+version = "0.1.0"
+dependencies = [
+ "isa",
+ "keccak256",
+ "verifier",
 ]
 
 [[package]]

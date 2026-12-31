@@ -420,7 +420,7 @@ These subcommands remain: `copy-state`, `export-chain`, `generate`, `import-chai
 
 An old database is neither opened nor converted. What to do: let the node sync from genesis. A tool that reads RocksDB directly has to use the new directory (`v41`) and names.
 
-A `bft_block_by_height` row is the TFC's encoding, with the digest of its parent's signatures. A `bft_fat_pointer_by_height` row is the fat pointer without its signatures: hash (32), height (8), round (4), bitmap (16). A `block_header_by_height` row ends with the same 60 bytes for a block of version 5 or above. All signatures are in `certificate_signatures`: the key is those 60 bytes, the value is the signatures, lowest position first, each with its scheme tag. A certificate that the node took on a proof has no row there. A node takes certificates on proofs when it syncs from peers that prove them. A hybrid build never does. Nothing deletes a `certificate_signatures` row.
+A `bft_block_by_height` row is the TFC's encoding, with the digest of its parent's signatures. A `bft_fat_pointer_by_height` row is the fat pointer without its signatures: hash (32), height (8), round (4), bitmap (16). A `block_header_by_height` row ends with the same 60 bytes for a block of version 5 or above. All signatures are in `certificate_signatures`: the key is those 60 bytes, the value is the signatures, lowest position first, each with its scheme tag. A certificate that the node took on a proof has no row there. A node takes certificates on proofs when it syncs from peers that serve them: see [Certificate proofs](#certificate-proofs). A hybrid build never does. Nothing deletes a `certificate_signatures` row.
 
 The value of an active bond, and the unconverted rewards of a finalizer among the first 100 by stake, are held as shares of one pool. No row states them in zats. `getbondinfo` and `getfinalizerrewardbalance` do. To compute them from the database, read three kinds of rows. All numbers are big-endian, and the fields follow each other in this order:
 
@@ -436,6 +436,27 @@ The value of an active bond, and the unconverted rewards of a finalizer among th
 4. A finalizer's stake is (line × pool `total` / pool `shares`, rounded down, + `bank_zats` × 2^32 + `bank_frac`) / 2^32, rounded down. For its unconverted rewards, put `bank_shares` in place of the line.
 
 With pool `shares` = 0, a share is worth nothing. Products need 256 bits. These rows hold the state at the newest finalized block, and every block overwrites them. The stakes at each finalized block stay in `aggregated_stakes_by_hash`, under the block's hash. Where: `value_from_rows`, `bank_from_rows` and `stake_from_rows` in `zebra-crosslink/bond-accel/src/share_pool.rs`; `disk_format/bond.rs` in the directory above.
+
+### Certificate proofs
+
+A joining node downloads old TFCs and blocks without the finalizers' signatures. In their place it asks a peer for one running proof of each of two lists: `tfc`, the certificates of the decided TFCs, and `pow`, the certificates in the fat pointers of final PoW blocks. One proof covers its list from the start, and stays at about 280 to 350 KB. The node still downloads and checks every TFC and every block. The `pow` proof covers those certificates alone, and shows nothing about hash work or transactions.
+
+| What | Detail |
+|---|---|
+| Config | There is no key for it. Every default build makes and uses proofs. A hybrid build does neither. |
+| Processes | The node starts its own program again as `zebrad certificate-proofs`, once for proving and once for checking, at low priority. If one dies, the node carries on and tries again after a minute. Do not run the subcommand yourself. |
+| Files | `certificate_proofs` in `state.cache_dir` holds files named `tfc-<n>` and `pow-<n>`, where `n` is the number of certificates covered. The last 16 proofs and every 1,000th are kept: about 3.5 MB for each 10,000 certificates of a list. |
+
+What to expect on a small machine:
+
+- **Following the chain needs no proving.** Checking a proof takes about 30 ms. A node that proves too slowly still follows both chains, votes and mines. Its own proofs fall behind, so it serves shorter ones.
+- **Memory.** The proving process peaked at 1.1 GiB with 3 finalizers and 2.1 GiB with 100. When memory runs out, Linux stops that process before the node.
+- **Processor.** Each certificate costs one proof of its signatures, then one step for each list. With 100 finalizers, 67 of them signing, these took 2.9 s and 0.9 s on a 20-thread laptop under Linux. A machine with few cores can fall behind a full roster.
+- **The newest certificates.** A proof ends a little below the tip. A joining node downloads what is past its end with signatures. If a proof should cover a certificate and does not within 20 seconds, the node asks for its signatures, and downloads everything with signatures for 2 minutes.
+
+A fault in the proof system could mislead a joining node about which certificates were signed. Consensus rules do not depend on proofs, and a node that checked the signatures itself is unaffected.
+
+Where: `zebra-crosslink/zebra-state/src/new_network/proof_threads.rs` and `proof_program.rs`, `zebra-crosslink/zebrad/src/certificate_proofs.rs`.
 
 ### Files beside the seed
 
@@ -459,8 +480,17 @@ The blocks and TFCs inside an old file are in the old formats and belong to the 
 
 Structured log events carry a name such as `bft.vote`. These names were found by a search for single-line log calls, so a name split over several lines can be missing here.
 
-- Added on `dev`: `bft.cosignatures_verified`, `bft.equivocation`, `bft.hot_key_newest`, `bft.hot_key_not_derived`, `bft.pq_stats`, `finalizer.cold_sign_request`, `finalizer.hot_key_certificate`, `finalizer.intent_counter`, `network.evicted`.
+- Added on `dev`: `bft.cosignatures_verified`, `bft.equivocation`, `bft.hot_key_newest`, `bft.hot_key_not_derived`, `bft.pq_stats`, `finalizer.cold_sign_request`, `finalizer.hot_key_certificate`, `finalizer.intent_counter`, `network.evicted`, and the `proofs.` events in the table below.
 - Removed from `main`: `bft.` followed by each of `attestation_expired`, `attestation_invalid`, `block_needed`, `certified_proposal_adopted`, `chunk_conflict`, `chunk_out_of_bounds`, `chunks_requested`, `condition`, `decided`, `decision_pending`, `decision_roster`, `empty_roster`, `gossip_batch`, `gossip_send`, `handshake_invalid`, `hole_punch`, `identity`, `inactive_validator`, `invalid_packet`, `listening`, `network_rate`, `own_key_missing`, `packet_tag`, `peer_disconnected`, `peer_protocol_error`, `peer_reconnected`, `peer_status`, `proposal`, `proposal_chunks`, `proposal_equivocation`, `proposal_hash_mismatch`, `proposal_restarted`, `proposal_signature_invalid`, `receive_loop`, `roster`, `roster_capacity_exceeded`, `round_state`, `signature_mismatch`, `signature_valid`, `signed`, `signing_floor`, `timeout`, `unexpected_packet`, `vote`, `vote_counts`, `vote_counts_mismatch`, `vote_equivocation`, `vote_repeated`, `vote_withheld`, `wal_unreadable`, `wal_write_failed`, `zero_stake`.
+
+| Event | When | Fields |
+|---|---|---|
+| `proofs.extended` | This node made its proof of a list one certificate longer | `chain`, `entries` (certificates covered), `bytes`, `seconds`, and on Linux `peak_mib`, the most memory the proving process has used |
+| `proofs.verified` | A peer's proof was checked and is good | `chain`, `entries`, `peer`, `height`, `bytes` |
+| `proofs.covered` | This node reached the last certificate that a peer's proof covers, and serves that proof from then on | `chain`, `entry` (counted from 0) |
+| `proofs.signatures_received` | Signatures of certificates arrived from a peer | `certificates`, `bytes`: running totals since the node started, 0 until one arrives |
+
+`chain` says which list: the certificates of TFCs, or those in PoW blocks.
 
 | Purpose | Old text | New text |
 |---|---|---|
@@ -653,8 +683,10 @@ An ordinary node operator changes only the config. This section is for crawlers,
 | Peer address suffix | `-fCmrBqp` | same | |
 | `PROTOCOL_VERSION` of peer packets | 1 | 1 | `zebra-crosslink/peer-networking/src/protocol.rs` |
 | Capability `1<<1` (`CAPABILITY_BFT_VALID_ROUND`) | sent | deleted | same file |
-| Capability `1<<3` (`CAPABILITY_CERTIFICATE_PROOFS`) | | sent: the node reads messages 0x47, 0x49 and 0x4B | same file |
-| Messages `0x47` and `0x48` | | a request for a proof of certificates, and the proof. Sent only to peers with capability `1<<3`. | `zebra-crosslink/zebra-state/src/new_network/proof_sync.rs` |
+| Capability `1<<3` (`CAPABILITY_CERTIFICATE_PROOFS`) | | sent: the node reads messages 0x47, 0x49, 0x4B and 0x4D | same file |
+| Message `0x47` | | a request for the peer's longest proof of one list: list u8 (0 = TFCs, 1 = PoW blocks), then u32 LE, how many certificates the asker's own proof covers. Only a longer proof is sent in answer. The request goes only to peers with capability `1<<3`. | `zebra-crosslink/zebra-state/src/new_network/proof_sync.rs` |
+| Message `0x48` | | the proof: list u8, `n` u32 LE, the BFT or PoW block height of the last certificate u32 LE, a 32-byte root for each full 1,024 of the `n` certificates, a 32-byte line for each of the last `n % 1024`, then the proof to the end of the message | same file |
+| Messages `0x4D` and `0x4E` | | a request for the 1,024 lines under one root: list u8, number of the root u32 LE. The answer is the same two fields, then 1,024 lines of 32 bytes. The request goes only to peers with capability `1<<3`. | same file |
 | Messages `0x49` and `0x4A` | | a request for decided TFCs without signatures, and the TFCs, each with its 60-byte fat pointer: hash, height, round, bitmap. The request goes only to peers with capability `1<<3`. | `zebra-crosslink/zebra-state/src/new_network/bft_sync.rs` |
 | Messages `0x4B` and `0x4C` | | a request for signatures by 60-byte fat pointer, and the fat pointers with their signatures. The request goes only to peers with capability `1<<3`. | `zebra-crosslink/zebra-state/src/new_network/certificate_sync.rs` |
 | Block request `0x03` and block chunk `0x02` | | each header ends with one more byte: 1 = the signatures of the block's fat pointer follow the block, 0 = the block alone. The chunk repeats the request's byte, and its offset and size count the signatures. A node that lacks the signatures does not answer a request for them. | `zebra-crosslink/zebra-state/src/new_network.rs` |
@@ -1113,7 +1145,7 @@ Every rule of NU7 and NU8 holds from block 1. Where: `zebra-crosslink/zebra-chai
 This file was written from the source. The lists for a [node operator](#node-operator) and a [finalizer operator](#finalizer-operator) were carried out on Nightly on 2026-12-30, on Windows, with a new config and a new seed: the finalizer joined the roster and its votes were counted. Of the steps for leaving, one unbond and one conversion of rewards were mined; the withdrawal and the unbond of a converted bond were not tried. Editing an old config and moving an old seed were not part of that. The other instructions were not carried out step by step.
 
 1. **Release height.** `ESTIMATED_RELEASE_HEIGHT` is 0 on `dev`. A release may set another value.
-2. **Syncing by proof.** A new node synced 1,300 blocks of Nightly in two minutes on 2026-12-30. It took nearly all certificates in TFCs on proofs, and most of those in PoW blocks with their signatures. A longer chain and a roster of more than three were not tried.
+2. **Syncing by proof.** No sync by these proofs has been carried out on a network. The longest proof measured covers 200 certificates of 100 finalizers with test keys, made under Linux.
 3. **Hot keys over RPC.** No RPC or gRPC method that returns a finalizer's hot key was found. Index PublishHotKey actions.
 4. **Log event names.** Both lists come from a search of single-line log calls and can miss some.
 5. **Wallet RPC access control.** No authentication was seen in `crosslink-wallet/src/wallet/rpc.rs`, and a wallet answered calls that carried no password. No other way in was tried.

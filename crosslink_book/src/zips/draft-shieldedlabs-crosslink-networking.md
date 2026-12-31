@@ -81,6 +81,16 @@ Proof of chain work
 : A sample of a chain's blocks, with the paths that tie each to the history tree roots in a tip's
   header, from which a peer's claim about the total work of its chain is checked.
 
+Precommit quorum
+: For a TFC, valid precommits for it in one round by members of the voting roster of its BFT height
+  that together hold more than two thirds of the roster's stake. A fat pointer names the signers of
+  one in its bitmap, and carries their signatures.
+
+Certificate proof
+: A proof that each fat pointer of a list has a precommit quorum by exactly the signers its bitmap
+  names. It has about the same size whatever the length of the list, and is checked without any of
+  the signatures.
+
 
 # Abstract
 
@@ -88,7 +98,8 @@ Crosslink nodes talk to each other over STP, an encrypted and authenticated tran
 which each node is identified by a public key, and run NewNet on top of it. This ZIP specifies
 NewNet: the byte encoding of each message and what a node answers to it. Nodes relay blocks and
 transactions by pull: a node tells its peers what it holds, and a peer asks for what it lacks. A
-node that is far behind syncs decided trailing finality certificates in ranges, and checks a peer's
+node that is far behind syncs decided trailing finality certificates in ranges, and can take one
+proof for a whole chain of them in place of the finalizers' signatures. It checks a peer's
 claim about the total work of its chain by sampling the chain's history trees, without downloading
 the chain. Finalizers exchange the messages of the BFT protocol on a channel that transfers of
 blocks cannot delay. A node that holds a voting key proves it to each peer by signing the
@@ -128,7 +139,8 @@ who connects to a finalizer's address can link the address to the key.
 A node announces the identifiers of the transactions in its mempool to its peers, as Zcash nodes do,
 and a node that answers a request for its whole mempool tells the requester everything in it.
 
-A proof of chain work reveals only headers, which are public.
+A proof of chain work reveals only headers, which are public. A certificate proof and its lines are
+computed from public data: votes, signatures and voting rosters.
 
 TODO: How do nodes limit what they reveal about their mempool to peers they do not know?
 
@@ -169,7 +181,7 @@ larger one. All integers in NewNet messages are unsigned and little-endian unles
 otherwise.
 
 STP gives each connection three channels: live BFT messages, small control messages (status and
-requests), and bulk data (blocks, decided TFCs, proofs of chain work and BFT frames that carry a
+requests), and bulk data (blocks, decided TFCs, proofs, signatures and BFT frames that carry a
 proposal). A connection's bandwidth is shared between its busy channels so that a vote does not wait
 behind a block. A node MAY cap the rate of the bulk channel; it MUST NOT delay the live channel for
 the others. A receiver cannot tell which channel a message came on, so what a message is depends on
@@ -213,12 +225,14 @@ ignores.
 | 0x44 | Tip | control | The claim. |
 | 0x45 | Proof request | control | Asks for samples of the claimed chain. |
 | 0x46 | Proof | bulk | The samples. |
-| 0x47 | Certificate proof request | control | Asks for a proof of certificates. |
-| 0x48 | Certificate proof | bulk | The proof, with what it proves. |
+| 0x47 | Certificate proof request | control | Asks for a peer's certificate proof of one list of fat pointers. |
+| 0x48 | Certificate proof | bulk | The proof, with what commits to the list it proves. |
 | 0x49 | BFT request without signatures | control | Asks for a range of decided heights without signatures. |
 | 0x4A | BFT decisions without signatures | bulk | Decided heights, each fat pointer without its signatures. |
 | 0x4B | Signatures request | control | Asks for the signatures of certificates, by their votes and signers. |
 | 0x4C | Signatures | bulk | Certificates with their signatures. |
+| 0x4D | Lines request | control | Asks for one page of the lines a certificate proof covers. |
+| 0x4E | Lines | bulk | The 1,024 lines of the page. |
 
 Types 0x0C to 0x0F are reserved for transaction relay.
 
@@ -236,14 +250,14 @@ After the handshake, each side sends a hello once.
 |---|---|---|---|
 | Type | 1 | byte | 0x07. |
 | Version | 2 | unsigned integer | The protocol version: 1 for the protocol described here. |
-| Capabilities | 8 | bit set | Bit 0: speaks Crosslink's extensions (types 0x40 to 0x7F). Bit 1: reserved. Bit 2: answers tip and proof requests. Bit 3: reads certificate proof requests. |
+| Capabilities | 8 | bit set | Bit 0: speaks Crosslink's extensions (types 0x40 to 0x7F). Bit 1: reserved. Bit 2: answers tip and proof requests. Bit 3: reads the requests of [Proofs of certificates](#proofs-of-certificates). |
 
 A receiver MUST allow trailing bytes after the capabilities, so that a later version may append
 fields, and does not close the connection because the version differs: it uses the version only to
 tell a message of a later protocol from a malformed one. A node SHOULD NOT send a request of a type
 0x40 to 0x7F to a peer whose hello does not set bit 0, a tip or proof request to one whose hello
-does not set bit 2, or a certificate proof request to one whose hello does not set bit 3. A node that
-has not yet received a peer's hello treats the peer as having no capabilities.
+does not set bit 2, or a request of type 0x47, 0x49, 0x4B or 0x4D to one whose hello does not set
+bit 3. A node that has not yet received a peer's hello treats the peer as having no capabilities.
 
 ## Peer addresses and discovery
 
@@ -293,6 +307,8 @@ NewNet's messages share STP's connections and carry:
 - Sync of decided TFCs: a node reports how many BFT heights it has decided, and a node catching up
   requests ranges of decided heights, each with its certificate.
 - Proofs of chain work: a node asks a peer to prove the total work of a chain it claims.
+- Proofs of certificates: a node asks a peer for one proof that stands for the signatures of a whole
+  list of fat pointers, and fetches TFCs and blocks without the signatures it covers.
 - BFT messages: the proposals and votes that finalizers send each other, and the proofs that tie a
   finalizer's key to a connection.
 
@@ -462,8 +478,9 @@ TODO: The encoding of the fat pointer under the post-quantum voting keys, whose 
 
 A node that receives a decided height checks it as it checks any TFC given with a fat pointer: its
 snapshot and headers by the rules of Crosslink: Trailing Finality [^crosslink-finality], and the fat
-pointer's signatures against the voting roster of that height. The fat pointer MUST carry more than
-two thirds of the roster's stake. A decided height is data, not a vote: a node that receives one
+pointer against the voting roster of that height, by its signatures or by a certificate proof
+([Proofs of certificates](#proofs-of-certificates)). The signers of the fat pointer MUST hold more
+than two thirds of the roster's stake. A decided height is data: a node that receives one
 does not vote on it. If the node has already decided that height, a decision that names a different
 TFC is handled as conflicting trailing finality certificates are
 [^crosslink-finality-conflicting-trailing-finality-certificates].
@@ -574,11 +591,209 @@ follow such a chain, even a heavier one.
 
 ## Proofs of certificates
 
-TODO: The certificate proof request (type byte 0x47) and certificate proof (type byte 0x48), the two
-chains of certificates they number, what a receiver checks, the messages that carry decisions without
-signatures, signatures by digest and blocks without signatures (type bytes 0x49 to 0x4E), and when a
-proof stands for signatures: `new_network.rs` in `zebra-crosslink/zebra-state/src/`, `proof_sync.rs`, `proof_threads.rs`, `bft_sync.rs` and `certificate_sync.rs` in
-`zebra-crosslink/zebra-state/src/new_network/`, and `librustzcash/zcash_primitives/src/bft/proof_input.rs`.
+A node that joins the network checks a precommit quorum for every TFC and for the fat pointers of
+its blocks. The signatures are most of what it would download for that. A certificate proof stands
+for them: one proof shows that every fat pointer of a list, from the first one on, has a precommit
+quorum. A node that holds the proof downloads every TFC and every block, and none of the signatures
+the proof covers.
+
+A proof is extended by one fat pointer at a time. Whoever extends it proves the precommit quorum of
+the next fat pointer from its signatures, and proves that the proof before it was valid. Making
+proofs is optional: a node that makes none can still use and serve the proofs of others.
+
+### Lists of fat pointers
+
+There are two lists, each with proofs of its own, numbered by a *chain byte*:
+
+- Chain 0, the *TFC list*. Entry $i ⦂ \mathbb{N}$, from 0, is the fat pointer to the TFC of BFT
+  height $i + 1$, exactly as the TFC of height $i + 2$ carries it. An entry therefore exists once the
+  TFC after the one it names is decided.
+- Chain 1, the *PoW list*. Its entries are, in order of height, the fat pointers of the final blocks
+  that name a TFC their parent does not name. Final blocks are those of the node's best chain that
+  it no longer reorganizes.
+
+The genesis TFC has no signers, and a fat pointer to it is in neither list. The two lists can hold
+different fat pointers for one TFC, because a block may name other signers than the next TFC does.
+
+A *line* is a 32-byte hash that stands for one entry. $\mathsf{K}(x)$ is Keccak-256 [^Keccak] with
+Keccak's original padding, and $\|$ is concatenation. For an entry whose TFC has a voting roster
+[^crosslink-staking-voting-roster] of $n ⦂ \mathbb{N}$ seats, let $w ⦂ \mathbb{N}$ be the least power
+of two that is at least $n$. The line is
+$$\mathsf{K}(\mathsf{vote} \,\|\, \mathsf{roster} \,\|\, \mathsf{signers} \,\|\, \mathsf{count}(w) \,\|\, \mathsf{count}(w + n))$$
+where
+
+- $\mathsf{vote}$ is the vote digest of the precommit the fat pointer carries, under the vote
+  namespace of its BFT height (votes [^crosslink-bft-protocol-votes]);
+- $\mathsf{roster}$ is the root of a binary Merkle tree of $w$ leaves in roster order. The leaf of a
+  seat is the 32-byte output of BLAKE3 in key derivation mode, with the context string
+  `crosslink_zkp_epoch 2026-12-18 roster leaf v1`, over the seat's hot key without its scheme tag,
+  its stake in 8 bytes, and its finalizer identity. A leaf past the last seat is 32 zero bytes. A
+  node of the tree is the output of the same mode over its left child followed by its right child,
+  with the context string `crosslink_zkp_epoch 2026-12-18 roster node v1`;
+- $\mathsf{signers}$ is the root of a binary Merkle tree of $w$ leaves in roster order, whose leaf is
+  $\mathsf{K}$ of the 16-byte integer 1 for a seat that signed and of the 16-byte integer 0 for any
+  other, and whose node is $\mathsf{K}$ of its left child followed by its right child; and
+- $\mathsf{count}(e)$ is 16 bytes: the polynomial $x^e$ over $\mathrm{GF}(2)$ modulo
+  $x^{64} + x^4 + x^3 + x + 1$, as an 8-byte integer whose bit $i$ is the coefficient of $x^i$, then
+  8 zero bytes.
+
+A line exists only for a fat pointer that names a precommit quorum of a roster whose hot keys are all
+BLINCS keys. A list ends before its first entry that has no line.
+
+The lines of a list are committed to as the roots of full binary trees over them, the largest tree
+first, whose node is $\mathsf{K}$ of its left child followed by its right child. A list of $n$ lines
+has one tree of $2^h$ lines for each bit $h$ set in $n$. Its *commitment* is $\mathsf{K}$ of $n$ in 16
+bytes, followed by 32 values of 32 bytes: for each $h$ from 0 to 31, the root of the tree of $2^h$
+lines, or zero bytes if there is none. A certificate proof is checked against the commitment alone.
+
+A *page* is 1,024 consecutive lines whose first index is a multiple of 1,024. Page $k ⦂ \mathbb{N}$
+starts at line $1024k$. Its root is the root of the full binary tree over its lines.
+
+TODO: The proof system, the bytes of a proof, and how a proof is checked against a commitment, in enough detail for a second implementation. Code: `pq-fat-pointer/recursion-vm`.
+
+### Certificate proof request and certificate proof
+
+A certificate proof request (type byte 0x47) has
+
+| Field | Size (bytes) | Type | Meaning |
+|---|---|---|---|
+| Chain | 1 | byte | The chain byte of the list. |
+| Lines held | 4 | unsigned integer | The length of the longest proof of the list the requester holds; 0 if it holds none. |
+
+A node that holds a proof of more lines answers with the longest it has, in a certificate proof
+message. Any other node sends nothing. A node MUST NOT serve a proof unless every line of it is the
+line of the same entry in the node's own list.
+
+A certificate proof message (type byte 0x48) has
+
+| Field | Size (bytes) | Type | Meaning |
+|---|---|---|---|
+| Chain | 1 | byte | The chain byte of the list. |
+| Length $n ⦂ \mathbb{N}$ | 4 | unsigned integer | The number of lines the proof covers, at least 1. |
+| Last height | 4 | unsigned integer | For chain 0, the BFT height of the last entry, which is $n$. For chain 1, the height of the block that carries the last entry. |
+| Page roots | $32 \lfloor n / 1024 \rfloor$ | byte strings | The root of each full page, in order. |
+| Last lines | $32 (n \bmod 1024)$ | byte strings | The lines after the last full page, in order. |
+| Proof | variable | bytes | The proof, to the end of the message; at least 1 byte and at most $\mathsf{MAX\_CERTIFICATE\_PROOF\_SIZE}$. |
+
+A receiver ignores a certificate proof it did not ask for, and one of no more lines than it said it
+holds. It computes the commitment from the length, the page roots and the last lines, and checks the
+proof against it. If the proof does not verify, the receiver MUST NOT use any part of the message,
+and SHOULD NOT ask that peer for proofs again on the connection. If it verifies, the last lines, and
+the lines of a page that hash to its page root, are *proven lines*. The proof does not cover the last
+height of chain 1, which only tells the receiver what to ask for without signatures.
+
+### Lines request and lines
+
+A lines request (type byte 0x4D) has
+
+| Field | Size (bytes) | Type | Meaning |
+|---|---|---|---|
+| Chain | 1 | byte | The chain byte of the list. |
+| Page | 4 | unsigned integer | The number of the page wanted. |
+
+A node whose own list has the whole page answers with a lines message. Any other node sends nothing.
+
+A lines message (type byte 0x4E) has
+
+| Field | Size (bytes) | Type | Meaning |
+|---|---|---|---|
+| Chain | 1 | byte | The chain byte of the request. |
+| Page | 4 | unsigned integer | The page of the request. |
+| Lines | 32,768 | byte strings | The 1,024 lines of the page, in order. |
+
+A receiver MUST NOT use the lines unless their root is the page root that a proof it has checked
+gives for that page. It can ask any peer for a page, since the page root settles what the lines are.
+
+### Decided heights without signatures
+
+A BFT request without signatures (type byte 0x49) has the fields of a BFT request. A node that holds
+the decision of the first height answers with a BFT decisions message without signatures (type byte
+0x4A), as it answers a BFT request, whether or not it holds the signatures.
+
+The answer has the layout of a BFT decisions message, with two differences: no parent signatures
+follow the TFC of the first decision, and each fat pointer is its fixed part and its bitmap alone,
+60 bytes. A receiver MUST refuse what it refuses in a BFT decisions message, so far as the fields are
+present, and ignores an answer it did not ask for.
+
+A TFC carries the digest of its parent signatures, and a certificate proof does not show that the
+digest is right. A node that takes the parent's fat pointer on a proof does not check the digest.
+The TFC's hash covers it, so the precommit quorum for the TFC itself vouches for it.
+
+### Signatures request and signatures
+
+A signatures request (type byte 0x4B) is a 1-byte count, from 1 to
+$\mathsf{MAX\_SIGNATURES\_ASKED}$, and that many fat pointers without their signatures, 60 bytes
+each.
+
+A node that holds the signatures of any of them answers with a signatures message (type byte 0x4C): a
+1-byte count, from 1 to $\mathsf{MAX\_SIGNATURES\_ASKED}$, and for each a 4-byte length and the fat
+pointer with its signatures (see the fat pointer [^crosslink-finality-fat-pointer]). It MAY leave
+some out to bound the size of the message. A node that holds none sends nothing. A receiver uses an
+entry only for a fat pointer with the same 60 bytes, and checks its signatures before it relies on
+them.
+
+### When a proof stands for signatures
+
+A node MUST compute the line of a fat pointer itself, from the fat pointer's fixed part and bitmap
+and from the voting roster and vote namespace that its own chains give the BFT height. If that line
+is a proven line of either list, the node MAY take the signatures of the fat pointer to be valid
+without reading them. It checks every other rule for the fat pointer, the TFC and the block.
+
+A proven line says that the signers the line names, a quorum of the roster the line names, signed the
+precommit the line names. That is true wherever the line stands, so a line of either list serves for
+a fat pointer of the other. A roster of invented keys gives other lines than those the node computes.
+
+As its own list reaches an entry, a node compares its own line with the proven line of the same
+index. If the two differ, the proof is of another chain: the node MUST NOT extend or serve that
+proof, and SHOULD ask another peer for one.
+
+A certificate proof covers signatures alone. In particular:
+
+- A proof of the PoW list covers the fat pointers that final blocks carry. It shows nothing about
+  proof of work, transactions or any other rule for a block. A node downloads every block and
+  validates it fully, and checks a peer's claim of work as
+  [Proofs of chain work](#proofs-of-chain-work) says.
+- A proof changes no rule for the validity of a TFC or a block. While a fat pointer has neither a
+  proof nor signatures, what depends on it is not yet determinable, and a node MUST NOT refuse a TFC
+  or a block because no proof covers it.
+- If the proof system had a fault, a false proof could mislead a node that relies on it about which
+  fat pointers a quorum signed. A node that checked the signatures itself is unaffected.
+
+### Syncing with proofs
+
+A node that relies on proofs asks its peers for one of each list when it starts to sync, and for a
+longer one from time to time while a peer is ahead of it. If a peer does not answer, it asks another.
+It fetches the pages of lines as its own lists reach them. It MAY therefore skip
+
+- every signature that a proven line stands for, in decisions and in blocks; and
+- every certificate proof but the longest of each list, since that one covers what a shorter one does.
+
+It skips no TFC and no block.
+
+The newest fat pointers are past the end of any proof, since proving takes time, and since no later TFC
+carries the fat pointer to the newest decided TFC. The end of the TFC list, for this purpose, is the
+last height of the longest proof of it the node holds, and likewise for the PoW list.
+
+- **Up to the end.** A node SHOULD ask for decided heights and for final blocks up to the end of the
+  list without signatures ([Block request and block chunk](#block-request-and-block-chunk)).
+- **Past the end.** It SHOULD ask for what is past the end with signatures.
+- **Before the first proof.** Until it holds a proof of a list, it SHOULD ask with signatures for the
+  newest $\mathsf{UNPROVEN\_MARGIN}$ of a peer's decided heights or final blocks, and MAY ask for
+  older ones without.
+- **Fallback.** If the next decided height or block to take is up to the end and lacks only the
+  evidence for a fat pointer for $\mathsf{PROOF\_WAIT}$, the node SHOULD ask for the signatures, and for
+  a while ask for everything with signatures. If it is past the end, it SHOULD ask at once.
+- **Signatures that do not come.** If no peer sends valid signatures for a fat pointer, the node
+  drops the decision or the block that carries it, and fetches it again with its signatures from
+  another peer. A peer can send signers of its own invention, which no signatures match.
+
+Signatures are asked for by a signatures request, a BFT request, or a block request whose signatures
+byte is 1. A node that has decided every height its peers have takes part in the BFT protocol as any
+other node does, and gets the signatures of later precommits from the votes themselves.
+
+A node that took a fat pointer on a proof cannot supply its signatures. A node SHOULD keep the
+signatures it holds at least until a proof that it holds covers them: once no node has them, that
+part of the list can never be proven.
 
 ## Peer identity and handshake
 
@@ -668,6 +883,10 @@ TODO: Does NewNet replace the Zcash peer-to-peer protocol on Mainnet, or do the 
 | $\mathsf{MAX\_TX\_MESSAGE\_SIZE} ⦂ \mathbb{N}$ | 1,048,576 bytes | TODO |
 | $\mathsf{MAX\_PROPOSAL\_SIZE} ⦂ \mathbb{N}$ | 1,048,576 bytes | TODO |
 | $\mathsf{PROOF\_SAMPLES} ⦂ \mathbb{N}$ | 60 | TODO |
+| $\mathsf{MAX\_CERTIFICATE\_PROOF\_SIZE} ⦂ \mathbb{N}$ | 1,048,576 bytes | TODO |
+| $\mathsf{MAX\_SIGNATURES\_ASKED} ⦂ \mathbb{N}$ | 16 | TODO |
+| $\mathsf{PROOF\_WAIT} ⦂ \mathbb{N}$ | 20 seconds | TODO |
+| $\mathsf{UNPROVEN\_MARGIN} ⦂ \mathbb{N}$ | 16 | TODO |
 
 $\mathsf{SLACK\_BLOCKS} ⦂ \mathbb{N}$ is the reorganization limit that Zcash nodes enforce.
 $\mathsf{MAX\_PROPOSAL\_SIZE}$ is the constant of the same name in Crosslink: BFT Protocol
@@ -720,6 +939,23 @@ A decided height carries its fat pointer, so a node need not join the BFT protoc
 chain of TFCs. It verifies every height itself against the voting roster, so no peer is trusted.
 Fetching ranges lets a node catch up as fast as the blocks that cite the TFCs, not one height per
 round trip of the BFT protocol.
+
+## Rationale for proofs of certificates
+
+A hot signature is thousands of bytes, because it rests on hash functions alone, and a fat pointer
+carries one from each signer. A proof that covers a list from its start stays at a few hundred
+kilobytes, and checking it takes a fraction of a second, whatever the length of the list.
+
+The node computes every line from its own chains, so a proof need not show that the rosters are
+right, that heights follow each other or that no entry repeats.
+
+The lists are separate because a miner chooses which signers a block names. A line names no list,
+since what it says is true in both. Where the two lists hold the same fat pointer, one proof of its
+precommit quorum serves to extend both.
+
+Lines are sent by the page so that the message with the proof stays small for a long list, and a node
+fetches only the lines it is about to use. The fallback to signatures bounds the wait for peers that
+make no proofs, or that make them more slowly than TFCs are decided.
 
 ## Rationale for signing the handshake hash
 
@@ -787,6 +1023,8 @@ TODO: How does a node on Mainnet find its first peers: by configured addresses a
 
 [^FlyClient]: [B. Bünz, L. Kiffer, L. Luu, M. Zamani. "FlyClient: Super-Light Clients for Cryptocurrencies"](https://eprint.iacr.org/2019/226)
 
+[^Keccak]: [G. Bertoni, J. Daemen, M. Peeters, G. Van Assche. "The Keccak reference", Version 3.0](https://keccak.team/files/Keccak-reference-3.0.pdf)
+
 [^crosslink-finality]: [Draft ZIP: Crosslink: Trailing Finality](draft-shieldedlabs-crosslink-finality.md)
 
 [^crosslink-finality-encoding-of-a-trailing-finality-certificate]: [Draft ZIP: Crosslink: Trailing Finality, section "Encoding of a trailing finality certificate"](draft-shieldedlabs-crosslink-finality.md#encoding-of-a-trailing-finality-certificate)
@@ -808,6 +1046,8 @@ TODO: How does a node on Mainnet find its first peers: by configured addresses a
 [^crosslink-bft-protocol]: [Draft ZIP: Crosslink: BFT Protocol](draft-shieldedlabs-crosslink-bft-protocol.md)
 
 [^crosslink-bft-protocol-finalizer-discovery-and-connections]: [Draft ZIP: Crosslink: BFT Protocol, section "Finalizer discovery and connections"](draft-shieldedlabs-crosslink-bft-protocol.md#finalizer-discovery-and-connections)
+
+[^crosslink-bft-protocol-votes]: [Draft ZIP: Crosslink: BFT Protocol, section "Votes"](draft-shieldedlabs-crosslink-bft-protocol.md#votes)
 
 [^crosslink-bft-protocol-wire-encoding]: [Draft ZIP: Crosslink: BFT Protocol, section "Wire encoding"](draft-shieldedlabs-crosslink-bft-protocol.md#wire-encoding)
 

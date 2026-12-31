@@ -237,12 +237,11 @@ pub struct Config {
     /// `zebrad` names itself here. Without one a node proves nothing, asks for no proof and fetches
     /// every signature.
     ///
-    /// With it, a node proves the certificates of its decided TFCs and final PoW blocks, and keeps
-    /// the proofs in `certificate_proofs` under `cache_dir`. Proving takes seconds of every core for
-    /// each certificate. While it syncs it fetches decided TFCs without signatures where their
-    /// certificates can be proven, and takes a proof in place of the signatures. It fetches the
-    /// signatures of a certificate that no proof comes for. PoW blocks buried 2000 deep it fetches
-    /// without their certificate's signatures too.
+    /// With it, a node keeps one proof for the certificates of its decided TFCs and one for those of its
+    /// final PoW blocks, makes them longer with each new certificate, and saves them in
+    /// `certificate_proofs` under `cache_dir`. Proving takes seconds of every core for each
+    /// certificate. While it syncs it takes a peer's proofs in place of the signatures, and fetches
+    /// TFCs and PoW blocks without them as far as the proofs reach.
     ///
     /// Only BLINCS hot keys can be proven, so this does nothing in a build with
     /// `expensive-signatures`.

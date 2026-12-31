@@ -3,11 +3,12 @@
 
 use std::{io, path::PathBuf};
 
-use crosslink_engine::flat::{recursion::v5 as merged, v5 as flat, Workspace};
+use certificate_list::List;
 use pq_statement::compact::{decode, encode, Batch};
+use recursion_vm::{prove_quorum, verify_chain};
 use zebra_state::new_network::{
     proof_program::{serve, ProofEngine},
-    proof_sync::Statement,
+    proof_sync::{Line, Statement},
 };
 
 /// The executable that answers the subcommand: this one.
@@ -28,46 +29,25 @@ pub(crate) fn program() -> Option<PathBuf> {
     }
 }
 
-/// Compact v5 flat proofs of one certificate, and one layer of merging.
-#[derive(Default)]
-struct Engine {
-    workspace: Workspace,
-}
-
-fn check(statements: &[pq_statement::Statement], proof: &[u8]) -> Result<(), String> {
-    match statements {
-        [statement] if flat::verify(&encode(statement), proof) => Ok(()),
-        [_] => Err("the proof does not verify".to_owned()),
-        _ => merged::Plan::new(statements)
-            .and_then(|plan| plan.verify(statements, proof))
-            .map_err(|error| format!("{error:#}")),
-    }
-}
-
-fn decoded(statements: &[Statement]) -> Result<Vec<pq_statement::Statement>, String> {
-    statements.iter().map(|statement| decode(statement).map_err(str::to_owned)).collect()
-}
+struct Engine;
 
 impl ProofEngine for Engine {
     fn prove(&mut self, prover_input: &[u8]) -> Result<(Statement, Vec<u8>), String> {
         let batch = Batch::parse(prover_input)?;
-        let (statement, proof) = flat::prove(&batch, Some(&mut self.workspace)).map_err(|error| format!("{error:#}"))?;
+        let proof = prove_quorum(&batch).map_err(|error| format!("{error:#}"))?;
+        Ok((encode(&batch.statement()?), proof))
+    }
+
+    fn extend(&mut self, list: &List, proof: &[u8], statement: &Statement, certificate: &[u8]) -> Result<Vec<u8>, String> {
+        let before = (list.len() > 0).then(|| recursion_vm::Chain { list: list.clone(), proof: proof.to_vec() });
+        let chain = recursion_vm::Chain::extend(before.as_ref(), &decode(statement)?, certificate).map_err(|error| format!("{error:#}"))?;
         // A fault while proving must not leave this process as a proof.
-        check(std::slice::from_ref(&statement), &proof)?;
-        Ok((encode(&statement), proof))
+        self.verify(&chain.list.commitment(), &chain.proof)?;
+        Ok(chain.proof)
     }
 
-    fn merge(&mut self, statements: &[Statement], proofs: &[&[u8]]) -> Result<Vec<u8>, String> {
-        let statements = decoded(statements)?;
-        let proof = merged::Plan::new(&statements)
-            .and_then(|plan| plan.prove(&statements, proofs))
-            .map_err(|error| format!("{error:#}"))?;
-        check(&statements, &proof)?;
-        Ok(proof)
-    }
-
-    fn verify(&mut self, statements: &[Statement], proof: &[u8]) -> Result<(), String> {
-        check(&decoded(statements)?, proof)
+    fn verify(&mut self, commitment: &Line, proof: &[u8]) -> Result<(), String> {
+        verify_chain(*commitment, proof).map_err(|error| format!("{error:#}"))
     }
 }
 
@@ -92,7 +72,7 @@ pub fn run() -> i32 {
     if std::env::var_os("RUST_MIN_STACK").is_none() {
         std::env::set_var("RUST_MIN_STACK", (8 << 20).to_string());
     }
-    let served = std::thread::spawn(|| serve(io::stdin().lock(), io::stdout().lock(), &mut Engine::default())).join();
+    let served = std::thread::spawn(|| serve(io::stdin().lock(), io::stdout().lock(), &mut Engine)).join();
     match served {
         Ok(Ok(())) => 0,
         // The node hung up inside a request, or the engine panicked and has said so.

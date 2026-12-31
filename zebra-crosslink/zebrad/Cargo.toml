@@ -211,7 +211,8 @@ zcash_transparent = { workspace = true }
 zip32 = { workspace = true }
 bip39 = "2.2.0"
 # The certificate prover and verifier (src/certificate_proofs.rs).
-crosslink-engine = { path = "../../pq-fat-pointer/engine", default-features = false, features = ["host-products"] }
+certificate-list = { path = "../../pq-fat-pointer/certificate-list" }
+recursion-vm = { path = "../../pq-fat-pointer/recursion-vm" }
 pq-statement = { path = "../../pq-fat-pointer/statement" }
 
 # The Crosslink test harness and STP endpoint (src/crosslink).

@@ -176,7 +176,25 @@ impl ZebraDb {
         self.checked_prefix(id, &raw)
     }
 
+    /// [`Self::block_prefix`] without looking the certificate's signatures up.
+    pub(crate) fn block_prefix_without_signatures(
+        &self,
+        id: HashOrHeight,
+    ) -> Option<(Arc<block::Header>, block::FatPointerToTFC)> {
+        let raw = self.raw_block_header(id)?;
+        self.checked_prefix_without_signatures(id, &raw)
+    }
+
     fn checked_prefix(
+        &self,
+        id: HashOrHeight,
+        raw: &RawBytes,
+    ) -> Option<(Arc<block::Header>, block::FatPointerToTFC)> {
+        let (header, pointer) = self.checked_prefix_without_signatures(id, raw)?;
+        Some((header, self.with_stored_signatures(pointer)))
+    }
+
+    fn checked_prefix_without_signatures(
         &self,
         id: HashOrHeight,
         raw: &RawBytes,
@@ -184,7 +202,7 @@ impl ZebraDb {
         let mut bytes = raw.raw_bytes().as_slice();
         let (header, pointer) = Block::zcash_deserialize_prefix(&mut bytes).ok()?;
         let expected = id.hash_or_else(|height| self.hash(height))?;
-        (bytes.is_empty() && header.hash() == expected).then(|| (header, self.with_stored_signatures(pointer)))
+        (bytes.is_empty() && header.hash() == expected).then_some((header, pointer))
     }
 
     /// Raw block prefix, including any version-dependent citation.

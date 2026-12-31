@@ -36,6 +36,8 @@ proptest-impl = [
 [dependencies]
 # The staking pool's rules (#172).
 bond-accel = { path = "../bond-accel" }
+# The lists that proofs of certificates are of.
+certificate-list = { path = "../../pq-fat-pointer/certificate-list" }
 network-trace.workspace = true
 zcash_keys = { workspace = true }
 peer-networking = { path = "../peer-networking" }

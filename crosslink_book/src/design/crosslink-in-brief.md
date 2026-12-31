@@ -37,4 +37,4 @@ The protocol cannot agree on who voted for what, so it does not slash automatica
 
 ## The network
 
-Nodes talk over an encrypted, authenticated transport, relay blocks and transactions by pull, and sync decided TFCs in ranges. Finalizers exchange BFT messages on a channel that block transfers cannot delay. See [Network Protocol](../design/network-protocol.md).
+Nodes talk over an encrypted, authenticated transport, relay blocks and transactions by pull, and sync decided TFCs in ranges, with one proof in place of the finalizers' old signatures. Finalizers exchange BFT messages on a channel that block transfers cannot delay. See [Network Protocol](../design/network-protocol.md).

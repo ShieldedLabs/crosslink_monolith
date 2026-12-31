@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-use zcash_primitives::bft::{BftHeight64, FatPointerToTFC, FAT_POINTER_LEN};
+use zcash_primitives::bft::{BftHeight64, Certificate, FatPointerToTFC, FAT_POINTER_LEN};
 use zebra_chain::block::Hash;
 
 use super::bft_sync::{Reader, WireDecision, DECISIONS_MESSAGE_BUDGET};
@@ -23,7 +23,7 @@ const ASK_AGAIN: Duration = Duration::from_secs(5);
 /// signers, or a digest, of its own making for a decision's certificate, which no signatures have.
 const SIGNATURES_WAIT: Duration = Duration::from_secs(30);
 /// How long after a proof was missing decisions are fetched whole.
-const IN_FULL: Duration = Duration::from_secs(600);
+const IN_FULL: Duration = Duration::from_secs(120);
 
 /// A certificate's [`FatPointerToTFC::vote_and_signers`].
 pub type CertificateId = [u8; FAT_POINTER_LEN];
@@ -164,8 +164,9 @@ impl Fallback {
         }
     }
 
-    /// `lacking`: the next height, if its decision is here and lacks both.
-    pub fn step(&mut self, lacking: Option<BftHeight64>, now: Instant) -> Step {
+    /// `lacking`: the next height, if its decision is here and lacks both. `may_be_proven`: whether a
+    /// proof may cover it, as far as is known. One past the end of the proofs is not waited for.
+    pub fn step(&mut self, lacking: Option<BftHeight64>, may_be_proven: bool, now: Instant) -> Step {
         let Some(height) = lacking else {
             self.waiting = None;
             return Step::Wait;
@@ -175,7 +176,7 @@ impl Fallback {
             self.waiting = Some(Waiting { height, since: now, asking_since: None, asked_at: None });
         }
         let waiting = self.waiting.as_mut().unwrap();
-        if waiting.asking_since.is_none() && !in_full && now < waiting.since + PROOF_WAIT {
+        if waiting.asking_since.is_none() && may_be_proven && !in_full && now < waiting.since + PROOF_WAIT {
             return Step::Wait;
         }
         let asking_since = *waiting.asking_since.get_or_insert(now);
@@ -206,8 +207,9 @@ impl BlockFallback {
     }
 
     /// `lacking`: the lowest block that could be committed but for a proof of its certificate.
-    /// Whether to drop the blocks that are without signatures, to be fetched whole.
-    pub fn step(&mut self, lacking: Option<Hash>, now: Instant) -> bool {
+    /// `may_be_proven` is as in [`Fallback::step`]. Whether to drop the blocks that are without
+    /// signatures, to be fetched whole.
+    pub fn step(&mut self, lacking: Option<Hash>, may_be_proven: bool, now: Instant) -> bool {
         let Some(hash) = lacking else {
             self.waiting = None;
             return false;
@@ -217,7 +219,7 @@ impl BlockFallback {
             _ => now,
         };
         self.waiting = Some((hash, since));
-        if !self.is_in_full(now) && now < since + PROOF_WAIT {
+        if may_be_proven && !self.is_in_full(now) && now < since + PROOF_WAIT {
             return false;
         }
         self.waiting = None;
@@ -226,11 +228,37 @@ impl BlockFallback {
     }
 }
 
+/// What peers have sent of certificates' signatures since this node started.
+#[derive(Default)]
+pub struct SignaturesReceived {
+    certificates: u64,
+    bytes: u64,
+    /// When this was last logged, and the count then.
+    logged: Option<(Instant, u64)>,
+}
+
+impl SignaturesReceived {
+    pub fn count(&mut self, certificate: &Certificate) {
+        if certificate.holds_signatures() && !certificate.is_empty() {
+            self.certificates += 1;
+            self.bytes += certificate.serialized_size() as u64;
+        }
+    }
+
+    /// Logs the count at the start, and then once a second at most when it has changed.
+    pub fn log(&mut self, now: Instant) {
+        if self.logged.is_none_or(|(at, certificates)| certificates != self.certificates && now >= at + Duration::from_secs(1)) {
+            self.logged = Some((now, self.certificates));
+            tracing::info!(name: "proofs.signatures_received", certificates = self.certificates, bytes = self.bytes);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use rand::{rngs::StdRng, Rng, RngExt, SeedableRng};
     use zcash_primitives::bft::{
-        scheme::TaggedSignature, BftHeight, BlockHeight64, Certificate, TFCHash, CERTIFICATE_SEATS, TFC,
+        scheme::TaggedSignature, BftHeight, BlockHeight64, TFCHash, CERTIFICATE_SEATS, TFC,
     };
     use zcash_primitives::block::{BlockHash, BlockHeaderData as BcBlockHeader};
 
@@ -431,16 +459,17 @@ mod tests {
                 let height = BftHeight64(height);
                 let since = now;
                 let was_in_full = fallback.is_in_full(now);
+                let may_be_proven = rng.random_bool(0.8);
                 let mut last_ask = None::<Instant>;
                 loop {
                     if rng.random_bool(proof_odds) {
                         proven += 1;
                         break;
                     }
-                    match fallback.step(Some(height), now) {
+                    match fallback.step(Some(height), may_be_proven, now) {
                         Step::Wait => {}
                         Step::AskForSignatures => {
-                            assert!(was_in_full || now >= since + PROOF_WAIT);
+                            assert!(was_in_full || !may_be_proven || now >= since + PROOF_WAIT);
                             assert!(last_ask.is_none_or(|last| now >= last + ASK_AGAIN));
                             assert!(fallback.is_asking() && fallback.is_in_full(now));
                             last_ask = Some(now);
@@ -460,7 +489,7 @@ mod tests {
                     now += Duration::from_millis(rng.random_range(1..2000));
                 }
                 if rng.random_ratio(1, 10) {
-                    assert_eq!(fallback.step(None, now), Step::Wait);
+                    assert_eq!(fallback.step(None, true, now), Step::Wait);
                     assert!(!fallback.is_asking());
                     now += Duration::from_secs(rng.random_range(0..700));
                 }

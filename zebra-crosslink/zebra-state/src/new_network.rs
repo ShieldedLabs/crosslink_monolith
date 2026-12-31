@@ -97,8 +97,10 @@ const PACKET_TYPE_BFT_REQ_WITHOUT_SIGNATURES:       u8 = 0x49;
 const PACKET_TYPE_BFT_DECISIONS_WITHOUT_SIGNATURES: u8 = 0x4A;
 const PACKET_TYPE_CERT_SIGNATURES_REQ:              u8 = 0x4B;
 const PACKET_TYPE_CERT_SIGNATURES:                  u8 = 0x4C;
+const PACKET_TYPE_CERT_LINES_REQ:    u8 = 0x4D;
+const PACKET_TYPE_CERT_LINES:        u8 = 0x4E;
 const_assert!(PACKET_TYPE_BFT_DECISIONS >= PACKET_TYPE_CROSSLINK_FIRST);
-const_assert!(PACKET_TYPE_CERT_SIGNATURES & tenderlink::transport::MESSAGE_FAMILY_MASK == tenderlink::transport::MESSAGE_FAMILY_BASE);
+const_assert!(PACKET_TYPE_CERT_LINES & tenderlink::transport::MESSAGE_FAMILY_MASK == tenderlink::transport::MESSAGE_FAMILY_BASE);
 
 /// Process-local identities for observed native history sessions. Raw transport
 /// identities and packet bodies remain private, and disconnected entries are dropped.
@@ -177,6 +179,8 @@ const PACKET_TYPE_NAMES: [&str; 256] = {
     names[PACKET_TYPE_BFT_DECISIONS_WITHOUT_SIGNATURES as usize] = "BFT_DECISIONS_WITHOUT_SIGNATURES";
     names[PACKET_TYPE_CERT_SIGNATURES_REQ              as usize] = "CERT_SIGNATURES_REQ";
     names[PACKET_TYPE_CERT_SIGNATURES                  as usize] = "CERT_SIGNATURES";
+    names[PACKET_TYPE_CERT_LINES_REQ    as usize] = "CERT_LINES_REQ";
+    names[PACKET_TYPE_CERT_LINES        as usize] = "CERT_LINES";
     names
 };
 #[allow(dead_code)] // looked up by the commented packet-type log in the recv loop
@@ -787,10 +791,10 @@ const BFT_CATCH_UP_SLACK: u64 = 3;
 /// A BFT_REQ unanswered for this long is sent again, to another peer if one has the heights. The
 /// first stays open for its answer until the block-response deadline: a slow answer is no fault.
 const BFT_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-/// The newest heights of a peer's decided chain are asked for with their signatures: a prover
-/// proves whole runs of heights once they are decided, and a node at the tip has to propose and
-/// build blocks with certificates that have signatures.
-const BFT_HEIGHTS_ASKED_IN_FULL: u64 = 16;
+/// Until a peer's proof says how far proofs reach, this many of the newest TFCs of a peer's decided
+/// chain, and of its final PoW blocks, are asked for with their signatures. A prover is some way
+/// behind the tip.
+const ASKED_IN_FULL_BEFORE_A_PROOF: u32 = 16;
 /// A peer's advertised BFT length counts towards holding tenderlink back only if it answered a
 /// BFT_REQ of ours this recently: a length nobody serves holds nothing.
 const BFT_EVIDENCE_WINDOW: std::time::Duration = std::time::Duration::from_secs(20);
@@ -2796,7 +2800,8 @@ pub fn sync(
     let mut bft_runner = bft::BftRunner::new(bft, config, &read_state, &mut block_writer, rt.clone());
     block_writer.start_fork_trace(lifetime);
     let mut proof_threads = proof_threads::start(config, &block_writer.finalized_state.db);
-    let mut proof_requests_to_serve: Vec<(ConnectionKey, proof_sync::Chain, u64)> = Vec::new();
+    let mut proof_requests_to_serve: Vec<(ConnectionKey, proof_sync::Chain, proof_sync::Ask)> = Vec::new();
+    let mut signatures_received = certificate_sync::SignaturesReceived::default();
     let mut bft_startup_hold_until = bft_runner.spawn_deferred.then(|| clock() + BFT_STARTUP_HOLD);
     let crosslink_params = read_state.network().crosslink_parameters();
 
@@ -3153,12 +3158,12 @@ pub fn sync(
             *reserved += packet.len() as u64;
             bulk_packets_to_send.push((connection_key, packet));
         }
-        // Proofs of certificates asked for, under the same backpressure.
-        for (connection_key, chain, index) in proof_requests_to_serve.drain(..) {
+        // Proofs of certificates and their lines asked for, under the same backpressure.
+        for (connection_key, chain, ask) in proof_requests_to_serve.drain(..) {
             if !current_connections.iter().any(|(addr, _)| addr.connection_key() == connection_key) {
                 continue;
             }
-            let Some(packet) = proof_threads.packet(PACKET_TYPE_CERT_PROOF, chain, index) else { continue };
+            let Some(packet) = proof_threads.packet(chain, ask) else { continue };
             let reserved = reserved_send_bytes.entry(connection_key).or_insert(0);
             let is_synthetic = synthetic_peers.iter().any(|p| p.address.connection_key() == connection_key);
             if !is_synthetic && network_thread_handle.send_budget(connection_key, Channel::Bulk) < reserved.saturating_add(packet.len() as u64) {
@@ -3321,7 +3326,7 @@ pub fn sync(
         // Discard statuses of disconnected peers
         peers.retain(|connection_key, _| current_connections.iter().any(|(addr, _)| addr.connection_key() == *connection_key));
         fly_peers.retain(|connection_key, _| peers.contains_key(connection_key));
-        packets_to_send.extend(proof_threads.poll(PACKET_TYPE_CERT_PROOF_REQ, || {
+        packets_to_send.extend(proof_threads.poll(|| {
             peers
                 .iter()
                 .filter(|(_, peer)| peer.protocol.capabilities() & CAPABILITY_CERTIFICATE_PROOFS != 0)
@@ -3464,11 +3469,9 @@ pub fn sync(
             };
 
             // Where a proof can stand for them, PoW blocks are asked for without their certificate's
-            // signatures. Proofs come for blocks once they are final, so only blocks buried past the
-            // reorg limit under work the peer has proven are.
-            // A proof of work leaves up to the last `SLACK_BLOCKS` below its tip unchecked.
+            // signatures. Proofs come for blocks once they are final.
             let blocks_by_proof = proof_threads.verifies() && !block_fallback.is_in_full(std::time::Instant::now()) && bft_runner.next_height_is_provable();
-            const BURIED_UNDER_PROVEN_WORK: u32 = flyclient::SLACK_BLOCKS + crate::constants::MAX_BLOCK_REORG_HEIGHT;
+            let blocks_covered = proof_threads.covered(proof_sync::Chain::Pow);
 
             // TODO: weight peers by observed quality
             const MAX_PEERS_TO_INIT_DLS_FROM: usize = 16;
@@ -3485,11 +3488,11 @@ pub fn sync(
             let mut count_of_peers_we_started_download_from = 0;
             'send_to_peers: for connection_key in peer_random_keys {
                 let Peer { origin: _, their_tree, their_queue, ref mut block_downloads, has_checkpoint_block, is_unreliable, .. } = peers.get_mut(&connection_key).unwrap();
-                let without_signatures_up_to = fly_peers
-                    .get(&connection_key)
-                    .and_then(|state| state.proven)
-                    .filter(|_| blocks_by_proof)
-                    .map_or(0, |proven| proven.tip_height.saturating_sub(BURIED_UNDER_PROVEN_WORK));
+                let without_signatures_up_to = if blocks_by_proof {
+                    blocks_covered.unwrap_or(their_tree.finalized_height.saturating_sub(ASKED_IN_FULL_BEFORE_A_PROOF))
+                } else {
+                    0
+                };
                 if count_of_peers_we_started_download_from >= MAX_PEERS_TO_INIT_DLS_FROM { break 'send_to_peers; }
                 let is_unreliable = *is_unreliable;
                 let active_block_dls_before_this_peer = active_block_dls; // to detect if we start any dl for this peer
@@ -3791,9 +3794,13 @@ pub fn sync(
             // other, a waited-on peer is asked again: delivery is best-effort, the ask may be lost.
             let holders = bft_holders(&peers, &bft_peer_rejections, want);
             // Where a proof can stand for them, decisions are asked for without their signatures.
+            let covered = proof_threads.covered(proof_sync::Chain::Tfc);
             let their_len_in_proofs = |key: &ConnectionKey| {
                 let peer = peers.get(key).filter(|peer| peer.protocol.capabilities() & CAPABILITY_CERTIFICATE_PROOFS != 0);
-                peer.map_or(0, |peer| peer.their_bft_len.saturating_sub(BFT_HEIGHTS_ASKED_IN_FULL))
+                peer.map_or(0, |peer| match covered {
+                    Some(height) => peer.their_bft_len.min(u64::from(height) + 1),
+                    None => peer.their_bft_len.saturating_sub(ASKED_IN_FULL_BEFORE_A_PROOF.into()),
+                })
             };
             let proving: Vec<ConnectionKey> = holders.iter().copied().filter(|key| their_len_in_proofs(key) > want).collect();
             let without_signatures =
@@ -3819,7 +3826,9 @@ pub fn sync(
         // No proof has come for the next height: get its signatures.
         let next_height = bft::next_height();
         let lacking = bft_fetched.get(&next_height).is_some_and(|(_, decision)| bft_runner.lacks_signatures(decision));
-        match signature_fallback.step(lacking.then_some(next_height), now) {
+        let may_be_proven = proof_threads.covered(proof_sync::Chain::Tfc).is_none_or(|height| next_height.0 <= u64::from(height));
+        signatures_received.log(now);
+        match signature_fallback.step(lacking.then_some(next_height), may_be_proven, now) {
             certificate_sync::Step::Wait => {}
             certificate_sync::Step::AskForSignatures => {
                 let wanted = certificate_sync::certificates_without_signatures(bft_fetched.values().map(|(_, decision)| decision));
@@ -4447,6 +4456,8 @@ pub fn sync(
                     continue 'process_packets;
                 };
 
+                signatures_received.count(&block.fat_pointer_to_tfc.certificate);
+
                 // TODO: Share cheap block verification checks with the download path.
                 if TRACE { tracing::info!("Block @ {alleged_height} hash {alleged_hash}, deserialized..."); }
 
@@ -4668,18 +4679,28 @@ pub fn sync(
                     }
                 }
 
-            } else if packet_type == PACKET_TYPE_CERT_PROOF_REQ {
-                let Some((chain, index)) = some_or_kill!(proof_sync::read_proof_request(msg), "Malformed CERT_PROOF_REQ") else {
+            } else if packet_type == PACKET_TYPE_CERT_PROOF_REQ || packet_type == PACKET_TYPE_CERT_LINES_REQ {
+                let Some((chain, number)) = some_or_kill!(proof_sync::read_request(msg), "Malformed CERT_PROOF_REQ or CERT_LINES_REQ") else {
                     continue 'process_packets;
                 };
-                proof_requests_to_serve.retain(|(key, ..)| *key != connection_key);
-                proof_requests_to_serve.push((connection_key, chain, index));
+                let is_for_proof = packet_type == PACKET_TYPE_CERT_PROOF_REQ;
+                let ask = if is_for_proof { proof_sync::Ask::Proof { have: number } } else { proof_sync::Ask::Lines { block: number } };
+                proof_requests_to_serve.retain(|&(key, of, asked)| {
+                    (key, of, matches!(asked, proof_sync::Ask::Proof { .. })) != (connection_key, chain, is_for_proof)
+                });
+                proof_requests_to_serve.push((connection_key, chain, ask));
 
             } else if packet_type == PACKET_TYPE_CERT_PROOF {
                 let Some(proof) = some_or_kill!(proof_sync::read_proof(msg), "Malformed CERT_PROOF") else {
                     continue 'process_packets;
                 };
-                proof_threads.on_proof(connection_key, proof);
+                proof_threads.on_sent(connection_key, proof_threads::Sent::Proof(proof));
+
+            } else if packet_type == PACKET_TYPE_CERT_LINES {
+                let Some((chain, block, lines)) = some_or_kill!(proof_sync::read_lines(msg), "Malformed CERT_LINES") else {
+                    continue 'process_packets;
+                };
+                proof_threads.on_sent(connection_key, proof_threads::Sent::Lines { chain, block, lines });
 
             } else if packet_type == PACKET_TYPE_BFT_STATUS {
                 let Some(their_bft_len) = some_or_kill!(bft_sync::read_bft_status(msg), "Malformed BFT_STATUS") else {
@@ -4702,6 +4723,7 @@ pub fn sync(
                 let Some(certificates) = some_or_kill!(certificate_sync::read_signatures(msg), "Malformed CERT_SIGNATURES") else {
                     continue 'process_packets;
                 };
+                certificates.iter().for_each(|pointer| signatures_received.count(&pointer.certificate));
                 if certificate_sync::fill_in_signatures(bft_fetched.values_mut().map(|(_, decision)| decision), &certificates) > 0 {
                     signature_fallback.on_signatures();
                 }
@@ -4725,6 +4747,9 @@ pub fn sync(
                 let Some(decisions) = some_or_kill!(read, "Malformed BFT_DECISIONS") else {
                     continue 'process_packets;
                 };
+                // Each parent's certificate but the first's is the one before.
+                let parents = decisions.first().map(|decision| &decision.block.previous_block_fat_ptr);
+                parents.into_iter().chain(decisions.iter().map(|decision| &decision.fat_pointer)).for_each(|pointer| signatures_received.count(&pointer.certificate));
                 if bft::bft_is_dropped() {
                     continue 'process_packets;
                 }
@@ -4812,7 +4837,7 @@ pub fn sync(
         let mut commit_head: Option<CommitHead> = None;
         let mut committed_this_tick = 0u64;
         let mut committed_blocks: Vec<(u32, Hash, i64)> = Vec::new();
-        let mut waits_for_a_proof: Option<Hash> = None;
+        let mut waits_for_a_proof: Option<(Hash, u32)> = None;
         blocks_to_commit.retain(|(hash, block_arc)| {
             if zebra_chain::shutdown::is_shutting_down() { return true; }
             // A pass can verify many blocks, and tenderlink waits on this thread for every
@@ -4978,7 +5003,7 @@ pub fn sync(
                     && waits_for_a_proof.is_none()
                     && bft::waits_for_a_proof(&bft::bft_chain().read().unwrap(), &block_arc.fat_pointer_to_tfc)
                 {
-                    waits_for_a_proof = Some(hash);
+                    waits_for_a_proof = Some((hash, height));
                 }
                 if first_attempt { tracing::debug!(name: "block.deferred", height, %hash, phase, reason = %err.msg); }
                 fate.warn_if_stalled(height, hash, format_args!("{phase}: {}", err.msg));
@@ -5152,7 +5177,9 @@ pub fn sync(
         }
 
         // No proof has come for the certificate the chain waits on: fetch it with its signatures.
-        if block_fallback.step(waits_for_a_proof, std::time::Instant::now()) {
+        let may_be_proven = waits_for_a_proof
+            .is_none_or(|(_, height)| proof_threads.covered(proof_sync::Chain::Pow).is_none_or(|covered| height <= covered));
+        if block_fallback.step(waits_for_a_proof.map(|(hash, _)| hash), may_be_proven, std::time::Instant::now()) {
             tracing::warn!(name: "proofs.fetching_blocks_in_full", block = ?waits_for_a_proof, "no proof came for the certificate of a PoW block; fetching blocks again with their signatures");
             blocks_to_commit.retain(|(hash, block)| {
                 if block.holds_signatures() {

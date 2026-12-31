@@ -28,7 +28,20 @@ Relay is by pull. A node tells its peers what it holds, and a peer asks for what
 
 ## Syncing the chain of TFCs
 
-A decided TFC travels as data, together with its fat pointer. A node that is catching up asks for ranges of decided heights and checks each one itself against the voting roster of that height, so it trusts no peer and need not join the BFT protocol to follow the chain. Fetching ranges lets it catch up as fast as the blocks that cite the TFCs, rather than one height per round trip of the BFT protocol. A decided height is data, not a vote, and a node that receives one does not vote on it.
+A decided TFC travels as data, together with its fat pointer. A node that is catching up asks for ranges of decided heights and checks each one itself against the voting roster of that height, so it trusts no peer and need not join the BFT protocol to follow the chain. Fetching ranges lets it catch up as fast as the blocks that cite the TFCs, rather than one height per round trip of the BFT protocol. A decided height is data, and a node that receives one does not vote on it.
+
+The finalizers' signatures are large, and a joining node can do without the old ones. Nodes keep a running proof that a quorum signed every fat pointer so far, and extend it with each one that follows. There is one such proof for the chain of TFCs and one for the fat pointers in final blocks. Each stays at a few hundred kilobytes however long the chain grows. A joining node downloads every TFC and every block, works out from its own copy of the chains what the proof has to say about each fat pointer, and checks that it says so. The proofs cover signatures alone, so the node still validates each block in full.
+
+A proof is always a little behind the tip, because it takes time to make. A joining node downloads the last few fat pointers with their signatures. The rules are in [Proofs of certificates](../zips/draft-shieldedlabs-crosslink-networking.md#proofs-of-certificates).
+
+<details>
+<summary>Alternatives and questions: proofs of certificates</summary>
+
+- **What if the proof system has a fault?** A false proof could mislead a joining node about which fat pointers a quorum signed. Consensus rules do not depend on proofs, so a node that checked the signatures itself is unaffected.
+- **Why two proofs?** A miner chooses which signers a block names, so a block and the next TFC can carry different fat pointers for one TFC.
+- **What if nobody makes proofs?** After a short wait a joining node asks for the signatures, and syncs with those.
+
+</details>
 
 ## Choosing whom to follow
 

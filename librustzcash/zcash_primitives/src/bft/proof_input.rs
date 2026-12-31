@@ -1,5 +1,5 @@
-//! A certificate in the byte formats of the BLINCS quorum prover (`pq-fat-pointer`, its v5 flat
-//! proofs): what a prover reads to make a proof, and what a node checks one against.
+//! A certificate in the byte formats of the BLINCS quorum prover (`pq-fat-pointer`):
+//! what a prover reads to make a proof, and what a node checks one against.
 //!
 //! A node makes the [`statement`] itself, from a certificate's vote and signer bitmap and from the
 //! roster its own chain gives the height. It needs no signature for that, so a proof that verifies

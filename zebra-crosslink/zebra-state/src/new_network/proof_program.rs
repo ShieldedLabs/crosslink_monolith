@@ -8,10 +8,10 @@
 //! A request is a u32 LE length, then that many bytes: an operation (u8) and its body.
 //! - 1, prove: a certificate as [`prover_input`](zcash_primitives::bft::proof_input::prover_input)
 //!   writes it. The reply's body is the certificate's statement, then the proof.
-//! - 2, merge: `n` (u8, 2 to [`MAX_STATEMENTS`]), `n` statements, then `n` proofs of one certificate
-//!   each, every one a u32 LE length and its bytes. The reply's body is one proof of all `n`.
-//! - 3, verify: `n` (u8, 1 to [`MAX_STATEMENTS`]), `n` statements, then one proof of all of them. The
-//!   reply's body is empty.
+//! - 2, extend: a certificate's statement, then a list, its length (u32 LE) and 32 roots, then the
+//!   length (u32 LE) of the list's proof, that proof, and the proof of the certificate. The reply's body
+//!   is the proof of the list with the certificate's line added. An empty list has an empty proof.
+//! - 3, verify: a list's commitment, then its proof. The reply's body is empty.
 //!
 //! A reply is a u32 LE length, then a status (u8, 0 for done and 1 for refused) and its body, which
 //! for a refusal is the reason as text.
@@ -23,15 +23,16 @@ use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
+use certificate_list::List;
 use zcash_primitives::bft::proof_input::STATEMENT_BYTES;
 
-use super::proof_sync::{Statement, MAX_STATEMENTS};
+use super::proof_sync::{Line, Statement};
 
 /// The one argument with which the node's program answers requests instead of running a node.
 pub const SUBCOMMAND: &str = "certificate-proofs";
 
 const PROVE: u8 = 1;
-const MERGE: u8 = 2;
+const EXTEND: u8 = 2;
 const VERIFY: u8 = 3;
 
 const DONE: u8 = 0;
@@ -44,10 +45,11 @@ const MAX_MESSAGE: usize = 32 << 20;
 pub trait ProofEngine {
     /// Proves the certificate in `prover_input`, and says what the proof is of.
     fn prove(&mut self, prover_input: &[u8]) -> Result<(Statement, Vec<u8>), String>;
-    /// Joins proofs of one certificate each, at least two, into one of all of `statements`.
-    fn merge(&mut self, statements: &[Statement], proofs: &[&[u8]]) -> Result<Vec<u8>, String>;
-    /// Checks that `proof` proves all of `statements`, of which there is at least one.
-    fn verify(&mut self, statements: &[Statement], proof: &[u8]) -> Result<(), String>;
+    /// The proof of `list` with the line of one more certificate, from `proof`, which is of `list`, and
+    /// `certificate`, which proves `statement`.
+    fn extend(&mut self, list: &List, proof: &[u8], statement: &Statement, certificate: &[u8]) -> Result<Vec<u8>, String>;
+    /// Checks that `proof` proves the list with this commitment.
+    fn verify(&mut self, commitment: &Line, proof: &[u8]) -> Result<(), String>;
 }
 
 fn take<'a>(data: &mut &'a [u8], len: usize) -> Result<&'a [u8], String> {
@@ -56,16 +58,12 @@ fn take<'a>(data: &mut &'a [u8], len: usize) -> Result<&'a [u8], String> {
     Ok(head)
 }
 
-fn take_statements(data: &mut &[u8], least: usize) -> Result<Vec<Statement>, String> {
-    let count = usize::from(take(data, 1)?[0]);
-    if !(least..=MAX_STATEMENTS).contains(&count) {
-        return Err(format!("{count} statements, where {least} to {MAX_STATEMENTS} are taken"));
-    }
-    let mut statements = vec![[0; STATEMENT_BYTES]; count];
-    for statement in &mut statements {
-        statement.copy_from_slice(take(data, STATEMENT_BYTES)?);
-    }
-    Ok(statements)
+fn take_array<const N: usize>(data: &mut &[u8]) -> Result<[u8; N], String> {
+    Ok(take(data, N)?.try_into().unwrap())
+}
+
+fn take_u32(data: &mut &[u8]) -> Result<u32, String> {
+    take_array(data).map(u32::from_le_bytes)
 }
 
 fn answer(mut request: &[u8], engine: &mut impl ProofEngine) -> Result<Vec<u8>, String> {
@@ -75,21 +73,20 @@ fn answer(mut request: &[u8], engine: &mut impl ProofEngine) -> Result<Vec<u8>, 
             let (statement, proof) = engine.prove(data)?;
             Ok([&statement[..], &proof].concat())
         }
-        MERGE => {
-            let statements = take_statements(data, 2)?;
-            let mut proofs = Vec::with_capacity(statements.len());
-            for _ in &statements {
-                let len = u32::from_le_bytes(take(data, 4)?.try_into().unwrap()) as usize;
-                proofs.push(take(data, len)?);
+        EXTEND => {
+            let statement = take_array(data)?;
+            let len = take_u32(data)?;
+            let mut roots = [[0; 32]; 32];
+            for root in &mut roots {
+                *root = take_array(data)?;
             }
-            if !data.is_empty() {
-                return Err("the request has trailing bytes".to_owned());
-            }
-            engine.merge(&statements, &proofs)
+            let proof_len = take_u32(data)? as usize;
+            let proof = take(data, proof_len)?;
+            engine.extend(&List::from_parts(len, roots), proof, &statement, data)
         }
         VERIFY => {
-            let statements = take_statements(data, 1)?;
-            engine.verify(&statements, data)?;
+            let commitment = take_array(data)?;
+            engine.verify(&commitment, data)?;
             Ok(Vec::new())
         }
         operation => Err(format!("unknown operation {operation}")),
@@ -200,26 +197,35 @@ impl ProofProgram {
         Ok((statement.try_into().unwrap(), proof))
     }
 
-    /// Joins proofs of one certificate each, 2 to [`MAX_STATEMENTS`] of them, into one.
-    pub fn merge(&mut self, statements: &[Statement], proofs: &[Vec<u8>]) -> Result<Vec<u8>, Error> {
-        assert!((2..=MAX_STATEMENTS).contains(&statements.len()) && statements.len() == proofs.len());
-        let mut lengths_and_proofs = Vec::new();
-        for proof in proofs {
-            lengths_and_proofs.extend_from_slice(&(proof.len() as u32).to_le_bytes());
-            lengths_and_proofs.extend_from_slice(proof);
-        }
-        self.call(&[&[MERGE, statements.len() as u8], &statements.concat(), &lengths_and_proofs])
+    /// Proves `list` with the line of one more certificate. `proof` is of `list`, and empty if it is,
+    /// and `certificate` is [`Self::prove`]'s proof of `statement`.
+    pub fn extend(&mut self, list: &List, proof: &[u8], statement: &Statement, certificate: &[u8]) -> Result<Vec<u8>, Error> {
+        self.call(&[
+            &[EXTEND],
+            statement,
+            &list.len().to_le_bytes(),
+            list.roots().as_flattened(),
+            &(proof.len() as u32).to_le_bytes(),
+            proof,
+            certificate,
+        ])
     }
 
-    /// Checks that `proof` proves all of `statements`.
-    pub fn verify(&mut self, statements: &[Statement], proof: &[u8]) -> Result<(), Error> {
-        assert!((1..=MAX_STATEMENTS).contains(&statements.len()));
-        let body = self.call(&[&[VERIFY, statements.len() as u8], &statements.concat(), proof])?;
+    /// Checks that `proof` proves the list with this commitment.
+    pub fn verify(&mut self, commitment: &Line, proof: &[u8]) -> Result<(), Error> {
+        let body = self.call(&[&[VERIFY], commitment, proof])?;
         // A verdict must be exactly the reply it is defined to be, since it stands for signatures.
         if !body.is_empty() {
             return Err(self.misbehaved("a verify reply has a body"));
         }
         Ok(())
+    }
+
+    /// The most memory the running copy has had resident, in MiB, where the system says so in `/proc`.
+    pub fn peak_mib(&self) -> Option<u64> {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.running.as_ref()?.child.id())).ok()?;
+        let kib: u64 = status.lines().find_map(|line| line.strip_prefix("VmHWM:"))?.split_whitespace().next()?.parse().ok()?;
+        Some(kib / 1024)
     }
 
     fn misbehaved(&mut self, what: &str) -> Error {
@@ -271,8 +277,8 @@ mod tests {
     #[derive(Clone, Debug, PartialEq)]
     enum Asked {
         Prove(Vec<u8>),
-        Merge(Vec<Statement>, Vec<Vec<u8>>),
-        Verify(Vec<Statement>, Vec<u8>),
+        Extend(List, Vec<u8>, Statement, Vec<u8>),
+        Verify(Line, Vec<u8>),
     }
 
     /// Writes down what it is asked, and answers at random.
@@ -310,28 +316,24 @@ mod tests {
             Ok((statement, proof))
         }
 
-        fn merge(&mut self, statements: &[Statement], proofs: &[&[u8]]) -> Result<Vec<u8>, String> {
+        fn extend(&mut self, list: &List, proof: &[u8], statement: &Statement, certificate: &[u8]) -> Result<Vec<u8>, String> {
             let body = bytes(&mut self.rng, 300);
-            self.reply(Asked::Merge(statements.to_vec(), proofs.iter().map(|proof| proof.to_vec()).collect()), body)
+            self.reply(Asked::Extend(list.clone(), proof.to_vec(), *statement, certificate.to_vec()), body)
         }
 
-        fn verify(&mut self, statements: &[Statement], proof: &[u8]) -> Result<(), String> {
-            self.reply(Asked::Verify(statements.to_vec(), proof.to_vec()), Vec::new()).map(|_| ())
+        fn verify(&mut self, commitment: &Line, proof: &[u8]) -> Result<(), String> {
+            self.reply(Asked::Verify(*commitment, proof.to_vec()), Vec::new()).map(|_| ())
         }
     }
 
     fn encode(asked: &Asked) -> Vec<u8> {
         match asked {
             Asked::Prove(input) => [&[PROVE][..], input].concat(),
-            Asked::Merge(statements, proofs) => {
-                let mut out = [&[MERGE, statements.len() as u8][..], &statements.concat()].concat();
-                for proof in proofs {
-                    out.extend_from_slice(&(proof.len() as u32).to_le_bytes());
-                    out.extend_from_slice(proof);
-                }
-                out
+            Asked::Extend(list, proof, statement, certificate) => {
+                let (len, proof_len) = (list.len().to_le_bytes(), (proof.len() as u32).to_le_bytes());
+                [&[EXTEND][..], statement, &len, list.roots().as_flattened(), &proof_len, proof, certificate].concat()
             }
-            Asked::Verify(statements, proof) => [&[VERIFY, statements.len() as u8][..], &statements.concat(), proof].concat(),
+            Asked::Verify(commitment, proof) => [&[VERIFY][..], commitment, proof].concat(),
         }
     }
 
@@ -348,15 +350,13 @@ mod tests {
             let mut stream = Vec::new();
             let mut requests: Vec<(Vec<u8>, bool)> = Vec::new();
             for _ in 0..rng.random_range(0..12) {
-                let statements = |rng: &mut StdRng, least| (0..rng.random_range(least..=MAX_STATEMENTS)).map(|_| statement(rng)).collect::<Vec<_>>();
                 let asked = match rng.random_range(0..3) {
                     0 => Asked::Prove(bytes(&mut rng, 600)),
                     1 => {
-                        let statements = statements(&mut rng, 2);
-                        let proofs = statements.iter().map(|_| bytes(&mut rng, 200)).collect();
-                        Asked::Merge(statements, proofs)
+                        let list = List::from_parts(rng.random(), std::array::from_fn(|_| rng.random()));
+                        Asked::Extend(list, bytes(&mut rng, 200), statement(&mut rng), bytes(&mut rng, 200))
                     }
-                    _ => Asked::Verify(statements(&mut rng, 1), bytes(&mut rng, 600)),
+                    _ => Asked::Verify(rng.random(), bytes(&mut rng, 600)),
                 };
                 let mut request = encode(&asked);
                 let whole = rng.random_bool(0.6);
@@ -366,7 +366,7 @@ mod tests {
                         match rng.random_range(0..4) {
                             0 => request.truncate(at),
                             1 => request.extend(bytes(&mut rng, 9)),
-                            // The operation, the count and the first bytes after them.
+                            // The operation and the first bytes after it.
                             2 if !request.is_empty() => {
                                 let at = rng.random_range(0..request.len().min(3));
                                 request[at] = rng.random_range(0..12);
