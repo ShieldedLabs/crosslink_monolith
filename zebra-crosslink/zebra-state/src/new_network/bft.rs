@@ -6019,8 +6019,10 @@ mod tests {
         let _init = zebra_test::init();
         let network = host_network(BftBootstrap::Supplied);
         let mut finalized = crate::service::finalized_state::FinalizedState::new(&crate::Config::ephemeral(), &network).unwrap();
+        // The first block that can spend block 1's coinbase.
+        let fork_height = 1 + zebra_chain::transparent::MIN_TRANSPARENT_COINBASE_MATURITY;
         let mut trees = None;
-        for height in 0..=2 {
+        for height in 0..fork_height {
             let block = crate::CheckpointVerifiedBlock::from(host_pow_block(height));
             trees = Some(finalized.commit_finalized_direct(block.into(), trees.take(), "test").unwrap().1);
         }
@@ -6034,8 +6036,8 @@ mod tests {
         let published = PublishedHotKey { key_version: 1, hot_key: SecretKey::derive(NODE_HOT_KEY_SCHEME, &[0x82; 32], 0).unwrap().public_key() };
         finalized.db.finalizer_hot_key_by_id_cf().new_batch_for_writing().zs_insert(&identity, &published).write_batch().unwrap();
 
-        // Two forks from the finalized tip: block 3, and block 3 with a bond to the identity, funded
-        // by block 1's mature coinbase.
+        // Two forks from the finalized tip: its fixture child, and that child with a bond to the
+        // identity, funded by block 1's mature coinbase.
         let coinbase = &host_pow_block(1).transactions[0];
         let (index, funding) = coinbase.outputs().into_iter().enumerate().max_by_key(|(_, output)| u64::from(output.value)).unwrap();
         assert!(u64::from(funding.value) >= 1000);
@@ -6053,13 +6055,13 @@ mod tests {
                 amount_zats: 1000, unique_pubkey: BondKey([0x83; 32]), bond_salt: BondSalt([0; 32]), target_finalizer: address, signature: BondSignature::NIL,
             }),
         ));
-        let mut staking = zebra_chain::block::Block::clone(&host_pow_block(3));
+        let mut staking = zebra_chain::block::Block::clone(&host_pow_block(fork_height));
         staking.transactions.push(bond);
         let root = staking.transactions.iter().map(|tx| tx.hash()).collect();
         Arc::make_mut(&mut staking.header).merkle_root = root;
         let staking = Arc::new(staking);
         let mut non_finalized = NonFinalizedState::new(&network, Default::default());
-        non_finalized.commit_new_chain(host_pow_block(3).prepare(), &finalized.db).unwrap();
+        non_finalized.commit_new_chain(host_pow_block(fork_height).prepare(), &finalized.db).unwrap();
         non_finalized.commit_new_chain(staking.clone().prepare(), &finalized.db).unwrap();
 
         let chain = non_finalized.find_chain(|chain| chain.contains_block_hash(staking.hash())).unwrap();

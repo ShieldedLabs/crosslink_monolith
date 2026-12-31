@@ -645,7 +645,7 @@ class Network:
         # The faucet spends shielded notes, not freshly mined coinbase. Follow
         # wallet_notes.py: mature one automatic 10 cTAZ shield before queuing a
         # donation, since an unfunded request can otherwise be consumed once.
-        self.mine_to(40)
+        self.mine_to(110)
         self.wait("miner shield in mempool", lambda: self.source.rpc("getrawmempool"))
         self.mine_to(self.source.rpc("getblockcount") + 3)
         self.wait("wallet scans mature miner shield", lambda:

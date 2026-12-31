@@ -251,7 +251,7 @@ What to do: read these from the file for the build you run. Do not hard-code one
 
 | Item | Old | New | Where in the repo | What to do |
 |---|---|---|---|---|
-| Confirmation depth σ (PoW headers a TFC carries) | 4 | 30 | `bc_confirmation_depth_sigma` in `librustzcash/zcash_primitives/src/bft.rs` | Expect the final height to trail the tip by 31 blocks or more, about 13 minutes at 25 s a block. Raise any alert on that distance, and any time a wallet, exchange or explorer allows for a payment to become final. A TFC takes about 45 KB. Read σ from the code of the release. |
+| Confirmation depth σ (PoW headers a TFC carries) | 4 | 30 | `bc_confirmation_depth_sigma` in `librustzcash/zcash_primitives/src/bft.rs` | Expect the final height to trail the tip by 31 blocks or more, about 13 minutes at 25 s a block. Raise any alert on that distance, and any time a wallet, exchange or explorer allows for a payment to become final. A TFC takes about 45 KB. 30 is the test networks' setting for now and may change before the release; Mainnet's σ is set through the ZIP process. Read σ from the code of the release. |
 | Proposer of a BFT round | drawn by stake afresh for each round | one order of the whole roster per height, drawn by stake and repeated | `Config::proposer` in `tenderlink/src/engine.rs` | Do not predict the proposer from the height and round alone. |
 | Deepest reorganization a node follows (`MAX_BLOCK_REORG_HEIGHT`) | 99 blocks | 1,000 blocks | `librustzcash/components/zcash_protocol/src/consensus.rs` | Be able to undo 1,000 blocks. |
 | Largest block (`MAX_BLOCK_BYTES`) | 100,000 bytes | 2,000,000 bytes | `zebra-crosslink/zebra-chain/src/block/serialize.rs` | Raise buffers, body limits and database columns. |
@@ -1144,6 +1144,7 @@ Every rule of NU7 and NU8 holds from block 1. Where: `zebra-crosslink/zebra-chai
 |---|---|
 | Block subsidy | 2.08333333 cTAZ, a third of the old one (ZIP 218) |
 | Funding streams | 12% to `tmNGjc7LeMadZawmuUJhCPfWb3k19EvpMBy` and 8% to `tmB55gaBchs8a1EgEz65Gw333KLp9reCDCq`, as transparent coinbase outputs. `main` pays 20% to one address |
+| Coinbase maturity | A coinbase output can be spent 100 blocks after the block that pays it, about 42 minutes. That covers mined rewards and funding stream outputs. `main` needs 2 blocks |
 | Split of what is left | From h2, half to the miner and half to staking; 90% of the staking half goes to bonds and 10% to finalizers. Below h2 all of it goes to the miner. That is about 1.667 cTAZ to the miner below h2 and 0.833 cTAZ from h2 on, before fees |
 | Staking half in the coinbase | A version 7 coinbase states it as a lockbox deposit with identifier 2, which is provisional. No lockbox holds it: leave it out of lockbox balances |
 | Transaction fees | 60% is removed from circulation (ZIP 235), as on Mainnet. The rest goes to the miner |

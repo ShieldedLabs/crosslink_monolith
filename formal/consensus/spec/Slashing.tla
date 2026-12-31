@@ -21,7 +21,8 @@ NoEarlyExit(p, activation, x, u, w) ==
 \*
 \* Each entry describes a block on that branch. delegated means active
 \* on a terminated finalizer at block end. left means at least one move
-\* FROM such a finalizer, even if the bond only visited it in this block.
+\* FROM such a finalizer under the bond's key, by this bond or an earlier
+\* one, even if that bond only visited the finalizer in this block.
 \* The first block contributes its end state only. Activation is excluded.
 Exposed(p, activation, history) ==
     \E i \in DOMAIN history :

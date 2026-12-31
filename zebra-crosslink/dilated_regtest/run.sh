@@ -8,7 +8,7 @@
 # The wallet is a separate headless crosslink-wallet linked to node 0 over STP. It holds the
 # built-in faucet (the miner's wallet) and serves the wallet_* JSON-RPCs on WALLET_RPC_PORT.
 #
-#   dilated_regtest/run.sh [TARGET=1351]
+#   dilated_regtest/run.sh [TARGET=1501]
 #
 # LOSE_BACKUP=<n> deletes node n's non-finalized backup between the stop and the restart, so that
 # node restarts holding BFT decisions whose snapshots it no longer has. It must resume BFT below
@@ -17,7 +17,7 @@
 # Mining never pauses once stake is placed: an idle tip makes every BFT proposal empty and the
 # round timeouts grow with the round number, so a pause of minutes costs minutes more to recover.
 set -u
-TARGET=${1:-1351}
+TARGET=${1:-1501}
 LOSE_BACKUP=${LOSE_BACKUP:-}
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/.." && pwd); OUT=$HERE/out
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WIN=1; ROOT_TOML=$(cd "$ROOT" && pwd -W);; *) WIN=0; ROOT_TOML=$ROOT;; esac
@@ -26,7 +26,7 @@ ZEBRAD=$ROOT/target/release-iter/zebrad; [ $WIN = 1 ] && ZEBRAD=$ZEBRAD.exe
 WALLET=${WALLET:-$ROOT/../crosslink-wallet/target/debug/crosslink-wallet}; [ $WIN = 1 ] && WALLET=${WALLET%.exe}.exe
 [ -x "$WALLET" ] || { echo "no crosslink-wallet at $WALLET"; exit 2; }
 WALLET_RPC_PORT=${WALLET_RPC_PORT:-8252}
-BOND=10000000; STAKING_HEIGHT=150; ROSTER_HEIGHT=300; ACTIVATION_HEIGHT=1301
+BOND=10000000; FUNDING_HEIGHT=150; STAKING_HEIGHT=300; ROSTER_HEIGHT=450; ACTIVATION_HEIGHT=1451
 PORT=(8232 8242); PID=(); FAIL=0
 # A run gets three minutes of wall clock, pass or fail. The signal is only handled between
 # commands, so no RPC may outlast the deadline.
@@ -112,7 +112,8 @@ start_wallet "$STP0"
 
 #-- fund and stake, mining only as much as each step needs
 until ua=$(wrpc wallet_spendable_funds | jq -r '.result.address // empty') && [ -n "$ua" ]; do log "waiting for the wallet"; sleep 3; done
-[ "$(tip 0)" -lt 4 ] && rpc 0 generate '[4]' >/dev/null
+# By the Crosslink activation height enough coinbase is mature, and no payment straddles the upgrade.
+while [ "$(tip 0)" -lt "$FUNDING_HEIGHT" ]; do rpc 0 generate "[$(( FUNDING_HEIGHT - $(tip 0) ))]" >/dev/null; sleep 1; done
 SNAP=$(funds)
 log "faucet: $(wrpc requestfaucetdonation "[{\"address\":\"$ua\"}]" | jq -c '.result // .error')"
 # Wait for the wallet's tx to reach the mempool, mine it in, mine until $1 zats are spendable.
@@ -124,7 +125,7 @@ settle() {
   until s=$(wrpc wallet_spendable_funds | jq -r '.result.spendable_zats // empty') && [ -n "$s" ] && [ "$s" -ge "$1" ]; do rpc 0 generate '[1]' >/dev/null; sleep 2; done
 }
 settle $((2 * BOND + 1000000))
-# Staking actions are illegal below the staking height, the first staking day.
+# Staking actions are illegal outside a staking day; this is the start of the second one.
 while [ "$(tip 0)" -lt "$STAKING_HEIGHT" ]; do rpc 0 generate "[$(( STAKING_HEIGHT - $(tip 0) ))]" >/dev/null; sleep 1; done
 for n in 0 1; do
   cmd=$(jq -cn --arg f "${FIN[$n]}" --argjson a "$BOND" '{Create:{amount_zats:$a,target_finalizer:$f}}')

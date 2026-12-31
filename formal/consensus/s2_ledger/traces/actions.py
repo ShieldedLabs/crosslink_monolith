@@ -102,11 +102,12 @@ def burn_row(ledger, b, parent, targets):
         history = []
         for ancestor in ancestors:
             old = ancestor.paid.bonds.get(key)
-            # The key can have named another bond before this one was created.
+            # The key can have named another bond before this one was created. Its redelegates
+            # away expose the key, and its block-end targets do not.
             delegated = (old is not None and (old.created, old.index) == (bond.created, bond.index)
                          and old.status == "A" and old.target in targets)
             left = any(a.kind == "Redelegate" and a.key == key and a.source in targets
-                       and (a.height, a.index) > (bond.created, bond.index) for a in ancestor.actions)
+                       for a in ancestor.actions)
             if delegated or left:
                 history.append(dict(height=ancestor.height, delegated=delegated, left=left))
         bonds.append(dict(history=history, before=bond.status, after=after.status if after else "-"))

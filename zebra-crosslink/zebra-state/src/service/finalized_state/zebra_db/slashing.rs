@@ -27,7 +27,7 @@ use zcash_primitives::bft::PubKeyID;
 use zebra_chain::block::{Block, Height};
 
 use crate::service::{
-    finalized_state::disk_format::{BondKey, Bond, TransactionLocation},
+    finalized_state::disk_format::{BondKey, Bond},
     non_finalized_state::BondStatusInChain,
 };
 
@@ -66,12 +66,14 @@ fn slash_window_heights(activation: Height, slash_analysis_window: u32) -> std::
 /// still stands (first case) or ended by redelegate (second) or by unbonding
 /// (first, via the kept target).
 ///
-/// `bonds` holds live bonds alone, so a Redelegate counts only for the bond it moved, which was
-/// created before it: its bond key may since name a bond created after that one was withdrawn or
-/// burned. No withdrawn bond escapes: the slash analysis window is sized so that a bond still delegated at the end of the window's first block can't
-/// withdraw before the activation block, and the activation block's actions see it
-/// already burned. That holds on any calendar `StakingParameters::is_valid` accepts, with
-/// `activation` at the start of a staking day.
+/// The second check goes by bond key alone: whatever bond has the key at the activation burns, even
+/// one created after the bond that left `T` was burned by an earlier slash. A key that names no
+/// live bond stays in the set, and [`burn_bonds`](crate::service::burn_bonds) passes over it.
+///
+/// No withdrawn bond escapes: the slash analysis window is sized so that a bond still delegated
+/// at the end of the window's first block can't withdraw before the activation block, and the
+/// activation block's actions see it already burned. That holds on any calendar
+/// `StakingParameters::is_valid` accepts, with `activation` at the start of a staking day.
 pub fn slash_burn_set(
     chain_id: &[u8; 32],
     bonds: &HashMap<BondKey, (Bond, BondStatusInChain)>,
@@ -99,14 +101,11 @@ pub fn slash_burn_set(
     }
 
     for block in window_blocks {
-        let height = block.coinbase_height().expect("a block on a chain has a height");
-        for (tx_index, tx) in block.transactions.iter().enumerate() {
+        for tx in &block.transactions {
             if let Some(StakingAction::Redelegate { unique_pubkey, from_finalizer, .. }) =
                 tx.staking_action()
             {
-                let redelegated_at = TransactionLocation::from_usize(height, tx_index);
-                let moved_a_live_bond = bonds.get(&unique_pubkey).is_some_and(|(bond, _status)| bond.created_at < redelegated_at);
-                if moved_a_live_bond && slashed.contains(&from_finalizer.identity(chain_id)) {
+                if slashed.contains(&from_finalizer.identity(chain_id)) {
                     burned.insert(unique_pubkey);
                 }
             }

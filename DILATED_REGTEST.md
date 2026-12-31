@@ -4,7 +4,7 @@ A two-node Crosslink regtest run under 90x time dilation, as a system test of a 
 funds a wallet, bonds stake to both finalizers, bootstraps BFT from the chain and checks that
 BFT keeps deciding while PoW runs. It exercises the node, the in-node wallet, the light-wallet
 server, tenderlink and the finality rules together, which no unit test does. Its node templates
-pin a short 150-block staking period and an activation height of 150, with the first roster at 300 and BFT starting at 1301, rather than using the
+pin a short 150-block staking period and an activation height of 150, with the first roster at 450 and BFT starting at 1451, rather than using the
 real-network seven-day calendar, and disable the shipped slashfork schedule so the system test
 remains practical.
 
@@ -22,14 +22,15 @@ clock stops its nodes and fails.
 1. Renders `node0.toml.in` and `node1.toml.in` with the repository path and the launch time
    as `start_unix_time`, so apparent time starts at the real launch and runs 90x faster. Node 0
    starts with the internal miner on, node 1 with it off.
-2. Waits for node 0's wallet to finish its first sync pass, mines four blocks with the regtest
-   `generate` RPC (coinbase to the wallet's miner account; coinbase maturity is two blocks on
-   this tree) and moves 0.5 ZEC to the user account through `requestfaucetdonation`.
+2. Waits for node 0's wallet to finish its first sync pass, mines to the activation height (150)
+   with the regtest `generate` RPC (coinbase to the wallet's miner account; a coinbase output can
+   be spent after 100 blocks) and moves 0.5 ZEC to the user account through
+   `requestfaucetdonation`.
 3. Bonds 0.1 ZEC to each node's finalizer address through `wallet_staking_action`, taking the
    addresses from each node's own `finalizer address:` startup line, and mines each
-   transaction in. The bonds go in on the first staking day, at or above the activation height
-   (150); staking actions are illegal below it. Both bonds must be in the chain before the
-   roster height (300),
+   transaction in. The bonds go in on the second staking day, which starts at height 300;
+   the first starts at 150, while the wallet is being funded. Staking actions are illegal outside
+   a staking day. Both bonds must be in the chain before the roster height (450),
    because BFT height 1's roster is the set of stakes at that height and an empty roster means
    BFT never starts.
 4. Mines through `generate` until node 0's tip reaches the restart height, halfway between the
@@ -38,14 +39,14 @@ clock stops its nodes and fails.
    about once in 2.4 seconds of real time however fast blocks arrive, so blocks mined faster
    leave finality behind. It prints a sample of both nodes every 24 blocks.
 5. Kills both nodes, moves their logs aside and starts them again against the same state
-   directories, then mines on to `TARGET` (default 1351). The kill is hard, so each node comes
+   directories, then mines on to `TARGET` (default 1501). The kill is hard, so each node comes
    back at its committed height rather than its old tip and re-mines the difference.
 6. Checks both nodes and prints `PASS` or every failed check.
 
 ## What it checks
 
 - Both nodes reach `TARGET` and agree on the tip within two blocks.
-- Node 0 logged the bootstrap at the height where BFT starts (1301) and neither node reported an
+- Node 0 logged the bootstrap at the height where BFT starts (1451) and neither node reported an
   empty roster.
 - No panic, and no `ERROR` line.
   every BFT block it builds.
@@ -64,7 +65,7 @@ clock stops its nodes and fails.
 The dilation applies to the consensus clock and the miner's pacing, all through
 `zebra_debug_time::real_duration`. Tenderlink's request and round timers, transport and the wallet's
 proving time run on real time. In a debug build `generate` takes about three seconds per block, so a
-run to 1301 takes about an hour. Node 0's internal miner mines alongside it, at about three
+run to 1451 takes over an hour. Node 0's internal miner mines alongside it, at about three
 blocks a second.
 
 Mining must not pause once stake is placed. While the tip sits within σ of the last final
