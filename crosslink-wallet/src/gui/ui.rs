@@ -85,7 +85,7 @@ pub fn claim_for_bond(txs: &[wallet::WalletTx], bond_key: wallet::bft::BondKey) 
             continue;
         }
         let Some(staking_action) = &tx.staking_action else { continue; };
-        if tx.kind() == WalletTxKind::ClaimUnstake && staking_action.bond_key() == bond_key {
+        if tx.kind() == WalletTxKind::ClaimUnstake && staking_action.bond_key() == Some(bond_key) {
             // NOTE: ignoring fee
             return Some((WalletTxPart::from_staking_action(&tx.staking_action), tx.h));
         }
@@ -1535,9 +1535,13 @@ fn display_str_with_edge_bytes(chunks: &[u64; 4], edge_bytes: usize) -> String {
         }
         out
     };
-
-    let mut str = String::new();
     bytes.reverse();
+    display_bytes_with_edge_bytes(&bytes, edge_bytes)
+}
+
+/// The first and last `edge_bytes` of `bytes` as hex, in the order given, joined by "..".
+fn display_bytes_with_edge_bytes(bytes: &[u8], edge_bytes: usize) -> String {
+    let mut str = String::new();
 
     let edge = edge_bytes.min(bytes.len() / 2).max(1);
     for b in &bytes[0..edge] {
@@ -1553,6 +1557,13 @@ fn display_str_with_edge_bytes(chunks: &[u64; 4], edge_bytes: usize) -> String {
 
 fn display_str(chunks: &[u64; 4]) -> String {
     display_str_with_edge_bytes(chunks, 4)
+}
+
+/// A bond key cut as [display_str] cuts a hash, but in stored order, as the RPCs print it: a key
+/// is not byte-reversed. Every bond key starts with the same scheme tag, which would take the
+/// first two of the few characters a narrow row has room for, so the row shows the key after it.
+fn bond_key_display_str(bond_key: &wallet::bft::BondKey) -> String {
+    display_bytes_with_edge_bytes(&bond_key.blincs_key(), 4)
 }
 
 /// Bond-row amount, in the same cTAZ text as the section totals.
@@ -3093,7 +3104,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                                     let amount_w = ui.draw().measure_text_line(Mono, h, "0000.000 cTAZ");
                                                     ui.left_pane_px - ui.scale(236.0) - amount_w
                                                 };
-                                                let key = fit_text(ui, &display_str(&chunkify(&bond_key.0)), Mono, ui.scale(TEXT_BODY), key_w);
+                                                let key = fit_text(ui, &bond_key_display_str(&bond_key), Mono, ui.scale(TEXT_BODY), key_w);
                                                 ui.text(frame_strf!(data, "{}", key), TextDecl { font: Mono, h: ui.scale(TEXT_BODY), wrap: Wrap::None, align: AlignX::Left, ..TextDecl });
                                             }
 
@@ -3387,7 +3398,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                                     let amount_w = ui.draw().measure_text_line(Mono, h, "0000.000 cTAZ");
                                                     ui.left_pane_px - ui.scale(236.0) - amount_w
                                                 };
-                                                let key = fit_text(ui, &display_str(&chunkify(&bond_key.0)), Mono, ui.scale(TEXT_BODY), key_w);
+                                                let key = fit_text(ui, &bond_key_display_str(&bond_key), Mono, ui.scale(TEXT_BODY), key_w);
                                                 ui.text(frame_strf!(data, "{}", key), TextDecl { font: Mono, h: ui.scale(TEXT_BODY), wrap: Wrap::None, align: AlignX::Left, ..TextDecl });
                                             }
 
@@ -3791,7 +3802,7 @@ pub fn ui_left_pane(ui: &mut Context,
                             // The bond this transaction made, if a slash burned it: its last value.
                             let burned_zats = tx.staking_action.as_ref()
                                 .filter(|_| tx_is_in_block && matches!(tx.kind(), WalletTxKind::Stake | WalletTxKind::ConvertReward))
-                                .and_then(|action| staked_roster_burned.iter().find(|(bond_key, _)| *bond_key == action.bond_key()))
+                                .and_then(|action| staked_roster_burned.iter().find(|(bond_key, _)| Some(*bond_key) == action.bond_key()))
                                 .map(|&(_, zats)| zats);
 
                             // @todo colors
@@ -3917,7 +3928,7 @@ pub fn ui_left_pane(ui: &mut Context,
 
                                             if sent_stake {
                                                 for bond in &staked_roster_bonded {
-                                                    if bond.0 == staking_action.bond_key() {
+                                                    if Some(bond.0) == staking_action.bond_key() {
                                                         break 'get_label if bond.1 != target_pk {
                                                             frame_strf!(data, "{} @ {} to {} (moved to {}), now {} cTAZ", label, tx_h.0, target_name, shown_finalizer(&finalizer_addresses, &bond.1, None, network), str_from_ctaz(bond.2))
                                                         } else {
@@ -3927,7 +3938,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                                 }
 
                                                 for bond in &staked_roster_unbonded {
-                                                    if bond.0 == staking_action.bond_key() {
+                                                    if Some(bond.0) == staking_action.bond_key() {
                                                         break 'get_label frame_strf!(data, "{} @ {} to {} (unstaked), now {} cTAZ", label, tx_h.0, target_name, str_from_ctaz(bond.2))
                                                     }
                                                 }
@@ -3943,13 +3954,13 @@ pub fn ui_left_pane(ui: &mut Context,
                                             if tx_kind == WalletTxKind::BeginUnstake {
                                                 for bond in &staked_roster_unbonded {
                                                     // u64::MAX is the placeholder for a value the wallet has not learned yet
-                                                    if bond.0 == staking_action.bond_key() && bond.2 != u64::MAX {
+                                                    if Some(bond.0) == staking_action.bond_key() && bond.2 != u64::MAX {
                                                         break 'get_label frame_strf!(data, "{} @ {}, now {} cTAZ", label, tx_h.0, str_from_ctaz(bond.2))
                                                     }
                                                 }
                                             }
 
-                                            if let Some(withdrawal) = claim_for_bond(&txs, staking_action.bond_key()) {
+                                            if let Some(withdrawal) = staking_action.bond_key().and_then(|bond_key| claim_for_bond(&txs, bond_key)) {
                                                 let (b, h) = withdrawal;
                                                 break 'get_label if sent_stake {
                                                     frame_strf!(data, "{} @ {} to {}, claimed @ {} for {} cTAZ", label, tx_h.0, target_name, h, str_from_ctaz(b.spent_zats.into_u64()))
@@ -6446,10 +6457,10 @@ mod claim_lookup_tests {
     #[test]
     fn claim_for_bond_matches_the_bond_key() {
         let f = wallet::bft::FinalizerAddress { cold_key_hash: [1; 32], intent_secret: [0; 16] };
-        let (a, b) = (wallet::bft::BondKey([0xaa; 32]), wallet::bft::BondKey([0xbb; 32]));
-        let stake    = |k, amount_zats, h| tx(StakingAction::Create { amount_zats, unique_pubkey: k, bond_salt: wallet::bft::BondSalt([0; 32]), target_finalizer: f, signature: wallet::bft::BondSignature::NIL }, h);
-        let unstake  = |k, h| tx(StakingAction::Unbond { unique_pubkey: k, signature: wallet::bft::BondSignature::NIL, spends: wallet::TxId::from_bytes([0; 32]) }, h);
-        let withdraw = |k, amount_zats, h| tx(StakingAction::Withdraw { amount_zats, unique_pubkey: k, signature: wallet::bft::BondSignature::NIL, spends: wallet::TxId::from_bytes([0; 32]) }, h);
+        let (a, b) = (wallet::bft::BondKey::from_blincs([0xaa; 24]), wallet::bft::BondKey::from_blincs([0xbb; 24]));
+        let stake    = |k, amount_zats, h| tx(StakingAction::Create { amount_zats, unique_pubkey: k, bond_salt: wallet::bft::BondSalt([0; 32]), tag: wallet::bft::BondTag([0; 32]), target_finalizer: f, signature: None }, h);
+        let unstake  = |k, h| tx(StakingAction::Unbond { unique_pubkey: k, signature: None, spends: wallet::TxId::from_bytes([0; 32]) }, h);
+        let withdraw = |k, amount_zats, h| tx(StakingAction::Withdraw { amount_zats, unique_pubkey: k, signature: None, spends: wallet::TxId::from_bytes([0; 32]) }, h);
 
         // Newest first, as the history shows it: bond A's whole life, then bond B's.
         let mut txs = vec![

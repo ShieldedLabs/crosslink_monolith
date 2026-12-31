@@ -34,7 +34,7 @@ use zcash_note_encryption::{try_compact_note_decryption, try_note_decryption, tr
 pub use zcash_primitives::bft;
 pub use zcash_primitives::block::{BlockHash, BlockHeader};
 pub use bft::{FinalizerRecencyStatus, TFLRecencyStatus, PubKeyID, ScanBond};
-use bft::{BondKey, BondSalt, WalletSendReply, WalletStakingActionReply};
+use bft::{BondKey, BondSalt, BondSigner, BondSigningKey, WalletSendReply, WalletStakingActionReply};
 use zcash_primitives::transaction::builder::{self, BuildConfig, Builder as TxBuilder, BuildResult as TxBuildResult};
 use zcash_transparent::bundle::TxOut;
 use zcash_primitives::transaction::fees::{
@@ -53,7 +53,7 @@ use zcash_protocol::value::{ZatBalance, Zatoshis};
 use zcash_protocol::{PoolType, ShieldedPool};
 use zcash_primitives::transaction::builder::BundlePadding;
 use zcash_primitives::ed25519_zebra::SigningKey;
-use zcash_keys::keys::BondSpendingKey;
+use zcash_keys::keys::{BondSpendingKey, BondViewingKey};
 use zcash_keys::keys::transparent::{NonHardenedChildIndex, TransparentKeyScope};
 use zcash_transparent::{
     address::TransparentAddress,
@@ -638,7 +638,7 @@ struct BuildPrep {
     o_outputs: Vec<ProposedOrchardOutput>,
 
     staking_action: Option<StakingAction>,
-    staking_signing_key: Option<SigningKey>,
+    staking_signing_key: Option<BondSigningKey>,
 }
 impl BuildPrep {
     fn fee_required(&self) -> Result<Zatoshis, builder::FeeError<zip317::FeeError>> {
@@ -1639,7 +1639,7 @@ enum TxOutput {
 struct TxOptions<'a> {
     src_pools: &'a [TxPool<'a>], // in descending preference order
     staking_action: Option<StakingAction>,
-    staking_signing_key: Option<SigningKey>,
+    staking_signing_key: Option<BondSigningKey>,
 }
 impl<'a> TxOptions<'a> {
     // TODO: reconsider
@@ -1676,10 +1676,22 @@ fn bond_key_of(usk: &UnifiedSpendingKey) -> Result<&BondSpendingKey, String> {
     usk.bond().ok_or_else(|| "This wallet's spending key has no bond key.".to_string())
 }
 
+/// Whether `action` creates a bond that `viewing_key` holds: its detection tag is the viewing
+/// key's tag of the bond. One hash, where making the bond's BLINCS key to compare it takes tens of
+/// milliseconds, so a wallet tests every creating action it reads this way. The tag covers the
+/// bond key and every term the key derives from, so a match names a bond whose key the account
+/// derives ([ManualWallet::bond_signing_key] makes it when the wallet first signs for the bond).
+fn detects_bond(viewing_key: &BondViewingKey, action: &StakingAction) -> bool {
+    match (action.bond_terms(), action.bond_tag(), action.bond_key()) {
+        (Some((target, amount_zats, bond_salt)), Some(tag), Some(bond_key)) => viewing_key.detects(&tag, &bond_key, &target, amount_zats, &bond_salt),
+        _ => false,
+    }
+}
+
 /// The key of the bond that converts `amount_zats` of `finalizer`'s rewards under `bond_salt`.
-fn conversion_bond_key(usk: &UnifiedSpendingKey, finalizer: PubKeyID, amount_zats: u64, bond_salt: &BondSalt) -> Result<(SigningKey, BondKey), String> {
+fn conversion_bond_key(usk: &UnifiedSpendingKey, finalizer: PubKeyID, amount_zats: u64, bond_salt: &BondSalt) -> Result<(BondSigningKey, BondKey), String> {
     let signing_key = bond_key_of(usk)?.derive_signing_key(&finalizer.0, amount_zats, bond_salt);
-    let bond_key = BondKey(<[u8; 32]>::from(zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
+    let bond_key = signing_key.public_key();
     Ok((signing_key, bond_key))
 }
 
@@ -2177,7 +2189,7 @@ impl ManualWallet {
         }
 
         if let Some(staking_action) = staking_action {
-            txb.put_staking_action(staking_action, staking_signing_key);
+            txb.put_staking_action(staking_action, staking_signing_key.map(|key| Box::new(key) as Box<dyn BondSigner>));
         }
 
         //-- VERY EXPENSIVE TX CREATION (PARTICULARLY IF SHIELDED OUTPUT)
@@ -2361,7 +2373,7 @@ impl ManualWallet {
             Some(StakingAction::Withdraw { amount_zats, unique_pubkey, .. }) => {
                 let bond_key = &unique_pubkey; // TODO is this always true?
                 // TODO: check it hasn't already been unbonded
-                let Some(bond_tx) = self.txs.iter().find(|t| t.staking_action.as_ref().filter(|s| s.kind() == StakingActionKind::Unbond).map(|s| s.bond_key()).unwrap_or_default() == *bond_key) else {
+                let Some(bond_tx) = self.txs.iter().find(|t| t.staking_action.as_ref().filter(|s| s.kind() == StakingActionKind::Unbond).and_then(|s| s.bond_key()) == Some(*bond_key)) else {
                     tracing::warn!(name: "wallet.claimable_bond_missing", "Could not find bond {} that was ready to claim.", bond_key);
                     return Err("Could not find the unbonding action for this bond; it is not ready to claim.".to_string());
                 };
@@ -2379,9 +2391,9 @@ impl ManualWallet {
         }
 
         let staking_action = if let Some(staking_action) = opts.staking_action.clone() {
-            txb.put_staking_action(staking_action.clone(), opts.staking_signing_key);
+            txb.put_staking_action(staking_action.clone(), opts.staking_signing_key.clone().map(|key| Box::new(key) as Box<dyn BondSigner>));
             prep.staking_action = Some(staking_action.clone());
-            prep.staking_signing_key = opts.staking_signing_key;
+            prep.staking_signing_key = opts.staking_signing_key.clone();
             tx.tx.staking_action = Some(staking_action.clone());
             Some(staking_action)
         } else {
@@ -2648,15 +2660,16 @@ impl ManualWallet {
     }
 
     /// The signing key for one of our bonds, recovered from the action that created it
-    /// (Create or Convert) in our history.
-    fn bond_signing_key(&self, bond_key: BondKey, bond_sk: &BondSpendingKey) -> Result<SigningKey, String> {
+    /// (Create or Convert) in our history. Making a BLINCS bond key takes tens of milliseconds,
+    /// so it is made here, when the wallet signs for the bond, and never while scanning.
+    fn bond_signing_key(&self, bond_key: BondKey, bond_sk: &BondSpendingKey) -> Result<BondSigningKey, String> {
         for wallet_tx in &self.txs {
             let Some(action) = &wallet_tx.staking_action else { continue; };
-            let Some((target_finalizer, amount_zats, bond_salt)) = action.bond_terms() else { continue; };
-            if action.unique_pubkey() != bond_key {
+            let (Some((target_finalizer, amount_zats, bond_salt)), Some(tag)) = (action.bond_terms(), action.bond_tag()) else { continue; };
+            if action.bond_key() != Some(bond_key) {
                 continue;
             }
-            return bond_sk.recover_signing_key(&target_finalizer, amount_zats, &bond_salt, bond_key).ok_or_else(|| format!("Signing key for bond {bond_key} could not be recovered."));
+            return bond_sk.recover_signing_key(&target_finalizer, amount_zats, &bond_salt, bond_key, &tag).ok_or_else(|| format!("Signing key for bond {bond_key} could not be recovered."));
         }
         Err(format!("Could not find the create action for bond {bond_key}; this wallet does not have its signing key."))
     }
@@ -2693,8 +2706,9 @@ impl ManualWallet {
             src_pools: &[TxPool::Ironwood(orchard_tree)],
             staking_action: Some(StakingAction::ConvertFinalizerReward {
                 unique_pubkey,
-                signature: bft::BondSignature::NIL,
+                signature: None,
                 bond_salt,
+                tag: bond_key_of(src_usk)?.viewing_key().tag(&unique_pubkey, &finalizer.0, amount_zats, &bond_salt),
                 this_finalizer: finalizer,
                 amount_zats,
                 last_conversion,
@@ -2750,10 +2764,10 @@ impl ManualWallet {
         let keys = PreparedKeys::from_ufvk_all(&account.ufvk);
         if let Some(ovk) = keys.orchard_ovk {
             let bond_salt = BondSalt(os_random_bytes());
-            let signing_key = bond_key_of(src_usk)?.derive_signing_key(
-                &target_finalizer.cold_key_hash, exact_amount_to_send, &bond_salt);
-            let unique_pubkey = BondKey(<[u8; 32]>::from(
-                zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
+            let bond_sk = bond_key_of(src_usk)?;
+            let signing_key = bond_sk.derive_signing_key(&target_finalizer.cold_key_hash, exact_amount_to_send, &bond_salt);
+            let unique_pubkey = signing_key.public_key();
+            let tag = bond_sk.viewing_key().tag(&unique_pubkey, &target_finalizer.cold_key_hash, exact_amount_to_send, &bond_salt);
 
             let opts = &TxOptions{
                 src_pools: &[TxPool::Ironwood(orchard_tree)],
@@ -2761,8 +2775,9 @@ impl ManualWallet {
                     amount_zats: exact_amount_to_send,
                     unique_pubkey,
                     bond_salt,
+                    tag,
                     target_finalizer,
-                    signature: bft::BondSignature::NIL
+                    signature: None,
                 }),
                 staking_signing_key: Some(signing_key),
             };
@@ -2784,7 +2799,7 @@ impl ManualWallet {
             src_pools: &[TxPool::Ironwood(orchard_tree)],
             staking_action: Some(StakingAction::Unbond {
                 unique_pubkey: bond_key,
-                signature: bft::BondSignature::NIL,
+                signature: None,
                 spends: self.bond_spends(bond_key)?,
             }),
             staking_signing_key: Some(signing_key),
@@ -2801,7 +2816,7 @@ impl ManualWallet {
         let (mut created, mut redelegated) = (None, None);
         for tx in &self.txs {
             if !(tx.is_on_bc() && tx.h.is_in_block()) { continue; }
-            let Some(action) = tx.staking_action.as_ref().filter(|action| action.bond_key() == bond_key) else { continue };
+            let Some(action) = tx.staking_action.as_ref().filter(|action| action.bond_key() == Some(bond_key)) else { continue };
             if action.bond_terms().is_some() {
                 created = Some(action);
             } else if matches!(action, StakingAction::Redelegate { .. }) {
@@ -2834,7 +2849,7 @@ impl ManualWallet {
             self.txs
                 .iter()
                 .filter(|tx| tx.is_on_bc() && tx.h.is_in_block())
-                .find(|tx| tx.staking_action.as_ref().is_some_and(|action| action.bond_key() == bond_key && !action.acts_on_existing_bond()))
+                .find(|tx| tx.staking_action.as_ref().is_some_and(|action| action.bond_key() == Some(bond_key) && !action.acts_on_existing_bond()))
                 .map(|tx| tx.txid)
         };
         let mut bond_txid = self.seen_bond_txids.get(&bond_key).copied().or_else(own_create)
@@ -2843,7 +2858,7 @@ impl ManualWallet {
             for tx in &self.txs {
                 if !(tx.is_on_bc() && tx.h.is_in_block()) { continue; }
                 let Some(action) = tx.staking_action.as_ref() else { continue };
-                if action.bond_key() == bond_key && action.spends() == Some(bond_txid) {
+                if action.bond_key() == Some(bond_key) && action.spends() == Some(bond_txid) {
                     bond_txid = tx.txid;
                     continue 'follow;
                 }
@@ -2867,7 +2882,7 @@ impl ManualWallet {
             src_pools: &[TxPool::Ironwood(orchard_tree)],
             staking_action: Some(StakingAction::Redelegate {
                 unique_pubkey: bond_key,
-                signature: bft::BondSignature::NIL,
+                signature: None,
                 from_finalizer,
                 to_finalizer: new_target,
                 spends: self.bond_spends(bond_key)?,
@@ -2889,7 +2904,7 @@ impl ManualWallet {
         let (_t_addr, _p2sh, ua) = addrs_from_account(account, 0).unwrap(); // @Hack
         // the payout arrives as change, which needs an ovk and our own Ironwood address
         if let (Some(_ovk), Some(&_dst)) = (keys.orchard_ovk, ua.orchard()) {
-            let amount_zats = match lightwallet_rpc(client.get_bond_info(zcash_client_backend::proto::service::BondInfoRequest { bond_key: bond_key.0.to_vec(), })).await {
+            let amount_zats = match lightwallet_rpc(client.get_bond_info(zcash_client_backend::proto::service::BondInfoRequest { bond_key: bond_key.as_bytes().to_vec(), })).await {
                 Ok(response) => {
                     let info = response.into_inner();
                     if let Ok(bond_txid) = <[u8; 32]>::try_from(info.version.as_slice()) {
@@ -2917,7 +2932,7 @@ impl ManualWallet {
                 staking_action: Some(StakingAction::Withdraw {
                     amount_zats,
                     unique_pubkey: bond_key,
-                    signature: bft::BondSignature::NIL,
+                    signature: None,
                     spends: self.bond_spends(bond_key)?,
                 }),
                 staking_signing_key: Some(signing_key),
@@ -3707,9 +3722,8 @@ fn read_full_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedKeys
     // tx: it spent our coin or note, or our OVK opens one of its outputs (a claim's change). A tx
     // that only pays us is not ours (#295).
     let we_built_it = t.spent_note_count > 0 || s.spent_note_count > 0 || s.sent_note_count > 0;
-    let bond_sk = wallet.accounts[account_i].bond_sk.as_ref();
-    let staking_action = tx.staking_action().filter(|action| we_built_it || action.bond_terms().zip(bond_sk).is_some_and(
-        |((target, amount_zats, bond_salt), bond_sk)| bond_sk.recover_signing_key(&target, amount_zats, &bond_salt, action.unique_pubkey()).is_some()));
+    let staking_action = tx.staking_action().filter(|action| we_built_it || wallet.accounts[account_i].bond_sk.as_ref().is_some_and(
+        |bond_sk| detects_bond(&bond_sk.viewing_key(), action)));
 
     let new_tx = WalletTx {
         account_id: 0,
@@ -4140,9 +4154,9 @@ fn stake_positions(txs: &[WalletTx], chain_id: &[u8; 32]) -> (Vec<(ScanBond, Pub
         if !(tx.is_on_bc() && tx.h.is_in_block()) { continue; }
         // Create and ConvertFinalizerReward both mint a bond we own
         let Some(action) = tx.staking_action.as_ref() else { continue; };
-        if let Some((_target, amount_zats, _salt)) = action.bond_terms() {
+        if let (Some((_target, amount_zats, _salt)), Some(pk)) = (action.bond_terms(), action.bond_key()) {
             stake_positions_bonded.push((ScanBond {
-                pk: action.unique_pubkey(),
+                pk,
                 initial_val: amount_zats,
                 create_height: tx.h.0,
                 create_txid: tx.txid,
@@ -5784,7 +5798,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
 
             // also inspect bonds
             for bond_key in &user_wallet.care_about_bonds.clone() {
-                match lightwallet_rpc(client.get_bond_info(zcash_client_backend::proto::service::BondInfoRequest { bond_key: bond_key.0.to_vec(), })).await {
+                match lightwallet_rpc(client.get_bond_info(zcash_client_backend::proto::service::BondInfoRequest { bond_key: bond_key.as_bytes().to_vec(), })).await {
                     Ok(response) => {
                         let info = response.into_inner();
                         user_wallet.missing_bonds.remove(bond_key);
@@ -7317,7 +7331,7 @@ mod tests {
             txb.add_ironwood_output::<zip317::FeeError>(output.ovk.clone(), output.dst, output.zats, output.memo.clone()).unwrap();
         }
         if let Some(action) = &prep.staking_action {
-            txb.put_staking_action(action.clone(), prep.staking_signing_key);
+            txb.put_staking_action(action.clone(), prep.staking_signing_key.clone().map(|key| Box::new(key) as Box<dyn BondSigner>));
         }
         txb.get_fee(&zip317::FeeRule::standard()).unwrap().into_u64()
     }
@@ -7362,14 +7376,15 @@ mod tests {
                 _ => rng.random_range(1..=10_000_000_000),
             };
             let signing_key = usk.bond().unwrap().derive_signing_key(&finalizer.cold_key_hash, bond_zats, &bond_salt);
-            let unique_pubkey = BondKey(<[u8; 32]>::from(zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
-            let signature = bft::BondSignature::NIL;
+            let unique_pubkey = signing_key.public_key();
+            let tag = usk.bond().unwrap().viewing_key().tag(&unique_pubkey, &finalizer.cold_key_hash, bond_zats, &bond_salt);
+            let signature = None;
             let spends = TxId::from_bytes(rng.random());
             let action = match kind {
                 0 => None,
-                1 => Some(StakingAction::Create { amount_zats: bond_zats, unique_pubkey, bond_salt, target_finalizer: finalizer, signature }),
+                1 => Some(StakingAction::Create { amount_zats: bond_zats, unique_pubkey, bond_salt, tag, target_finalizer: finalizer, signature }),
                 2 => Some(StakingAction::ConvertFinalizerReward {
-                    unique_pubkey, signature, bond_salt, this_finalizer: bft::PubKeyID(finalizer.cold_key_hash), amount_zats: bond_zats,
+                    unique_pubkey, signature, bond_salt, tag, this_finalizer: bft::PubKeyID(finalizer.cold_key_hash), amount_zats: bond_zats,
                     last_conversion: spends, finalizer_signature: bft::scheme::TaggedSignature::ed25519(rng.random()),
                 }),
                 3 => Some(StakingAction::PublishHotKey(Arc::new(bft::hot_key::HotKeyCertificate {
@@ -7382,7 +7397,7 @@ mod tests {
                 _ => {
                     // The wallet withdraws only a bond that it saw unbonded.
                     wallet.txs.push(WalletTx { txid: spends, h: BlockHeight(FUNDED_TIP - 1), status: TxStatus::OnBc, part_flags: TxParts::FULL_TX,
-                        staking_action: Some(StakingAction::Unbond { unique_pubkey, signature, spends }), ..WalletTx::EMPTY });
+                        staking_action: Some(StakingAction::Unbond { unique_pubkey, signature: None, spends }), ..WalletTx::EMPTY });
                     Some(StakingAction::Withdraw { amount_zats: bond_zats, unique_pubkey, signature, spends })
                 }
             };
@@ -7427,7 +7442,7 @@ mod tests {
                 // The GUI previews an Ironwood send of one output, and a stake.
                 let preview = (matches!(pools[..], [TxPool::Ironwood(_)]) && outputs.len() == ironwood_outputs && [(0, 1), (1, 0)].contains(&(kind, outputs.len())))
                     .then(|| wallet.funding(if kind == 1 { bond_zats } else { outputs[0].0 }, kind == 1));
-                let opts = TxOptions { src_pools: &pools, staking_action: action.clone(), staking_signing_key: (kind != 3).then_some(signing_key) };
+                let opts = TxOptions { src_pools: &pools, staking_action: action.clone(), staking_signing_key: (kind != 3).then(|| signing_key.clone()) };
                 let mut tx = ProposedTx::EMPTY;
                 let result = wallet.send_zats_no_insert(TEST_NETWORK, &mut tx, &mut client, &built, &usk, &opts);
                 if let Some(preview) = &preview {
@@ -7702,13 +7717,13 @@ mod tests {
         let mut client = CompactTxStreamerClient::new(Endpoint::from_static("http://127.0.0.1:1").connect_lazy());
         let target = test_finalizer_address(1);
         let mut tx = ProposedTx::EMPTY;
-        let key = BondKey([9; 32]);
+        let key = BondKey::from_blincs([9; BondKey::BLINCS_KEY_BYTES]);
         assert!(wallet.unbond_using_ironwood(TEST_NETWORK, &mut tx, &mut client, &usk, &tree, key).unwrap_err().contains("create action for bond"));
         assert!(wallet.redelegate_bond_using_ironwood(TEST_NETWORK, &mut tx, &mut client, &usk, &tree, key, target, &TEST_CHAIN_ID, &[]).unwrap_err().contains("create action for bond"));
         assert!(wallet.claim_bond_using_ironwood(TEST_NETWORK, &mut tx, &mut client, &usk, &tree, key).await.unwrap_err().contains("create action for bond"));
         let withdrawal = TxOptions {
             staking_action: Some(StakingAction::Withdraw {
-                amount_zats: 50_000_000, unique_pubkey: key, signature: bft::BondSignature([0; 64]), spends: TxId::from_bytes([0; 32]),
+                amount_zats: 50_000_000, unique_pubkey: key, signature: None, spends: TxId::from_bytes([0; 32]),
             }),
             ..TxOptions::default()
         };
@@ -7766,19 +7781,19 @@ mod tests {
         let attacker_keys = PreparedKeys::from_ufvk_all(&attacker.accounts[0].ufvk);
         read_full_tx(&mut attacker, 0, &attacker_keys, BlockHeight(FUNDED_TIP + 1), bond_tx, &mut 0, TxStatus::OnBc).unwrap();
         let (bonded, _) = stake_positions(&attacker.txs, &TEST_CHAIN_ID);
-        assert_eq!(bonded.iter().map(|(b, _, zats)| (b.pk, *zats)).collect::<Vec<_>>(), vec![(bond.unique_pubkey(), 1_000_000_000)]);
+        assert_eq!(bonded.iter().map(|(b, _, zats)| (b.pk, *zats)).collect::<Vec<_>>(), vec![(bond.bond_key().unwrap(), 1_000_000_000)]);
 
         // A claim spends none of our notes: its only proof of ownership is change we can open.
         let (fin, amount, salt) = bond.bond_terms().unwrap();
         let withdraw = StakingAction::Withdraw {
-            amount_zats: amount, unique_pubkey: bond.unique_pubkey(), signature: bft::BondSignature::NIL, spends: bond_tx.txid(),
+            amount_zats: amount, unique_pubkey: bond.bond_key().unwrap(), signature: None, spends: bond_tx.txid(),
         };
         let mut claim = BuildPrep {
             block_h: FUNDED_TIP + 2, build_config, t_keys: TransparentSigningSet::new(), s_keys: vec![], o_keys: vec![],
             t_inputs: vec![], t_outputs: vec![], o_inputs: vec![],
             o_outputs: vec![ProposedOrchardOutput { ovk, dst: attacker_addr, zats: Zatoshis::ZERO, memo: MemoBytes::empty() }],
             staking_action: Some(withdraw),
-            staking_signing_key: attacker_usk.bond().unwrap().recover_signing_key(&fin, amount, &salt, bond.unique_pubkey()),
+            staking_signing_key: attacker_usk.bond().unwrap().recover_signing_key(&fin, amount, &salt, bond.bond_key().unwrap(), &bond.bond_tag().unwrap()),
         };
         claim.o_outputs[0].zats = Zatoshis::from_u64(amount - claim.fee_required().unwrap().into_u64()).unwrap();
         let claim_tx = ManualWallet::build_tx_from_prep(TEST_NETWORK, claim).unwrap();
@@ -7804,7 +7819,7 @@ mod tests {
         let bundle_type = action.bundle_type();
         let staking = uninterpreted::Bundle::from_parts(
             V7EffectBundleBytes::Staking(action.unsigned()),
-            Some(V7AuthBundleBytes::Staking { bundle_type, signature: action.signature() }),
+            Some(V7AuthBundleBytes::Staking { bundle_type, signature: action.signature().expect("a bond action signed").clone() }),
         ).unwrap();
         let tx = TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
             TxVersion::V7, branch, 0, h + 100, ValuePoolDeltas::from_entries(deltas).unwrap(),
@@ -7821,7 +7836,8 @@ mod tests {
     /// Wallets restored from their seeds read transactions that hold a Create or a Convert and no
     /// note that they know of, except that some pay one of them. Exactly the owner of each
     /// bond keeps its action, recovers its signing key and shows its stake. A bond whose published
-    /// terms are not the ones its key was derived from has no owner.
+    /// terms are not the ones its key and detection tag were made from has no owner, and nor does
+    /// one whose tag is not its owner's: a wallet finds its bonds by their tags.
     #[test]
     fn a_restored_wallet_finds_its_bonds_from_the_action_alone() {
         use rand_chacha::ChaCha20Rng;
@@ -7837,27 +7853,36 @@ mod tests {
             (wallet, keys)
         }).collect();
         let mut owned = vec![Vec::new(); usks.len()];
-        let (mut creates, mut converts, mut altered_terms, mut paid_a_stranger_to_the_bond) = (0, 0, 0, 0);
+        let (mut creates, mut converts, mut altered_terms, mut wrong_tags, mut paid_a_stranger_to_the_bond) = (0, 0, 0, 0, 0);
         for _ in 0..200 {
             let owner = rng.random_range(0..usks.len());
             let mut finalizer = bft::FinalizerAddress { cold_key_hash: rng.random(), intent_secret: rng.random() };
             let mut bond_salt = BondSalt(rng.random());
             let create = rng.random();
             let amount_zats = if create { 10u64.pow(rng.random_range(0..=12)) } else { rng.random_range(1..=1_000_000_000_000) };
-            let signing_key = usks[owner].bond().unwrap().derive_signing_key(&finalizer.cold_key_hash, amount_zats, &bond_salt);
-            let unique_pubkey = BondKey(<[u8; 32]>::from(zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
+            let bond_sk = usks[owner].bond().unwrap();
+            let signing_key = bond_sk.derive_signing_key(&finalizer.cold_key_hash, amount_zats, &bond_salt);
+            let unique_pubkey = signing_key.public_key();
+            let mut tag = bond_sk.viewing_key().tag(&unique_pubkey, &finalizer.cold_key_hash, amount_zats, &bond_salt);
             let altered = rng.random_ratio(1, 5);
             if altered {
                 let bit = 1u8 << rng.random_range(0..8);
                 let byte = rng.random_range(0..32);
                 if rng.random() { finalizer.cold_key_hash[byte] ^= bit; } else { bond_salt.0[byte] ^= bit; }
             }
-            let signature = bft::BondSignature(rng.random());
+            // The owner's key on the owner's terms, under a tag the owner's viewing key did not make.
+            let wrong_tag = !altered && rng.random_ratio(1, 8);
+            if wrong_tag {
+                tag = bft::BondTag(rng.random());
+            }
+            let mut signature_body = [0u8; bft::scheme::BLINCS_BOND_SIGNATURE_BYTES];
+            rng.fill(&mut signature_body[..]);
+            let signature = Some(bft::BondSignature::from_blincs(&signature_body));
             let action = if create {
-                StakingAction::Create { amount_zats, unique_pubkey, bond_salt, target_finalizer: finalizer, signature }
+                StakingAction::Create { amount_zats, unique_pubkey, bond_salt, tag, target_finalizer: finalizer, signature }
             } else {
                 StakingAction::ConvertFinalizerReward {
-                    unique_pubkey, signature, bond_salt, this_finalizer: bft::PubKeyID(finalizer.cold_key_hash), amount_zats,
+                    unique_pubkey, signature, bond_salt, tag, this_finalizer: bft::PubKeyID(finalizer.cold_key_hash), amount_zats,
                     last_conversion: TxId::from_bytes(rng.random()), finalizer_signature: bft::scheme::TaggedSignature::ed25519(rng.random()),
                 }
             };
@@ -7884,16 +7909,16 @@ mod tests {
                 read_full_tx(wallet, 0, keys, mined_h, tx, &mut 0, TxStatus::OnBc).unwrap();
                 let kept: Vec<&WalletTx> = wallet.txs.iter().filter(|kept| kept.txid == tx.txid()).collect();
                 let bond_sk = usks[w].bond().unwrap();
-                if w == owner && !altered {
+                if w == owner && !altered && !wrong_tag {
                     assert_eq!(kept.len(), 1, "wallet {w} keeps its own bond once");
                     assert_eq!((kept[0].h, &kept[0].staking_action), (mined_h, &tx.staking_action()));
                     let recovered = wallet.bond_signing_key(unique_pubkey, bond_sk).unwrap();
-                    assert_eq!(<[u8; 32]>::from(zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&recovered)), unique_pubkey.0);
+                    assert_eq!(recovered.public_key(), unique_pubkey);
                     // A redelegation needs the target's address, which a Convert does not carry.
                     let roster = [RosterMember { pub_key: bft::PubKeyID(finalizer.cold_key_hash), finalizer_address: Some(finalizer), ..RosterMember::default() }];
                     assert_eq!(wallet.current_bond_target_address(unique_pubkey, &TEST_CHAIN_ID, &roster), Ok(finalizer));
                     assert_eq!(wallet.current_bond_target_address(unique_pubkey, &TEST_CHAIN_ID, &[]).is_ok(), create);
-                    owned[w].push((unique_pubkey.0, amount_zats));
+                    owned[w].push((unique_pubkey, amount_zats));
                 } else {
                     assert_eq!(kept.len(), usize::from(paid == Some(w)), "wallet {w} keeps the transaction only if it is paid");
                     assert!(kept.iter().all(|kept| kept.staking_action.is_none()), "wallet {w} took a bond that is not its own");
@@ -7901,21 +7926,76 @@ mod tests {
                     paid_a_stranger_to_the_bond += usize::from(paid == Some(w));
                 }
             }
-            creates += usize::from(create && !altered);
-            converts += usize::from(!create && !altered);
+            creates += usize::from(create && !altered && !wrong_tag);
+            converts += usize::from(!create && !altered && !wrong_tag);
             altered_terms += usize::from(altered);
+            wrong_tags += usize::from(wrong_tag);
         }
         for ((wallet, _), owned) in wallets.iter().zip(&mut owned) {
             let (bonded, unbonding) = stake_positions(&wallet.txs, &TEST_CHAIN_ID);
-            let mut shown: Vec<_> = bonded.iter().map(|(bond, _, zats)| (bond.pk.0, *zats)).collect();
+            let mut shown: Vec<_> = bonded.iter().map(|(bond, _, zats)| (bond.pk, *zats)).collect();
             shown.sort();
             owned.sort();
             assert_eq!(&shown, owned);
             assert!(unbonding.is_empty());
         }
-        let counts = format!("creates {creates}, converts {converts}, altered terms {altered_terms}, paid a stranger to the bond {paid_a_stranger_to_the_bond}");
+        let counts = format!("creates {creates}, converts {converts}, altered terms {altered_terms}, wrong tags {wrong_tags}, paid a stranger to the bond {paid_a_stranger_to_the_bond}");
         println!("{counts}");
-        assert!(creates > 40 && converts > 40 && altered_terms > 10 && paid_a_stranger_to_the_bond > 20, "{counts}");
+        assert!(creates > 40 && converts > 40 && altered_terms > 10 && wrong_tags > 5 && paid_a_stranger_to_the_bond > 20, "{counts}");
+    }
+
+    /// A wallet that reads a Create it did not pay for, under `tag`, keeps it as its own bond or
+    /// not. The bond key is one no account derives, so only the tag can claim the bond.
+    fn reads_create_as_its_bond(tag: impl FnOnce(&BondKey, &bft::FinalizerAddress, u64, &BondSalt) -> bft::BondTag) -> (ManualWallet, BondKey, bool) {
+        use rand_chacha::ChaCha20Rng;
+        let mut rng = ChaCha20Rng::seed_from_u64(478);
+        let usk = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[7; 32], zip32::AccountId::ZERO).unwrap();
+        let (mut wallet, _, _, _) = note_fixture();
+        wallet.accounts[0].ufvk = usk.to_unified_full_viewing_key();
+        wallet.accounts[0].bond_sk = usk.bond().cloned();
+        let keys = PreparedKeys::from_ufvk_all(&wallet.accounts[0].ufvk);
+
+        let finalizer = bft::FinalizerAddress { cold_key_hash: rng.random(), intent_secret: rng.random() };
+        let (amount_zats, bond_salt) = (1_000_000_000, BondSalt(rng.random()));
+        let unique_pubkey = BondKey::from_blincs(rng.random());
+        let action = StakingAction::Create {
+            amount_zats, unique_pubkey, bond_salt, tag: tag(&unique_pubkey, &finalizer, amount_zats, &bond_salt), target_finalizer: finalizer,
+            signature: Some(bft::BondSignature::from_blincs(&[0x5a; bft::scheme::BLINCS_BOND_SIGNATURE_BYTES])),
+        };
+        let payer = random_orchard_fvk(&mut rng);
+        let fee = ironwood_fee(1, true);
+        let note = random_note(payer.address_at(0u32, orchard::keys::Scope::External), amount_zats + fee, &mut rng);
+        let bundle = unproven_ironwood_bundle(&payer, note, &[], &mut rng);
+        let tx = unproven_staking_tx(&action, bundle, fee);
+        read_full_tx(&mut wallet, 0, &keys, BlockHeight(FUNDED_TIP + 1), &tx, &mut 0, TxStatus::OnBc).unwrap();
+        let kept = wallet.txs.iter().any(|kept| kept.txid == tx.txid() && kept.staking_action.is_some());
+        (wallet, unique_pubkey, kept)
+    }
+
+    /// The scan takes a bond on its detection tag alone and makes no BLINCS key to check it, which
+    /// would take tens of milliseconds for every creating action read: here the tag is the
+    /// account's, but no account's key derivation gives the bond key, so a scan that derived and
+    /// compared the key would drop the bond. Signing for it then fails, as the key is not ours.
+    #[test]
+    fn the_scan_takes_a_bond_by_its_tag_without_making_its_key() {
+        let usk = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[7; 32], zip32::AccountId::ZERO).unwrap();
+        let viewing_key = usk.bond().unwrap().viewing_key();
+        let (wallet, bond_key, kept) = reads_create_as_its_bond(|bond_key, finalizer, amount_zats, bond_salt| {
+            viewing_key.tag(bond_key, &finalizer.cold_key_hash, amount_zats, bond_salt)
+        });
+        assert!(kept, "a bond under the account's tag is the account's");
+        assert_eq!(wallet.bond_signing_key(bond_key, usk.bond().unwrap()).unwrap_err(), format!("Signing key for bond {bond_key} could not be recovered."));
+    }
+
+    /// The same bond under another account's tag is not taken.
+    #[test]
+    fn the_scan_takes_a_bond_by_its_tag_without_making_its_key_control() {
+        let other = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[8; 32], zip32::AccountId::ZERO).unwrap();
+        let viewing_key = other.bond().unwrap().viewing_key();
+        let (_, _, kept) = reads_create_as_its_bond(|bond_key, finalizer, amount_zats, bond_salt| {
+            viewing_key.tag(bond_key, &finalizer.cold_key_hash, amount_zats, bond_salt)
+        });
+        assert!(!kept, "a bond under another account's tag is not the account's");
     }
 
     #[test]
