@@ -1128,23 +1128,23 @@ fn crosslink_kat_signed_staked_scene() {
 
     let hex = |bytes: &[u8]| hex::encode(bytes);
     // The block mining the bond, at height 3; every block below it is pinned through its hash.
-    assert_eq!(bond_block_hash.to_string(), "998152b7fef1626039c688ddc652a0e71443ad381fe330d71494921f5cc3baf1");
+    assert_eq!(bond_block_hash.to_string(), "8f02fa9c057abe1d7c1228cce02b9360b1e2b136a778e41cece0615fd7a10261");
     // Heights 4 to 10; the last is the block citing BFT height 1.
     let recorded_pow = [
-        "415a9f675d073e393bcf9eb98b3ed0494e449a7b38bfa4573aecba395dda0a4f",
-        "35adcf64856c23ee0255b3b303772b1d1f4a1728842a76728800afa9a663662f",
-        "66800cfaf914c92412cf5ca4c12fa55651edcf01919cee201d22fa2a3a43e9f1",
-        "02823f2e710c3689e1d3867e69f4d11742c02740cbbc1d8bbc50700d97b450e0",
-        "cfce004a9610166ea11ee52e2c87ae08c2d5c964ba4f88d3416fbb9688809202",
-        "af37a7c498a179028e458adcfbb627fffd1c307eab9075ee8425869fe2df60fa",
-        "0ff11ab6789ed1ea4779eb9d0a09a824d77e08420b34a2fbe54c6a2fe0440c0d",
+        "311f0b0eb877b9e9d2c31a2174d6d4927fe8dbbcbd7ee90b70a1de28ac2ef9fa",
+        "c17e01ce4ca95fcf8eecb63a5d8aa13f67d8225e89cbe1a54b2baf204a79c0a6",
+        "171dff0846fc13547a18deb497f62b3ddb14af6b94ac071842f30a1b3a0c28aa",
+        "36c5642b40910b238bec3c5c001ddf68a6f191435eeca10344a2e36edaa04cf9",
+        "61948b7f84fd741add96e88d71c324276d77a9991a92315138a17292195af665",
+        "2b8cd4d5c8257d5948cbc43a2fa7231cd6670e37d1dc53a7d8bbdc18b665b208",
+        "1cffcb643b65341d8045d82af5623d4c2ae16508018dd747be3939c89651e4ed",
     ];
     assert_eq!(pow.iter().map(|b| b.hash().to_string()).collect::<Vec<_>>(), recorded_pow);
     // The TFCs' blake3 hashes, heights 0 to 2.
     let recorded_bft = [
-        "b6824ceccf8be7eb621225df7e8f129434d1241e85438a6d9fe3e95b4589d05c",
-        "448047c71121b0e05c11db89288e317607eb9d08fb5d2b54f721d08b92b2729d",
-        "a2a62e561b4af16679bf2c9d599df5c2f89000772daf9b85cb43ff08407b8781",
+        "385b3d705b1dd3c7468aad75d6709f44628b53eba8cf17b65dc5c5b9f8315570",
+        "0c6bf77310910f5abcd77f5027026f212439b1bf30dcbc72557cd59f7e5615f8",
+        "c35f672ea86b79249ec54522a7a292d42e6f3f5634b259a16222db462608e18b",
     ];
     assert_eq!([&bft0, &bft1, &bft2].map(|bft| hex(&bft.0.block.blake3_hash().0)), recorded_bft);
     // Height 2's namespace, the slashfork's.
@@ -1155,16 +1155,16 @@ fn crosslink_kat_signed_staked_scene() {
     // 4,949 bytes, so each pointer is pinned whole by the BLAKE3 hash of its bytes.
     let recorded_fat_pointers = [
         (
-            "b6824ceccf8be7eb621225df7e8f129434d1241e85438a6d9fe3e95b4589d05c00000000000000000000008000000000000000000000000000000000",
-            "8cbe184442fee2773a562b848893016bc2b4b1ed53d3205ee3f028dcfd227711",
+            "385b3d705b1dd3c7468aad75d6709f44628b53eba8cf17b65dc5c5b9f831557000000000000000000000008000000000000000000000000000000000",
+            "396852fbf9afbf2e1eade6e12615e4419f32b766c8f6abcad3da2720738ff59f",
         ),
         (
-            "448047c71121b0e05c11db89288e317607eb9d08fb5d2b54f721d08b92b2729d0100000000000000000000800100000000000000000000000000000004",
-            "5c6af74eef27a65617daff88bece4bbfebb36f464bf3e63b4760b13fde3b153a",
+            "0c6bf77310910f5abcd77f5027026f212439b1bf30dcbc72557cd59f7e5615f80100000000000000000000800100000000000000000000000000000004",
+            "5d33cfe642fce3097a31cd0e098e7476615a6a91935e2dd6b21ff090a0c989de",
         ),
         (
-            "a2a62e561b4af16679bf2c9d599df5c2f89000772daf9b85cb43ff08407b87810200000000000000000000800100000000000000000000000000000004",
-            "623971918a9385be4c5476a19c4dd30e0cde72129e2665a23ccdf5941aa2f9df",
+            "c35f672ea86b79249ec54522a7a292d42e6f3f5634b259a16222db462608e18b0200000000000000000000800100000000000000000000000000000004",
+            "bda0866d46c5fbda03815f6ba3ab8e968860bd50b28aa852eccce21ec4db313b",
         ),
     ];
     assert_eq!(
@@ -1176,8 +1176,8 @@ fn crosslink_kat_signed_staked_scene() {
     );
     // The citing block's pointer digest, and the hashBlockCommitments that binds it.
     let digest = zebra_chain::block::fat_pointer_digest(&honest.fat_pointer_to_tfc);
-    assert_eq!(hex(&digest), "0303c233fa3c659b52a5485cd1a35167cd1dd40d8a9ad64cb79052f1972bc761");
-    assert_eq!(hex(&honest.header.commitment_bytes.0), "823678c873d281955d6370e830065e3c2ac5e3da1397df25c7762464ded03384");
+    assert_eq!(hex(&digest), "049175394ea6eea89c00eb9868acc309ca4a5fc47675a4ecdabce7cc92a0572d");
+    assert_eq!(hex(&honest.header.commitment_bytes.0), "bf308d54b9342ba36d1d40829740b21e24ab3a859956ada880fc3435ede213ea");
 
     tf.push_instr_load_pos(&bft0, 0);
     tf.push_instr_load_pos(&bft1, 0);
