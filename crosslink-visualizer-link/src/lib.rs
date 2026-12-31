@@ -81,7 +81,9 @@ pub use viz::*;
 /// `VizUnsubscribe` replace the polled `Viz` request, and `VizUpdate` its snapshot reply.
 ///
 /// 3: [ControlResult::FinalizerRewardConversionSignature] carries the finalizer's last conversion.
-pub const PROTOCOL_VERSION: u32 = 3;
+///
+/// 4: [ControlCmd::SignFinalizerRewardConversion] carries a tagged BLINCS bond key.
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// The `max_message_size` both ends give their STP pump. Fits a whole .zeccltf chain
 /// prefix or test file and a block inspection of the largest block.
@@ -190,8 +192,8 @@ pub enum ControlCmd {
     /// on its best chain, as `bft::sign_finalizer_reward_conversion`; answered by
     /// [ControlResult::FinalizerRewardConversionSignature].
     SignFinalizerRewardConversion {
-        #[serde(with = "raw::bytes32")]
-        bond_key: [u8; 32],
+        #[serde(with = "raw::bond_key")]
+        bond_key: zcash_primitives::bft::BondKey,
         amount_zats: u64,
     },
     /// Prepare the request for the certificate of the node's hot key of `key_version`, for the

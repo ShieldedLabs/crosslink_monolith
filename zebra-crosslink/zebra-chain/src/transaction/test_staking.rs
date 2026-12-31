@@ -14,7 +14,7 @@ use incrementalmerkletree::{Hashable, Level};
 use rand::{rngs::StdRng, SeedableRng};
 use sapling_crypto::prover::mock::{MockOutputProver, MockSpendProver};
 use zcash_primitives::{
-    ed25519_zebra::SigningKey,
+    bft::{BondSigner, BondSigningKey},
     transaction::{
         builder::{BuildConfig, Builder, BundlePadding},
         fees::zip317::FeeRule,
@@ -32,6 +32,20 @@ use crate::{
     transaction::{compat, Transaction, V7Coinbase},
     BoxError,
 };
+
+/// The bond signing key whose BLINCS seed is `seed`, made once a process: making one takes
+/// far longer than signing with it, and tests sign with a few keys many times.
+pub fn test_bond_signing_key(seed: [u8; 32]) -> BondSigningKey {
+    static KEYS: std::sync::Mutex<Vec<([u8; 32], BondSigningKey)>> =
+        std::sync::Mutex::new(Vec::new());
+    let mut keys = KEYS.lock().expect("no test panics while holding the key cache");
+    if let Some((_, key)) = keys.iter().find(|(known, _)| *known == seed) {
+        return key.clone();
+    }
+    let key = BondSigningKey::from_seed(seed);
+    keys.push((seed, key.clone()));
+    key
+}
 
 /// An unspent coinbase note of the test's Ironwood key.
 #[derive(Clone, Copy, Debug)]
@@ -191,7 +205,7 @@ impl IronwoodCoins {
         height: Height,
         coin: &IronwoodCoin,
         action: &StakingAction,
-        bond_key: Option<SigningKey>,
+        bond_key: Option<BondSigningKey>,
     ) -> Result<Transaction, BoxError> {
         let spending_key = Self::spending_key();
         let viewing_key = FullViewingKey::from(&spending_key);
@@ -221,7 +235,12 @@ impl IronwoodCoins {
                     MemoBytes::empty(),
                 )
                 .map_err(|error| format!("{error:?}"))?;
-            builder.put_staking_action(action.clone(), bond_key);
+            builder.put_staking_action(
+                action.clone(),
+                bond_key
+                    .clone()
+                    .map(|key| Box::new(key) as Box<dyn BondSigner>),
+            );
             Ok(builder)
         };
 

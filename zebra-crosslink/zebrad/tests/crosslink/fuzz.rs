@@ -140,6 +140,14 @@ pub(crate) enum FuzzBondState {
     Unbonding,
 }
 
+/// A txid whose bytes start with `key`'s: an action citing its bond by key, not by the txid it
+/// spends.
+fn key_bytes_as_txid(key: BondKey) -> TxId {
+    let mut bytes = [0; 32];
+    bytes[..BondKey::BYTES].copy_from_slice(key.as_bytes());
+    TxId::from_bytes(bytes)
+}
+
 /// A bond and what the generator believes the node holds for it: `state`, entered at `at`
 /// (height and block hash on `main`), and the index of the `fuzz_finalizer` it targets, which
 /// its last redelegate, if any, set at `target_at`. A redelegate does not move `at`, since the
@@ -845,7 +853,7 @@ fn fuzz_spends(c: &mut Choices, bond: &FuzzBond) -> (TxId, bool) {
         return (bond.bond_txid, true);
     }
     let wrong = match c.below(2) {
-        0 => TxId::from_bytes(bond.key.0),
+        0 => key_bytes_as_txid(bond.key),
         _ => TxId::from_bytes([0xee; 32]),
     };
     (wrong, wrong == bond.bond_txid)
@@ -888,7 +896,7 @@ fn fuzz_withdraw(g: &FuzzGen, bond_seed: &[u8], amount_zats: u64, spends: TxId) 
 fn new_fuzz_bond(g: &mut FuzzGen) -> usize {
     g.txs_made += 1;
     let seed = format!("crosslink fuzz bond {}", g.txs_made).into_bytes();
-    let key = BondKey(zebrad::crosslink::test_format::test_finalizer_key(&seed).1 .0);
+    let key = bond_key_of(&seed);
     let none = (0, BlockHash([0; 32]));
     g.bonds.push(FuzzBond { seed, key, state: FuzzBondState::Absent, at: none, known: true, target: 0, target_at: none, bond_txid: TxId::from_bytes([0; 32]) });
     g.bonds.len() - 1
@@ -1011,7 +1019,7 @@ fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
             FuzzBondState::Unbonding => TF_BOND_UNBONDING,
         };
         let key = bond.key;
-        g.tf.push_instr_expect_bond(key.0, status, TEST_STAKE_IGNORED, 0);
+        g.tf.push_instr_expect_bond(key, status, TEST_STAKE_IGNORED, 0);
     }
     if c.unusual(64) {
         g.tf.push_instr_expect_staking_replay_matches(0);
@@ -1131,7 +1139,7 @@ fn move_first_spend(g: &mut FuzzGen, c: &mut Choices) {
     let active = active_bonds(g);
     if g.tip_known && !active.is_empty() && c.unusual(128) {
         let bond = g.bonds[active[c.below(active.len())]].clone();
-        let wrong = fuzz_redelegate(g, &bond.seed, bond.target, (bond.target + 1 + c.below(2)) % 3, TxId::from_bytes(bond.key.0));
+        let wrong = fuzz_redelegate(g, &bond.seed, bond.target, (bond.target + 1 + c.below(2)) % 3, key_bytes_as_txid(bond.key));
         let block = g.tip().clone().next_block_with_txs(&g.miner.clone(), &[wrong]);
         refuse(g, c, &block);
     }
@@ -1227,7 +1235,7 @@ fn move_redelegate_twice(g: &mut FuzzGen, c: &mut Choices) {
     g.mined_staking.push(FuzzMinedStaking { tx: first, bond_i, height: h, block: at.1, redelegate: Some((bond.target, mid)) });
     g.mined_staking.push(FuzzMinedStaking { tx: second, bond_i, height: h, block: at.1, redelegate: Some((mid, to)) });
     if known {
-        g.tf.push_instr_expect_bond(bond.key.0, TF_BOND_ACTIVE, TEST_STAKE_IGNORED, 0);
+        g.tf.push_instr_expect_bond(bond.key, TF_BOND_ACTIVE, TEST_STAKE_IGNORED, 0);
     }
 }
 // ---- End of transaction and staking moves ----
@@ -3628,15 +3636,15 @@ fn first_bond_spend(finalized: bool) -> Vec<u8> {
     let from = c.below(3);
     let create = fuzz_create(&g, &mut c, &seed, from, false);
     let created = TxId::from(create.hash());
-    let key = create.staking_action().expect("a staking transaction").bond_key();
+    let key = create.staking_action().expect("a staking transaction").bond_key().expect("a create names a bond");
     assert!(mine(&mut g, &mut c, &[create]));
     let created_at = g.height();
     let blocks_between = if finalized { FINALIZED_BETWEEN + c.below(16) as u32 } else { c.below(REPLAY_DEPTH_MAX as usize) as u32 };
     load_empty_blocks(&mut g, blocks_between);
-    g.tf.push_instr_expect_bond(key.0, TF_BOND_ACTIVE, TEST_STAKE_IGNORED, 0);
+    g.tf.push_instr_expect_bond(key, TF_BOND_ACTIVE, TEST_STAKE_IGNORED, 0);
     g.tf.push_instr_expect_staking_replay_matches(0);
 
-    let mut wrongs = vec![TxId::from_bytes(key.0)];
+    let mut wrongs = vec![key_bytes_as_txid(key)];
     if c.unusual(128) {
         wrongs.push(TxId::from_bytes([0; 32]));
     }
@@ -3657,7 +3665,7 @@ fn first_bond_spend(finalized: bool) -> Vec<u8> {
     let right = fuzz_redelegate(&mut g, &seed, from, to, created);
     assert!(mine(&mut g, &mut c, &[right.clone()]));
     let spent_at = g.height();
-    g.tf.push_instr_expect_bond(key.0, TF_BOND_ACTIVE, TEST_STAKE_IGNORED, 0);
+    g.tf.push_instr_expect_bond(key, TF_BOND_ACTIVE, TEST_STAKE_IGNORED, 0);
     g.tf.push_instr_expect_staking_replay_matches(0);
     for _ in 0..c.below(4) {
         mine(&mut g, &mut c, &[]);
@@ -3761,7 +3769,7 @@ fn replay_staking(network: &Network, slash_analysis_window: u32, chain: &[Arc<Bl
 
 /// What `replay` says the bond `seed` names holds.
 fn bond_holds(replay: &zebra_state::StakingReplay, seed: &[u8]) -> u64 {
-    let key = BondKey(zebrad::crosslink::test_format::test_finalizer_key(seed).1 .0);
+    let key = bond_key_of(seed);
     replay.value(&key).expect("the bond is live")
 }
 
@@ -3844,7 +3852,7 @@ fn crosslink_fuzz_directed_withdrawals_pay_what_the_bond_earned() {
         chain.push(point_tip_at_bft(&mut gen, &decision.0.fat_ptr));
         tf.push_instr_load_pow(&gen.tip, 0);
         for i in now {
-            let key = zebrad::crosslink::test_format::test_finalizer_key(&bonds[i].seed).1 .0;
+            let key = bond_key_of(&bonds[i].seed);
             tf.push_instr_expect_bond(key, TF_BOND_ABSENT, TEST_STAKE_IGNORED, 0);
         }
     }
@@ -4014,7 +4022,7 @@ fn crosslink_fuzz_directed_nodes_holding_different_tfcs_judge_withdrawals_alike(
             }
             tf.push_instr_load_pow(block, 0);
             if let Some((bond, true)) = plan.offers[step] {
-                let key = zebrad::crosslink::test_format::test_finalizer_key(&bonds[bond].seed).1 .0;
+                let key = bond_key_of(&bonds[bond].seed);
                 tf.push_instr_expect_bond(key, TF_BOND_ABSENT, TEST_STAKE_IGNORED, 0);
             }
         }
@@ -4169,7 +4177,7 @@ fn bond_spend_kinds(bytes: &[u8]) -> [bool; 4] {
         parents.insert(block.hash(), (height.0, block.header.previous_block_hash));
         for tx in &block.transactions[1..] {
             let Some(action) = tx.staking_action() else { continue };
-            let key = action.bond_key();
+            let Some(key) = action.bond_key() else { continue };
             if !action.acts_on_existing_bond() {
                 if instr.flags == 0 {
                     creates.entry(key).or_insert((TxId::from(tx.hash()), height.0));
@@ -4181,7 +4189,7 @@ fn bond_spend_kinds(bytes: &[u8]) -> [bool; 4] {
                     found[usize::from(height.0 > at + FINALIZED_BETWEEN)] = true;
                     first_spends.push((block.hash(), height.0));
                 }
-                (SHOULD_FAIL, Some(spends), Some(_)) if spends == TxId::from_bytes(key.0) => found[3] = true,
+                (SHOULD_FAIL, Some(spends), Some(_)) if spends == key_bytes_as_txid(key) => found[3] = true,
                 _ => {}
             }
         }

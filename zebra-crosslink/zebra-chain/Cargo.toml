@@ -88,7 +88,8 @@ orchard.workspace = true
 nonempty = { workspace = true, optional = true }
 zcash_history.workspace = true
 zcash_note_encryption = { workspace = true }
-zcash_primitives = { workspace = true, features = ["transparent-inputs"] }
+# `blincs-signing`: test staking transactions are signed by BLINCS bond keys.
+zcash_primitives = { workspace = true, features = ["transparent-inputs", "blincs-signing"] }
 sapling-crypto.workspace = true
 zcash_protocol.workspace = true
 zcash_address.workspace = true

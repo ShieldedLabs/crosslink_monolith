@@ -1289,15 +1289,14 @@ fn spawn_server(
                                             Method::GetBondInfo => {
                                                 // get_bond_info
                                                 let req: BondInfoRequest = dec(one_msg(&body)?)?;
-                                                let key: [u8; 32] = req.bond_key[..]
-                                                    .try_into()
-                                                    .map_err(|_| (GRPC_INVALID, "bond key must be 32 bytes".to_string()))?;
+                                                let key = zebra_state::BondKey::from_bytes(&req.bond_key[..])
+                                                    .ok_or_else(|| (GRPC_INVALID, format!("a bond key is {} bytes, tagged as a BLINCS key", zebra_state::BondKey::BYTES)))?;
                                                 let c = ctx.clone();
                                                 s.work = Work::Pending(ctx.rt.spawn(async move {
                                                     match c
                                                         .read_state
                                                         .clone()
-                                                        .oneshot(ReadRequest::BondInfo(zebra_state::BondKey(key)))
+                                                        .oneshot(ReadRequest::BondInfo(key))
                                                         .await
                                                         .map_err(internal)?
                                                     {

@@ -484,13 +484,15 @@ impl DiskWriteBatch {
         for (transaction_index, transaction) in finalized.block.transactions.iter().enumerate() {
             // Check if transaction has a staking action
             if let Some(staking_action) = transaction.staking_action() {
-                let bond_key = staking_action.bond_key();
+                // `None` for a hot-key certificate alone, which names no bond.
+                let named_bond = staking_action.bond_key();
                 let transaction_location =
                     TransactionLocation::from_usize(*height, transaction_index);
                 let transaction_id = TxId::from(transaction.hash());
 
                 match staking_action.kind() {
                     StakingActionKind::Create => {
+                        let bond_key = named_bond.ok_or("a bond action names a bond")?;
                         // Extract bond data
                         let amount = Amount::try_from(staking_action.amount_zats())?;
                         let target_finalizer = staking_action.target_finalizer(&chain_id);
@@ -501,6 +503,7 @@ impl DiskWriteBatch {
                         overlay.bonds.insert(bond_key, Some((bond, BondStatus::Active)));
                     }
                     StakingActionKind::Unbond | StakingActionKind::Withdraw | StakingActionKind::Redelegate => {
+                        let bond_key = named_bond.ok_or("a bond action names a bond")?;
                         let (mut bond, status) = overlay.bond(db, &bond_key)
                             .ok_or_else(|| format!("bond {} not found", bond_key))?;
                         bond.bond_txid = transaction_id;
@@ -526,6 +529,7 @@ impl DiskWriteBatch {
                         overlay.bonds.insert(bond_key, after);
                     }
                     StakingActionKind::ConvertFinalizerReward => {
+                        let bond_key = named_bond.ok_or("a bond action names a bond")?;
                         let finalizer = staking_action.target_finalizer(&chain_id);
                         let amount_zats = staking_action.amount_zats();
                         let bond = Bond::new(Amount::try_from(amount_zats)?, finalizer, transaction_location, transaction_id);
@@ -658,7 +662,7 @@ impl DiskWriteBatch {
 #[cfg(test)]
 mod finalizer_address_tests {
     use zcash_primitives::{
-        bft::{identity::grind_intent_secret, BondKey, BondSalt, BondSignature, FinalizerAddress, PubKeyID},
+        bft::{identity::grind_intent_secret, BondKey, BondSalt, FinalizerAddress, PubKeyID},
         transaction::StakingAction,
     };
     use zebra_chain::parameters::Network;
@@ -693,17 +697,17 @@ mod finalizer_address_tests {
     fn create(target_finalizer: FinalizerAddress) -> StakingAction {
         StakingAction::Create {
             amount_zats: 1000,
-            unique_pubkey: BondKey([1; 32]),
-            bond_salt: BondSalt([2; 32]),
+            unique_pubkey: BondKey::from_blincs([1; BondKey::BLINCS_KEY_BYTES]),
+            bond_salt: BondSalt([2; 32]), tag: zcash_primitives::bft::BondTag([0; 32]),
             target_finalizer,
-            signature: BondSignature::NIL,
+            signature: None,
         }
     }
 
     fn redelegate(from_finalizer: FinalizerAddress, to_finalizer: FinalizerAddress) -> StakingAction {
         StakingAction::Redelegate {
-            unique_pubkey: BondKey([1; 32]),
-            signature: BondSignature::NIL,
+            unique_pubkey: BondKey::from_blincs([1; BondKey::BLINCS_KEY_BYTES]),
+            signature: None,
             from_finalizer,
             to_finalizer,
             spends: zcash_primitives::transaction::TxId::from_bytes([9; 32]),
@@ -868,15 +872,15 @@ mod finalizer_address_tests {
         batch.prepare_finalizer_addresses_batch(
             db,
             &[
-                StakingAction::Unbond { unique_pubkey: BondKey([1; 32]), signature: BondSignature::NIL, spends: zcash_primitives::transaction::TxId::from_bytes([9; 32]) },
+                StakingAction::Unbond { unique_pubkey: BondKey::from_blincs([1; BondKey::BLINCS_KEY_BYTES]), signature: None, spends: zcash_primitives::transaction::TxId::from_bytes([9; 32]) },
                 StakingAction::ConvertFinalizerReward {
                     this_finalizer: PubKeyID([5; 32]),
                     amount_zats: 1,
                     last_conversion: zcash_primitives::transaction::TxId::NULL,
-                    unique_pubkey: BondKey([3; 32]),
-                    bond_salt: BondSalt([4; 32]),
+                    unique_pubkey: BondKey::from_blincs([3; BondKey::BLINCS_KEY_BYTES]),
+                    bond_salt: BondSalt([4; 32]), tag: zcash_primitives::bft::BondTag([0; 32]),
                     finalizer_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519([0; 64]),
-                    signature: BondSignature::NIL,
+                    signature: None,
                 },
             ],
         );

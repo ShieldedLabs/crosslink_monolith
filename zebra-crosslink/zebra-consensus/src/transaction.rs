@@ -877,7 +877,9 @@ where
         if staking_action.kind() == StakingActionKind::Null {
             return Ok(());
         }
-        let bond_key = staking_action.bond_key();
+        let Some(bond_key) = staking_action.bond_key() else {
+            return Ok(());
+        };
 
         let zs::Response::BondInfo(bond_info) = state
             .clone()

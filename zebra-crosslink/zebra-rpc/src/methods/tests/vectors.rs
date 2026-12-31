@@ -5180,9 +5180,9 @@ async fn rpc_getblocksubsidy_major_grants_metadata_across_nu6_boundary() {
 }
 
 /// `getbondinfo` and `getfinalizerrewardbalance` take a key as every RPC prints one: the `pk`
-/// `wallet_staking_positions` lists (a `BondKey`'s Display and serde) and the finalizer keys it
-/// groups by (a `PubKeyID`'s), byte-reversed. Each must ask the state for the key's own bytes,
-/// not their reverse, and refuse malformed hex without asking.
+/// `wallet_staking_positions` lists (a `BondKey`'s Display and serde, its tagged bytes in stored
+/// order) and the finalizer keys it groups by (a `PubKeyID`'s, byte-reversed). Each must ask the
+/// state for the key's own bytes and refuse malformed hex without asking.
 #[tokio::test(flavor = "multi_thread")]
 async fn rpc_bond_and_reward_queries_take_keys_as_rpcs_print_them() {
     use zcash_primitives::bft::{BondKey, ScanBond};
@@ -5212,14 +5212,14 @@ async fn rpc_bond_and_reward_queries_take_keys_as_rpcs_print_them() {
     );
 
     // Ascending bytes, so a reversal anywhere shows.
-    let bond_key = BondKey(std::array::from_fn(|i| i as u8));
+    let bond_key = BondKey::from_blincs(std::array::from_fn(|i| i as u8));
     let finalizer = PubKeyID(std::array::from_fn(|i| 0x40 + i as u8));
 
     // The strings a caller copies: a position's `pk`, and the key its positions are grouped by.
     let position = ScanBond { pk: bond_key, initial_val: 1, create_height: 1, create_txid: zcash_primitives::transaction::TxId::from_bytes([0; 32]) };
     let printed_bond_key = serde_json::to_value(&position).unwrap()["pk"].as_str().unwrap().to_string();
     assert_eq!(printed_bond_key, bond_key.to_string());
-    assert_eq!(printed_bond_key, "1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100");
+    assert_eq!(printed_bond_key, format!("{:02x}000102030405060708090a0b0c0d0e0f1011121314151617", BondKey::BLINCS_TAG));
     let printed_finalizer = serde_json::to_value(finalizer).unwrap().as_str().unwrap().to_string();
     assert_eq!(printed_finalizer, finalizer.to_string());
 
@@ -5258,6 +5258,11 @@ async fn rpc_bond_and_reward_queries_take_keys_as_rpcs_print_them() {
         let error = rpc.get_finalizer_reward_balance(bad.to_string()).await.unwrap_err();
         assert_eq!(error.code(), ErrorCode::InvalidParams.code(), "{bad:?}: {error:?}");
     }
+    // A bond key's length tagged with another scheme is no bond key.
+    let mut other_scheme = *bond_key.as_bytes();
+    other_scheme[0] ^= 0x80;
+    let error = rpc.get_bond_info(hex::encode(other_scheme)).await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::InvalidParams.code(), "{error:?}");
 
     mempool.expect_no_requests().await;
     read_state.expect_no_requests().await;

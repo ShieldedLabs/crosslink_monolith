@@ -2353,8 +2353,7 @@ impl Chain {
                 .expect("last_conversion_reverts should have been initialized for this block")
                 .push((finalizer, previous));
         }
-        if staking_action.is_bond_signed() {
-            let bond_key = staking_action.bond_key();
+        if let Some(bond_key) = staking_action.bond_key() {
             bond_reverts
                 .last_mut()
                 .expect("bond_reverts should have been initialized for this block")
@@ -3048,7 +3047,7 @@ mod staking_pool_fuzz {
     use rand::{seq::IndexedRandom, Rng, RngExt, SeedableRng};
     use rand_chacha::ChaCha20Rng;
     use zcash_primitives::{
-        bft::{BondSalt, BondSignature, FinalizerAddress},
+        bft::{BondSalt, FinalizerAddress},
         transaction::{StakingAction, StakingActionKind},
     };
     use zebra_chain::{
@@ -3095,9 +3094,9 @@ mod staking_pool_fuzz {
     }
 
     fn random_key(rng: &mut ChaCha20Rng) -> BondKey {
-        let mut key = [0u8; 32];
+        let mut key = [0u8; BondKey::BLINCS_KEY_BYTES];
         rng.fill_bytes(&mut key);
-        BondKey(key)
+        BondKey::from_blincs(key)
     }
 
     fn zats(amount: u64) -> Amount<NonNegative> {
@@ -3241,10 +3240,10 @@ mod staking_pool_fuzz {
             let current = in_block_txids.get(&key).copied().or_else(|| chain.bonds.get(&key).map(|(bond, _status)| bond.bond_txid));
             match current {
                 Some(current) if !rng.random_ratio(1, 25) => current,
-                _ => TxId::from_bytes(random_key(rng).0),
+                _ => TxId::from_bytes(rng.random()),
             }
         };
-        let signature = BondSignature::NIL;
+        let signature = None;
         let bond_salt = BondSalt([0; 32]);
 
         match rng.random_range(0..100) {
@@ -3255,7 +3254,7 @@ mod staking_pool_fuzz {
                     log_uniform(rng, 10u64.pow(10))
                 };
                 let unique_pubkey = if rng.random_ratio(1, 30) { pick(rng, &block.keys) } else { random_key(rng) };
-                StakingAction::Create { amount_zats, unique_pubkey, bond_salt, target_finalizer: finalizer(rng), signature }
+                StakingAction::Create { amount_zats, unique_pubkey, bond_salt, tag: zcash_primitives::bft::BondTag([0; 32]), target_finalizer: finalizer(rng), signature }
             }
             25..=44 => {
                 let unique_pubkey = pick(rng, &block.active);
@@ -3299,6 +3298,7 @@ mod staking_pool_fuzz {
                     unique_pubkey: random_key(rng),
                     signature,
                     bond_salt,
+                    tag: zcash_primitives::bft::BondTag([0; 32]),
                     this_finalizer,
                     amount_zats,
                     last_conversion: chain.last_conversions.get(&this_finalizer).copied().unwrap_or(TxId::NULL),
@@ -3379,7 +3379,7 @@ mod staking_pool_fuzz {
                 };
                 let amount = log_uniform(&mut rng, 10u64.pow(13));
                 let target = finalizers.choose(&mut rng).expect("every run has a finalizer").identity(&network.genesis_hash().0);
-                let bond = disk_format::Bond::new(zats(amount), target, past(&mut rng), TxId::from_bytes(random_key(&mut rng).0));
+                let bond = disk_format::Bond::new(zats(amount), target, past(&mut rng), TxId::from_bytes(rng.random()));
                 let status = match rng.random_range(0..8) {
                     0..=4 => {
                         bonded += amount;
@@ -3526,7 +3526,7 @@ mod staking_pool_fuzz {
                             Some(action.clone()),
                         ));
                         let hash = transaction.hash();
-                        let bond_key = action.bond_key();
+                        let bond_key = action.bond_key().expect("this fuzzer makes only bond actions");
                         candidates.push((action, hash));
                         transactions.push(transaction);
                         invalid = check::bond::invalid_staking_actions_when_finalized(&candidates, height, finalized_height, &chain, db);
@@ -3540,7 +3540,7 @@ mod staking_pool_fuzz {
                     // Value the block's actions bring into the staking pools, and take out of them.
                     let (mut deposited, mut withdrawn) = (0u64, 0u64);
                     for (i, ((action, _hash), transaction)) in candidates.iter().zip(transactions).enumerate() {
-                        let key = action.bond_key();
+                        let key = action.bond_key().expect("this fuzzer makes only bond actions");
                         let held = match chain.bonds.get(&key) {
                             Some((_, BondStatusInChain::Unbonding { unbonded_at })) if action.kind() == StakingActionKind::Withdraw => {
                                 finalized_height.is_none_or(|finalized| finalized <= unbonded_at.height)
@@ -3847,12 +3847,12 @@ mod staking_pool_fuzz {
             in_block_conversions: &HashMap<PubKeyID, TxId>,
         ) -> StakingAction {
             let chain_id = chain.network().genesis_hash().0;
-            let signature = BondSignature::NIL;
+            let signature = None;
             let bond_salt = BondSalt([0; 32]);
             let finalizer = &finalizers[rng.random_range(0..finalizers.len())];
-            let any_key = BondKey([rng.random_range(1..=BOND_KEYS); 32]);
+            let any_key = BondKey::from_blincs([rng.random_range(1..=BOND_KEYS); BondKey::BLINCS_KEY_BYTES]);
             let live: Vec<BondKey> = (1..=BOND_KEYS)
-                .map(|i| BondKey([i; 32]))
+                .map(|i| BondKey::from_blincs([i; BondKey::BLINCS_KEY_BYTES]))
                 .filter(|key| chain.bonds.contains_key(key) || in_block.contains_key(key))
                 .collect();
             let bond_key = if rng.random_ratio(9, 10) { live.choose(rng).copied().unwrap_or(any_key) } else { any_key };
@@ -3861,13 +3861,14 @@ mod staking_pool_fuzz {
                 .get(&bond_key)
                 .copied()
                 .or_else(|| bond.map(|bond| (bond.bond_txid, bond.target_finalizer)))
-                .unwrap_or_else(|| (TxId::from_bytes(random_key(rng).0), finalizer.identity));
+                .unwrap_or_else(|| (TxId::from_bytes(rng.random()), finalizer.identity));
 
             match rng.random_range(0..6) {
                 0 => StakingAction::Create {
                     amount_zats: 10u64.pow(rng.random_range(0..=12)),
                     unique_pubkey: any_key,
                     bond_salt,
+                    tag: zcash_primitives::bft::BondTag([0; 32]),
                     target_finalizer: finalizer.address,
                     signature,
                 },
@@ -3906,6 +3907,7 @@ mod staking_pool_fuzz {
                         unique_pubkey: any_key,
                         signature,
                         bond_salt,
+                        tag: zcash_primitives::bft::BondTag([0; 32]),
                         this_finalizer: finalizer.identity,
                         amount_zats,
                         last_conversion,
@@ -4155,7 +4157,9 @@ mod staking_pool_fuzz {
                             }
                             assert!(spent.insert(made[i].spent), "{context}: {:?} applies twice: {:?}", made[i].spent, made[i].action);
 
-                            let key = made[i].action.bond_key();
+                            // A hot-key certificate names no bond, and the arms that read `key`
+                            // are of bond actions.
+                            let key = made[i].action.bond_key().unwrap_or_default();
                             let txid = TxId::from(made[i].hash);
                             match made[i].action.kind() {
                                 StakingActionKind::Create => counts.keys_used_again += u32::from(ended_keys.contains(&key)),

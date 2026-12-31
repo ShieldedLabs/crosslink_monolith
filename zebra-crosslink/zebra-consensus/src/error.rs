@@ -393,7 +393,7 @@ pub enum TransactionError {
     )]
     #[non_exhaustive]
     StakingActionDelayNotMet {
-        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), BondKey)"))]
+        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; BondKey::BLINCS_KEY_BYTES]>(), BondKey::from_blincs)"))]
         bond_key: BondKey,
         last_action_height: block::Height,
         current_height: block::Height,
@@ -407,7 +407,7 @@ pub enum TransactionError {
     )]
     #[non_exhaustive]
     StakingWithdrawalNotFinalized {
-        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), BondKey)"))]
+        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; BondKey::BLINCS_KEY_BYTES]>(), BondKey::from_blincs)"))]
         bond_key: BondKey,
         unbonded_at: block::Height,
         finalized_height: Option<block::Height>,
@@ -416,13 +416,13 @@ pub enum TransactionError {
 
     #[error("staking action on non-existent bond: {bond_key}")]
     StakingActionBondNotFound {
-        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), BondKey)"))]
+        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; BondKey::BLINCS_KEY_BYTES]>(), BondKey::from_blincs)"))]
         bond_key: BondKey,
     },
 
     #[error("staking action does not apply to bond {bond_key}: {reason}")]
     StakingActionBondStateInvalid {
-        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), BondKey)"))]
+        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; BondKey::BLINCS_KEY_BYTES]>(), BondKey::from_blincs)"))]
         bond_key: BondKey,
         reason: String,
     },
@@ -460,15 +460,9 @@ pub enum TransactionError {
     #[error("coinbase transaction MUST NOT have a staking action")]
     CoinbaseHasStakingAction,
 
-    #[error("staking action bond key is not usable as a bond key (undecodable or small order): {bond_key}")]
-    StakingActionBondKeyInvalid {
-        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), BondKey)"))]
-        bond_key: BondKey,
-    },
-
     #[error("staking action signature does not verify against bond key {bond_key}")]
     StakingActionSignatureInvalid {
-        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), BondKey)"))]
+        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; BondKey::BLINCS_KEY_BYTES]>(), BondKey::from_blincs)"))]
         bond_key: BondKey,
     },
 
@@ -618,7 +612,6 @@ impl TransactionError {
             | MalformedGroth16(_)
             | SmallOrder
             | IronwoodProofSize
-            | StakingActionBondKeyInvalid { .. }
             // A finalizer address's stamp, a hash of the address and the chain.
             | StakingActionInvalidFinalizerAddress { .. }
             // A certificate's chain and cold signature, which no upgrade changes.
@@ -787,7 +780,6 @@ impl TransactionError {
             | Halo2VerificationFailed
             | OrchardProofSize
             | IronwoodProofSize
-            | StakingActionBondKeyInvalid { .. }
             | StakingActionSignatureInvalid { .. }
             | StakingActionAmountInvalid { .. }
             | StakingActionAmountNotPowerOf10 { .. }

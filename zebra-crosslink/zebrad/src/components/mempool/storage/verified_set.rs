@@ -188,10 +188,8 @@ impl VerifiedSet {
 
         let staking_action = transaction.transaction.transaction.staking_action();
         let certificate = staking_action.as_ref().and_then(|staking_action| staking_action.hot_key_certificate());
-        let bond_key = staking_action
-            .as_ref()
-            .filter(|_| certificate.is_none())
-            .map(|staking_action| staking_action.bond_key());
+        // `None` for a certificate, which names no bond.
+        let bond_key = staking_action.as_ref().and_then(|staking_action| staking_action.bond_key());
         let converting_finalizer = staking_action.as_ref().and_then(|staking_action| staking_action.reward_bank_finalizer());
 
         // This likely only needs to check that the transaction hash of the outpoint is still in the mempool,
@@ -410,7 +408,7 @@ impl VerifiedSet {
                 .filter(|&&(held, _)| !zcash_primitives::bft::hot_key::supersedes(certificate.key_version, Some(held)))
                 .map(|_| SameEffectsTipRejectionError::BondActionConflict);
         }
-        if self.bond_keys.contains(&staking_action.bond_key()) {
+        if staking_action.bond_key().is_some_and(|bond_key| self.bond_keys.contains(&bond_key)) {
             return Some(SameEffectsTipRejectionError::BondActionConflict);
         }
         if staking_action
@@ -487,7 +485,9 @@ impl VerifiedSet {
                     self.hot_key_certificates.remove(&identity);
                 }
             }
-            self.bond_keys.remove(&staking_action.bond_key());
+            if let Some(bond_key) = staking_action.bond_key() {
+                self.bond_keys.remove(&bond_key);
+            }
             if let Some(finalizer) = staking_action.reward_bank_finalizer() {
                 self.converting_finalizers.remove(&finalizer);
             }

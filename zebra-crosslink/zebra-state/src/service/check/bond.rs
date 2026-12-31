@@ -33,7 +33,7 @@ pub fn validate_bonds(
     for (index, (transaction, transaction_hash)) in semantically_verified.block.transactions.iter().zip(semantically_verified.transaction_hashes.iter()).enumerate() {
         if let Some(staking_action) = transaction.staking_action() {
             if let zcash_primitives::transaction::StakingAction::ConvertFinalizerReward {
-                this_finalizer, amount_zats, last_conversion, finalizer_signature, ..
+                unique_pubkey, this_finalizer, amount_zats, last_conversion, finalizer_signature, ..
             } = &staking_action {
                 network_trace::staking::record(|| {
                     let expected = in_block.last_conversions.get(this_finalizer).copied()
@@ -42,7 +42,7 @@ pub fn validate_bonds(
                     let signed = published.as_ref().is_some_and(|key|
                         zcash_primitives::bft::verify_finalizer_reward_conversion(
                             &key.hot_key, &non_finalized_chain.network().genesis_hash().0, *this_finalizer,
-                            &staking_action.bond_key(), *amount_zats, *last_conversion,
+                            unique_pubkey, *amount_zats, *last_conversion,
                             finalizer_signature));
                     format!("Conversion {} {} {last_conversion} {expected} {signed}",
                         semantically_verified.hash, TxId::from(*transaction_hash))
@@ -54,7 +54,11 @@ pub fn validate_bonds(
                 let header = &block.block.header;
                 let tx = TxId::from(*transaction_hash);
                 let a = &staking_action;
-                let key = blake3::hash(&a.bond_key().0);
+                // A hot-key certificate is traced by the identity it names.
+                let key = match (a.bond_key(), a.hot_key_identity()) {
+                    (Some(bond_key), _) => blake3::hash(bond_key.as_bytes()),
+                    (None, identity) => blake3::hash(&identity.unwrap_or_default().0),
+                };
                 let chain_id = non_finalized_chain.network().genesis_hash().0;
                 let from = a.from_finalizer_address().map_or_else(|| "-".into(), |x| blake3::hash(&x.identity(&chain_id).0).to_string());
                 let target = blake3::hash(&a.target_finalizer(&chain_id).0);
@@ -342,7 +346,7 @@ impl InBlockBonds {
             return self.apply_hot_key_certificate(certificate, non_finalized_chain, finalized_state);
         }
 
-        let bond_key = staking_action.bond_key();
+        let bond_key = staking_action.bond_key().expect("every action but a hot-key certificate names a bond");
 
         let current = self.bond(&bond_key, non_finalized_chain);
         // Nothing reads the index of an action's own block.
@@ -681,9 +685,17 @@ mod tests {
         },
         Config,
     };
-    use zcash_primitives::bft::{BondSalt, BondSignature};
+    use zcash_primitives::bft::BondSalt;
 
-    const KEY: BondKey = BondKey([1; 32]);
+    const KEY: BondKey = BondKey::from_blincs([1; BondKey::BLINCS_KEY_BYTES]);
+
+    /// A txid whose bytes start with `key`'s: an action that cites its bond by key, not by the
+    /// txid it spends.
+    fn key_bytes_as_txid(key: BondKey) -> TxId {
+        let mut bytes = [0; 32];
+        bytes[..BondKey::BYTES].copy_from_slice(key.as_bytes());
+        TxId::from_bytes(bytes)
+    }
     const CREATED: u32 = 100;
     /// The current txid of [`bond`].
     const SPENT: TxId = TxId::from_bytes([9; 32]);
@@ -789,7 +801,7 @@ mod tests {
     fn bond_actions_spend_the_bond_txid() {
         use zcash_primitives::transaction::StakingAction;
 
-        const NEW_KEY: BondKey = BondKey([0x20; 32]);
+        const NEW_KEY: BondKey = BondKey::from_blincs([0x20; BondKey::BLINCS_KEY_BYTES]);
         let network = Network::new_regtest(Default::default());
         let (a, a_id) = address_on(&network, 1);
         let (b, b_id) = address_on(&network, 2);
@@ -808,21 +820,21 @@ mod tests {
         let finalized_state = finalized_state();
         let db = &finalized_state.db;
         let redelegate_of = |key, from: FinalizerAddress, to: FinalizerAddress, spends| StakingAction::Redelegate {
-            unique_pubkey: key, signature: BondSignature::NIL, from_finalizer: from, to_finalizer: to, spends,
+            unique_pubkey: key, signature: None, from_finalizer: from, to_finalizer: to, spends,
         };
         let redelegate = |from, to, spends| redelegate_of(KEY, from, to, spends);
 
         let at = Height(CREATED + 50);
         assert_eq!(invalid_in_order(&[redelegate(a, b, TxId::from_bytes([9; 32]))], at, &chain, db), vec![0]);
-        assert_eq!(invalid_in_order(&[redelegate(a, b, TxId::from_bytes(KEY.0))], at, &chain, db), vec![0]);
+        assert_eq!(invalid_in_order(&[redelegate(a, b, key_bytes_as_txid(KEY))], at, &chain, db), vec![0]);
         assert_eq!(invalid_in_order(&[redelegate(a, b, spent)], at, &chain, db), Vec::<usize>::new());
-        assert_eq!(invalid_in_order(&[redelegate_of(NEW_KEY, a, b, TxId::from_bytes(NEW_KEY.0))], at, &chain, db), vec![0]);
+        assert_eq!(invalid_in_order(&[redelegate_of(NEW_KEY, a, b, key_bytes_as_txid(NEW_KEY))], at, &chain, db), vec![0]);
 
         // A bond created earlier in the block starts at the create's txid, not at its key.
         let create = StakingAction::Create {
-            amount_zats: 1000, unique_pubkey: NEW_KEY, bond_salt: BondSalt([0; 32]), target_finalizer: a, signature: BondSignature::NIL,
+            amount_zats: 1000, unique_pubkey: NEW_KEY, bond_salt: BondSalt([0; 32]), tag: zcash_primitives::bft::BondTag([0; 32]), target_finalizer: a, signature: None,
         };
-        assert_eq!(invalid_in_order(&[create.clone(), redelegate_of(NEW_KEY, a, b, TxId::from_bytes(NEW_KEY.0))], at, &chain, db), vec![1]);
+        assert_eq!(invalid_in_order(&[create.clone(), redelegate_of(NEW_KEY, a, b, key_bytes_as_txid(NEW_KEY))], at, &chain, db), vec![1]);
         assert_eq!(invalid_in_order(&[create.clone(), redelegate_of(NEW_KEY, a, b, TxId::from(tx_hash(0)))], at, &chain, db), Vec::<usize>::new());
 
         // In one block: there and back, each spending the last, and then the first one again.
@@ -871,12 +883,12 @@ mod tests {
 
         let finalized_state = finalized_state();
         let chain = chain_with(BondStatus::Active);
-        let unbond = |key| StakingAction::Unbond { unique_pubkey: key, signature: BondSignature::NIL, spends: SPENT };
+        let unbond = |key| StakingAction::Unbond { unique_pubkey: key, signature: None, spends: SPENT };
         let height = Height(CREATED + STAKING_ACTION_DELAY);
 
         // An unknown bond, then a valid unbond, then the same bond unbonding a second time.
-        let again = StakingAction::Unbond { unique_pubkey: KEY, signature: BondSignature::NIL, spends: TxId::from(tx_hash(1)) };
-        let actions = [unbond(BondKey([9; 32])), unbond(KEY), again];
+        let again = StakingAction::Unbond { unique_pubkey: KEY, signature: None, spends: TxId::from(tx_hash(1)) };
+        let actions = [unbond(BondKey::from_blincs([9; BondKey::BLINCS_KEY_BYTES])), unbond(KEY), again];
         assert_eq!(invalid_in_order(&actions, height, &chain, &finalized_state.db), vec![0, 2]);
 
         // The staking action delay applies here too.
@@ -906,11 +918,11 @@ mod tests {
         let finalized_state = finalized_state();
         let height = Height(CREATED + STAKING_ACTION_DELAY);
 
-        let redelegate = StakingAction::Redelegate { unique_pubkey: KEY, signature: BondSignature::NIL, from_finalizer: from, to_finalizer: to, spends: SPENT };
-        let unbond = StakingAction::Unbond { unique_pubkey: KEY, signature: BondSignature::NIL, spends: SPENT };
+        let redelegate = StakingAction::Redelegate { unique_pubkey: KEY, signature: None, from_finalizer: from, to_finalizer: to, spends: SPENT };
+        let unbond = StakingAction::Unbond { unique_pubkey: KEY, signature: None, spends: SPENT };
 
         assert_eq!(invalid_in_order(&[redelegate], height, &chain, &finalized_state.db), Vec::<usize>::new());
-        let after = StakingAction::Redelegate { unique_pubkey: KEY, signature: BondSignature::NIL, from_finalizer: from, to_finalizer: to, spends: TxId::from(tx_hash(0)) };
+        let after = StakingAction::Redelegate { unique_pubkey: KEY, signature: None, from_finalizer: from, to_finalizer: to, spends: TxId::from(tx_hash(0)) };
         assert_eq!(invalid_in_order(&[unbond, after], height, &chain, &finalized_state.db), vec![1]);
     }
 
@@ -937,7 +949,7 @@ mod tests {
         );
         let (target_finalizer, _) = address_on(&network, 1);
         let create = |amount_zats| StakingAction::Create {
-            amount_zats, unique_pubkey: BondKey([2; 32]), bond_salt: BondSalt([0; 32]), target_finalizer, signature: BondSignature::NIL,
+            amount_zats, unique_pubkey: BondKey::from_blincs([2; BondKey::BLINCS_KEY_BYTES]), bond_salt: BondSalt([0; 32]), tag: zcash_primitives::bft::BondTag([0; 32]), target_finalizer, signature: None,
         };
         let invalid = |amount_zats| invalid_in_order(&[create(amount_zats)], Height(CREATED + 1), &chain, &finalized_state.db);
 
@@ -946,7 +958,7 @@ mod tests {
 
         // Only a new bond is restricted: a conversion takes whatever the bank holds.
         let convert = StakingAction::ConvertFinalizerReward {
-            unique_pubkey: BondKey([3; 32]), signature: BondSignature::NIL, bond_salt: BondSalt([0; 32]), this_finalizer: PubKeyID([4; 32]),
+            unique_pubkey: BondKey::from_blincs([3; BondKey::BLINCS_KEY_BYTES]), signature: None, bond_salt: BondSalt([0; 32]), tag: zcash_primitives::bft::BondTag([0; 32]), this_finalizer: PubKeyID([4; 32]),
             amount_zats: 1500, last_conversion: TxId::NULL, finalizer_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519([0; 64]),
         };
         assert!(convert.amount_is_valid());
@@ -980,7 +992,7 @@ mod tests {
             std::iter::empty(),
         );
         let create = |target_finalizer| StakingAction::Create {
-            amount_zats: 1000, unique_pubkey: BondKey([2; 32]), bond_salt: BondSalt([0; 32]), target_finalizer, signature: BondSignature::NIL,
+            amount_zats: 1000, unique_pubkey: BondKey::from_blincs([2; BondKey::BLINCS_KEY_BYTES]), bond_salt: BondSalt([0; 32]), tag: zcash_primitives::bft::BondTag([0; 32]), target_finalizer, signature: None,
         };
         let height = Height(CREATED + STAKING_ACTION_DELAY);
         let invalid = |action| invalid_in_order(&[action], height, &chain, &finalized_state.db);
@@ -995,7 +1007,7 @@ mod tests {
         redelegated.target_finalizer = honest_id;
         redelegated.bond_txid = spent;
         let redelegate = |from_finalizer, to_finalizer| StakingAction::Redelegate {
-            unique_pubkey: KEY, signature: BondSignature::NIL, from_finalizer, to_finalizer, spends: spent,
+            unique_pubkey: KEY, signature: None, from_finalizer, to_finalizer, spends: spent,
         };
         let invalid_redelegate = |action| invalid_in_order(&[action], height, &redelegate_chain, &finalized_state.db);
         assert_eq!(invalid_redelegate(redelegate(honest, failing)), vec![0]);
@@ -1014,7 +1026,7 @@ mod tests {
         let finalized_state = finalized_state();
         let height = Height(unbonded + STAKING_ACTION_DELAY);
 
-        let withdraw = |spends| StakingAction::Withdraw { amount_zats: 1000, unique_pubkey: KEY, signature: BondSignature::NIL, spends };
+        let withdraw = |spends| StakingAction::Withdraw { amount_zats: 1000, unique_pubkey: KEY, signature: None, spends };
         let actions = [(withdraw(SPENT), tx_hash(0)), (withdraw(TxId::from(tx_hash(0))), tx_hash(1))];
         let invalid = |finalized| invalid_staking_actions_when_finalized(&actions, height, finalized, &chain, &finalized_state.db);
         assert_eq!(invalid(Some(Height(unbonded + 1))), vec![1]);
@@ -1055,10 +1067,10 @@ mod tests {
         }
         let chain_id = Network::Mainnet.genesis_hash().0;
         let convert = |finalizer| StakingAction::ConvertFinalizerReward {
-            unique_pubkey: BondKey([3; 32]), signature: BondSignature::NIL, bond_salt: BondSalt([0; 32]), this_finalizer: finalizer,
+            unique_pubkey: BondKey::from_blincs([3; BondKey::BLINCS_KEY_BYTES]), signature: None, bond_salt: BondSalt([0; 32]), tag: zcash_primitives::bft::BondTag([0; 32]), this_finalizer: finalizer,
             amount_zats: 100,
             last_conversion: TxId::NULL,
-            finalizer_signature: sign_finalizer_reward_conversion(&hot(finalizer), &chain_id, finalizer, &BondKey([3; 32]), 100, TxId::NULL).unwrap(),
+            finalizer_signature: sign_finalizer_reward_conversion(&hot(finalizer), &chain_id, finalizer, &BondKey::from_blincs([3; BondKey::BLINCS_KEY_BYTES]), 100, TxId::NULL).unwrap(),
         };
         let height = Height(CREATED + 1);
         let stakes = |chain: &Chain| {
@@ -1263,18 +1275,18 @@ mod tests {
             NoteCommitmentTrees::default(),
             Default::default(),
             pools,
-            [(KEY, bond(), BondStatus::Active), (BondKey([2; 32]), finalizer_bond, BondStatus::Active)],
-            crate::service::staking_pool::ChainStakingPool::seeded(&Network::Mainnet, [(KEY, bond(), BondStatus::Active), (BondKey([2; 32]), finalizer_bond, BondStatus::Active)], [(finalizer, 1000)]),
+            [(KEY, bond(), BondStatus::Active), (BondKey::from_blincs([2; BondKey::BLINCS_KEY_BYTES]), finalizer_bond, BondStatus::Active)],
+            crate::service::staking_pool::ChainStakingPool::seeded(&Network::Mainnet, [(KEY, bond(), BondStatus::Active), (BondKey::from_blincs([2; BondKey::BLINCS_KEY_BYTES]), finalizer_bond, BondStatus::Active)], [(finalizer, 1000)]),
             std::iter::empty(),
         );
         let height = Height(CREATED + 1);
         let convert_after = |key: &SecretKey, chain_id: &[u8; 32], amount_signed: u64, bond_key: BondKey, last_conversion: TxId| StakingAction::ConvertFinalizerReward {
-            unique_pubkey: bond_key, signature: BondSignature::NIL, bond_salt: BondSalt([0; 32]), this_finalizer: finalizer,
+            unique_pubkey: bond_key, signature: None, bond_salt: BondSalt([0; 32]), tag: zcash_primitives::bft::BondTag([0; 32]), this_finalizer: finalizer,
             amount_zats: 100,
             last_conversion,
             finalizer_signature: sign_finalizer_reward_conversion(key, chain_id, finalizer, &bond_key, amount_signed, last_conversion).unwrap(),
         };
-        let convert_signed = |key: &SecretKey, chain_id: &[u8; 32], amount_signed: u64| convert_after(key, chain_id, amount_signed, BondKey([3; 32]), TxId::NULL);
+        let convert_signed = |key: &SecretKey, chain_id: &[u8; 32], amount_signed: u64| convert_after(key, chain_id, amount_signed, BondKey::from_blincs([3; BondKey::BLINCS_KEY_BYTES]), TxId::NULL);
         let convert = |key: &SecretKey| convert_signed(key, &chain_id, 100);
         let invalid = |chain: &Chain, actions: &[StakingAction]| invalid_in_order(actions, height, chain, &finalized_state.db);
 
@@ -1290,7 +1302,7 @@ mod tests {
         assert_eq!(invalid(&chain, &[convert(&hot(1))]), Vec::<usize>::new(), "the new hot key");
 
         // A conversion names the finalizer's last one: the chain's, then the block's.
-        let chained = |bond_key: u8, last_conversion: TxId| convert_after(&hot(1), &chain_id, 100, BondKey([bond_key; 32]), last_conversion);
+        let chained = |bond_key: u8, last_conversion: TxId| convert_after(&hot(1), &chain_id, 100, BondKey::from_blincs([bond_key; BondKey::BLINCS_KEY_BYTES]), last_conversion);
         assert_eq!(invalid(&chain, &[chained(3, TxId::NULL), chained(4, TxId::NULL)]), vec![1], "the first conversion again");
         assert_eq!(invalid(&chain, &[chained(3, TxId::NULL), chained(4, TxId::from(tx_hash(0)))]), Vec::<usize>::new(), "each names the one before");
         chain.last_conversions.insert(finalizer, SPENT);
@@ -1321,7 +1333,7 @@ mod tests {
         };
         use zcash_primitives::transaction::StakingAction;
 
-        const NEW_KEY: BondKey = BondKey([0x70; 32]);
+        const NEW_KEY: BondKey = BondKey::from_blincs([0x70; BondKey::BLINCS_KEY_BYTES]);
         let network = Network::Mainnet;
         let chain_id = network.genesis_hash().0;
         let cold_seed = [0x71; 32];
@@ -1356,7 +1368,7 @@ mod tests {
         let invalid = |chain: &Chain, actions: &[StakingAction]| invalid_in_order(actions, height, chain, &finalized_state.db);
 
         let create = StakingAction::Create {
-            amount_zats: 1000, unique_pubkey: NEW_KEY, bond_salt: BondSalt([0; 32]), target_finalizer: address, signature: BondSignature::NIL,
+            amount_zats: 1000, unique_pubkey: NEW_KEY, bond_salt: BondSalt([0; 32]), tag: zcash_primitives::bft::BondTag([0; 32]), target_finalizer: address, signature: None,
         };
         let unbonded = chain_with_bond(other_id);
         let check = |case, stake, chain: &Chain, actions: &[StakingAction]| {
@@ -1366,18 +1378,18 @@ mod tests {
         assert_eq!(invalid(&unbonded, &[publish.clone(), create.clone()]), vec![0], "the certificate before its bond");
         assert!(check("after-create", (true, false), &unbonded, &[create, publish.clone()]));
 
-        let redelegate = |from, to| StakingAction::Redelegate { unique_pubkey: KEY, signature: BondSignature::NIL, from_finalizer: from, to_finalizer: to, spends: SPENT };
+        let redelegate = |from, to| StakingAction::Redelegate { unique_pubkey: KEY, signature: None, from_finalizer: from, to_finalizer: to, spends: SPENT };
         assert_eq!(invalid(&unbonded, &[redelegate(other, address), publish.clone()]), Vec::<usize>::new(), "redelegated to it, then the certificate");
 
         let bonded = chain_with_bond(identity);
         assert_eq!(invalid(&bonded, &[publish.clone()]), Vec::<usize>::new(), "bonded by the chain");
         assert!(!check("after-redelegate-away", (false, false), &bonded, &[redelegate(address, other), publish.clone()]));
-        let unbond = StakingAction::Unbond { unique_pubkey: KEY, signature: BondSignature::NIL, spends: SPENT };
+        let unbond = StakingAction::Unbond { unique_pubkey: KEY, signature: None, spends: SPENT };
         assert!(!check("after-unbond", (false, false), &bonded, &[unbond, publish]));
 
         // The identity's bank alone: no bond targets it. It has published hot key version 0,
         // which authorizes conversions, so the certificate is of version 1.
-        const CONVERTED_KEY: BondKey = BondKey([0x73; 32]);
+        const CONVERTED_KEY: BondKey = BondKey::from_blincs([0x73; BondKey::BLINCS_KEY_BYTES]);
         const BANK: u64 = 100;
         let hot_secret = |version| SecretKey::derive(NODE_HOT_KEY_SCHEME, &[0x72; 32], version).unwrap();
         let certificate = HotKeyCertificate::sign(chain_id, 1, hot_secret(1).public_key(), &cold, intent_commitment(&intent_secret)).unwrap();
@@ -1394,13 +1406,13 @@ mod tests {
         );
         banked.hot_keys.insert(identity, PublishedHotKey { key_version: 0, hot_key: hot_secret(0).public_key() });
         let convert = |amount_zats: u64| StakingAction::ConvertFinalizerReward {
-            unique_pubkey: CONVERTED_KEY, signature: BondSignature::NIL, bond_salt: BondSalt([0; 32]), this_finalizer: identity,
+            unique_pubkey: CONVERTED_KEY, signature: None, bond_salt: BondSalt([0; 32]), tag: zcash_primitives::bft::BondTag([0; 32]), this_finalizer: identity,
             amount_zats,
             last_conversion: TxId::NULL,
             finalizer_signature: sign_finalizer_reward_conversion(&hot_secret(0), &chain_id, identity, &CONVERTED_KEY, amount_zats, TxId::NULL).unwrap(),
         };
         let redelegate_converted = StakingAction::Redelegate {
-            unique_pubkey: CONVERTED_KEY, signature: BondSignature::NIL, from_finalizer: address, to_finalizer: other, spends: TxId::from(tx_hash(0)),
+            unique_pubkey: CONVERTED_KEY, signature: None, from_finalizer: address, to_finalizer: other, spends: TxId::from(tx_hash(0)),
         };
         assert_eq!(invalid(&banked, &[publish.clone()]), Vec::<usize>::new(), "a non-empty bank, then the certificate");
         assert_eq!(invalid(&banked, &[convert(BANK), publish.clone()]), Vec::<usize>::new(), "the bank converted to a bond, then the certificate");

@@ -174,7 +174,7 @@ fn convert(options: &Options) -> Result<(), String> {
     let node_secret = read_32(Path::new(options.required("--node-secret")?))?;
     let key_version: u32 = options.required("--key-version")?.parse().map_err(|_| "--key-version is a hot key's version, a whole number".to_owned())?;
     let chain_id = options.chain_id()?;
-    let bond_key: BondKey = options.required("--bond-key")?.parse().map_err(|_| "--bond-key is 64 hex characters, as wallet_prepare_conversion prints it".to_owned())?;
+    let bond_key: BondKey = options.required("--bond-key")?.parse().map_err(|error| format!("--bond-key, as wallet_prepare_conversion prints it: {error}"))?;
     let amount_zats: u64 = options.required("--amount-zats")?.parse().map_err(|_| "--amount-zats is a whole number of zatoshis".to_owned())?;
     let mut last_conversion = [0u8; 32];
     hex::decode_to_slice(options.required("--last-conversion")?, &mut last_conversion)

@@ -129,7 +129,7 @@ fn a_conversion_signed_offline_verifies_under_the_published_hot_key() {
     let (secret, signature_path) = (dir.path().join("node.secret"), dir.path().join("signature"));
     std::fs::write(&secret, hex::encode(NODE_SECRET)).unwrap();
     // Ascending bytes, so a reversal anywhere shows.
-    let bond_key = BondKey(std::array::from_fn(|i| i as u8));
+    let bond_key = BondKey::from_blincs(std::array::from_fn(|i| i as u8));
     let last_conversion = TxId::from_bytes(std::array::from_fn(|i| 0x40 + i as u8));
     let signed = tool(&[
         "convert", "--node-secret", secret.to_str().unwrap(), "--key-version", "3", "--chain", &hex::encode(CHAIN),
@@ -145,7 +145,7 @@ fn a_conversion_signed_offline_verifies_under_the_published_hot_key() {
     let finalizer = FinalizerAddress::of(&signer.identity_on(&CHAIN)).identity(&CHAIN);
     let verifies = |bond_key: &BondKey, amount, last| verify_finalizer_reward_conversion(&hot_key, &CHAIN, finalizer, bond_key, amount, last, &signature);
     assert!(verifies(&bond_key, 1000, last_conversion));
-    assert!(!verifies(&BondKey([0; 32]), 1000, last_conversion));
+    assert!(!verifies(&BondKey::from_blincs([0; BondKey::BLINCS_KEY_BYTES]), 1000, last_conversion));
     assert!(!verifies(&bond_key, 1001, last_conversion));
     assert!(!verifies(&bond_key, 1000, TxId::NULL));
 }

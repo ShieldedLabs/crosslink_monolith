@@ -1021,7 +1021,7 @@ fn v5_transaction_with_no_outputs_fails_verification() {
 #[tokio::test]
 async fn mempool_rejects_oversized_staking_amount() {
     use zcash_primitives::{
-        bft::{finalizer_key_from_node_secret, identity::grind_intent_secret, FinalizerAddress},
+        bft::{identity::grind_intent_secret, FinalizerAddress},
         transaction::StakingAction,
     };
 
@@ -1048,10 +1048,10 @@ async fn mempool_rejects_oversized_staking_amount() {
         Height(0),
         Some(StakingAction::Create {
             amount_zats: zebra_chain::amount::MAX_MONEY as u64 + 1,
-            unique_pubkey: zcash_primitives::bft::BondKey(finalizer_key_from_node_secret(&[2; 32]).1 .0),
-            bond_salt: zcash_primitives::bft::BondSalt([0; 32]),
+            unique_pubkey: zcash_primitives::bft::BondKey::from_blincs([2; zcash_primitives::bft::BondKey::BLINCS_KEY_BYTES]),
+            bond_salt: zcash_primitives::bft::BondSalt([0; 32]), tag: zcash_primitives::bft::BondTag([0; 32]),
             target_finalizer: FinalizerAddress { cold_key_hash: [1; 32], intent_secret },
-            signature: zcash_primitives::bft::BondSignature::NIL,
+            signature: None,
         }),
     );
 
@@ -6933,8 +6933,7 @@ fn script_sig_args_expected_values() {
 mod staking_signature {
     use std::sync::Arc;
 
-    use zcash_primitives::ed25519_zebra::{Signature, SigningKey, VerificationKey, VerificationKeyBytes};
-    use zcash_primitives::bft::{BondKey, BondSalt, BondSignature, FinalizerAddress, PubKeyID};
+    use zcash_primitives::bft::{BondKey, BondSalt, BondSigningKey, BondTag, FinalizerAddress, PubKeyID};
     use zcash_primitives::transaction::TxId;
     use zcash_primitives::transaction::{StakingAction, V7ConsensusError};
     use zebra_chain::{
@@ -6969,26 +6968,26 @@ mod staking_signature {
         sighasher(tx).v7_staking_sighash().expect("the transaction has a staking action").0
     }
 
-    /// An unsigned create action and the key that owns it. Any keypair will do here: how a
-    /// wallet derives one is zcash_keys business, the check only cares that they match.
-    fn create_action(seed: [u8; 32]) -> (StakingAction, SigningKey) {
-        let signing_key = SigningKey::from(seed);
-        let unique_pubkey = BondKey(<[u8; 32]>::from(VerificationKeyBytes::from(&signing_key)));
+    /// An unsigned create action and the key that owns it. Any BLINCS bond key will do here: how
+    /// a wallet derives one is zcash_keys business, the check only cares that they match.
+    fn create_action(seed: [u8; 32]) -> (StakingAction, BondSigningKey) {
+        let signing_key = zebra_chain::transaction::test_bond_signing_key(seed);
 
         let action = StakingAction::Create {
             amount_zats: AMOUNT,
-            unique_pubkey,
+            unique_pubkey: signing_key.public_key(),
             bond_salt: SALT,
+            tag: BondTag([0x6b; 32]),
             target_finalizer: FinalizerAddress { cold_key_hash: FINALIZER, intent_secret: [0xf1; 16] },
-            signature: BondSignature::NIL,
+            signature: None,
         };
 
         (action, signing_key)
     }
 
-    fn signed_with(mut action: StakingAction, key: &SigningKey) -> Transaction {
+    fn signed_with(mut action: StakingAction, key: &BondSigningKey) -> Transaction {
         let unsigned = tx_with(Some(action.clone()));
-        action.set_signature(BondSignature(key.sign(&sighash(&unsigned)).to_bytes()));
+        action.set_signature(key.sign(&sighash(&unsigned)).expect("a bond key signs"));
         tx_with(Some(action))
     }
 
@@ -6997,7 +6996,7 @@ mod staking_signature {
     }
 
     #[test]
-    fn signed_by_the_bond_key_passes() {
+    fn signed_by_another_key_is_rejected_control() {
         let (action, key) = create_action([0xa1; 32]);
         assert!(check(&signed_with(action, &key)).is_ok());
     }
@@ -7016,12 +7015,54 @@ mod staking_signature {
         assert!(matches!(err, TransactionError::StakingActionSignatureInvalid { .. }));
     }
 
+    /// A bond signature verifies only under the key the action names: another bond key's
+    /// signature over the same sighash is refused.
     #[test]
     fn signed_by_another_key_is_rejected() {
         let (action, _) = create_action([0xa1; 32]);
         let (_, other_key) = create_action([0xb2; 32]);
         let err = check(&signed_with(action, &other_key)).unwrap_err();
         assert!(matches!(err, TransactionError::StakingActionSignatureInvalid { .. }));
+    }
+
+    /// The signed transaction's bytes with the first byte of its bond key, the scheme tag,
+    /// changed to `tag`.
+    fn with_bond_key_tag(tx: &Transaction, key: &BondKey, tag: u8) -> Vec<u8> {
+        use zebra_chain::serialization::ZcashSerialize;
+        let mut bytes = tx.zcash_serialize_to_vec().expect("a test transaction serializes");
+        let at = bytes
+            .windows(BondKey::BYTES)
+            .position(|window| window == key.as_bytes())
+            .expect("the transaction carries its bond key");
+        bytes[at] = tag;
+        bytes
+    }
+
+    /// A bond key tagged with any scheme but BLINCS is no bond key: a transaction carrying one
+    /// does not parse, so it never reaches the signature check, whatever it is signed with.
+    #[test]
+    fn bond_key_of_another_scheme_does_not_parse() {
+        use zebra_chain::serialization::ZcashDeserializeInto;
+        let (action, key) = create_action([0xa1; 32]);
+        let tx = signed_with(action, &key);
+        for tag in [0, 1, 2, 3, BondKey::BLINCS_TAG ^ 0x40, 0xff] {
+            if tag == BondKey::BLINCS_TAG {
+                continue;
+            }
+            let bytes = with_bond_key_tag(&tx, &key.public_key(), tag);
+            assert!(bytes.zcash_deserialize_into::<Transaction>().is_err(), "tag {tag}");
+        }
+    }
+
+    #[test]
+    fn bond_key_of_another_scheme_does_not_parse_control() {
+        use zebra_chain::serialization::ZcashDeserializeInto;
+        let (action, key) = create_action([0xa1; 32]);
+        let tx = signed_with(action, &key);
+        let bytes = with_bond_key_tag(&tx, &key.public_key(), BondKey::BLINCS_TAG);
+        let parsed: Transaction = bytes.zcash_deserialize_into().expect("the unchanged transaction parses");
+        assert_eq!(parsed, tx);
+        assert!(check(&parsed).is_ok());
     }
 
     fn coinbase_with(staking_action: Option<StakingAction>) -> Transaction {
@@ -7055,11 +7096,11 @@ mod staking_signature {
             network_upgrade: NetworkUpgrade::current(&network, block::Height(1)),
         };
         let (create, key) = create_action([0xa1; 32]);
-        let unique_pubkey = create.unique_pubkey();
+        let unique_pubkey = create.bond_key().expect("a create names a bond");
         let actions = [
             create.clone(),
-            StakingAction::Unbond { unique_pubkey, signature: BondSignature::NIL, spends: TxId::from_bytes([3; 32]) },
-            StakingAction::Withdraw { amount_zats: AMOUNT, unique_pubkey, signature: BondSignature::NIL, spends: TxId::from_bytes([3; 32]) },
+            StakingAction::Unbond { unique_pubkey, signature: None, spends: TxId::from_bytes([3; 32]) },
+            StakingAction::Withdraw { amount_zats: AMOUNT, unique_pubkey, signature: None, spends: TxId::from_bytes([3; 32]) },
         ];
 
         for action in actions {
@@ -7105,8 +7146,8 @@ mod staking_signature {
             network_upgrade: upgrade,
         };
         let action = StakingAction::Unbond {
-            unique_pubkey: BondKey([1; 32]),
-            signature: BondSignature::NIL,
+            unique_pubkey: BondKey::from_blincs([1; BondKey::BLINCS_KEY_BYTES]),
+            signature: None,
             spends: TxId::from_bytes([2; 32]),
         };
         let make = |inputs, outputs| Transaction::test_v7_with_staking(
@@ -7160,7 +7201,7 @@ mod staking_signature {
 
         use crate::transaction::check_staking_action_bond_state;
 
-        const KEY: BondKey = BondKey([1; 32]);
+        const KEY: BondKey = BondKey::from_blincs([1; BondKey::BLINCS_KEY_BYTES]);
         const LAST_ACTION: u32 = 1000;
         const TARGET: PubKeyID = PubKeyID([7; 32]);
         const OTHER: PubKeyID = PubKeyID([8; 32]);
@@ -7174,7 +7215,7 @@ mod staking_signature {
                 status,
                 last_action_height: Height(LAST_ACTION),
                 target_finalizer: TARGET,
-                bond_txid: TxId::from_bytes(KEY.0),
+                bond_txid: TxId::from_bytes([1; 32]),
                 chain_finalized_height: None,
             })
         };
@@ -7238,8 +7279,8 @@ mod staking_signature {
 
         use crate::transaction::check_staking_action_spends;
 
-        const KEY: BondKey = BondKey([1; 32]);
-        let bond_txids = [TxId::from_bytes(KEY.0), TxId::from_bytes([2; 32]), TxId::from_bytes([3; 32])];
+        const KEY: BondKey = BondKey::from_blincs([1; BondKey::BLINCS_KEY_BYTES]);
+        let bond_txids = [TxId::from_bytes([1; 32]), TxId::from_bytes([2; 32]), TxId::from_bytes([3; 32])];
 
         for bond_txid in bond_txids {
             let info = BondInfoResponse {
@@ -7260,32 +7301,6 @@ mod staking_signature {
         }
     }
 
-    /// ZIP 215 accepts small-order keys, and under one the all-zero signature verifies over
-    /// any message, so a bond with such a key could be spent by anyone. Both halves are
-    /// asserted: the premise, so the check cannot silently stop firing, and the rejection.
-    #[test]
-    fn small_order_bond_keys_are_rejected() {
-        let mut identity = [0u8; 32];
-        identity[0] = 1;
-
-        for key in [identity, [0u8; 32]] {
-            let (action, _) = create_action([0xa1; 32]);
-            let StakingAction::Create {
-                amount_zats, bond_salt, target_finalizer, signature, ..
-            } = action else { unreachable!("create_action builds a create") };
-            let action = StakingAction::Create {
-                amount_zats, unique_pubkey: BondKey(key), bond_salt, target_finalizer, signature,
-            };
-            let tx = tx_with(Some(action));
-
-            let vk = VerificationKey::try_from(key).expect("decodes under ZIP 215");
-            assert!(vk.verify(&Signature::from([0u8; 64]), &sighash(&tx)).is_ok());
-
-            let err = check(&tx).unwrap_err();
-            assert!(matches!(err, TransactionError::StakingActionBondKeyInvalid { .. }));
-        }
-    }
-
     /// A finalizer address names an identity only when its work stamp passes on the chain: the
     /// transaction verifier refuses a bond, or a redelegate from or to an address, whose stamp
     /// fails, and takes one whose stamp passes.
@@ -7303,14 +7318,14 @@ mod staking_signature {
         assert!(passing.stamp_passes(&chain_id) && !failing.stamp_passes(&chain_id));
 
         let (create, _) = create_action([0xa1; 32]);
-        let StakingAction::Create { amount_zats, unique_pubkey, bond_salt, signature, .. } = create else {
+        let StakingAction::Create { amount_zats, unique_pubkey, bond_salt, tag, signature, .. } = create else {
             unreachable!("create_action builds a create")
         };
         let bond_to = |target_finalizer| tx_with(Some(StakingAction::Create {
-            amount_zats, unique_pubkey, bond_salt, signature, target_finalizer,
+            amount_zats, unique_pubkey, bond_salt, tag, signature: signature.clone(), target_finalizer,
         }));
         let redelegate = |from_finalizer, to_finalizer| tx_with(Some(StakingAction::Redelegate {
-            unique_pubkey, signature, from_finalizer, to_finalizer, spends: TxId::from_bytes([3; 32]),
+            unique_pubkey, signature: signature.clone(), from_finalizer, to_finalizer, spends: TxId::from_bytes([3; 32]),
         }));
         let refused = |tx: &Transaction, address: FinalizerAddress| matches!(
             crate::transaction::check_staking_target_capability(tx, &network),

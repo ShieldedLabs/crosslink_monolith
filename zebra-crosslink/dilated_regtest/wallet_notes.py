@@ -460,7 +460,8 @@ def run(wallet, env):
     _, err = try_rpc("wallet_staking_action", [stake_cmd(12_345_678, fin)])
     check(err is not None and re.search(r"power|bond|amount|invalid", err, re.I) is not None,
           f"a bond of 12345678 zats (not a power of 10) is refused with a bond/amount error ({err})")
-    missing = "00" * 31 + "01"
+    # A well-formed bond key no wallet holds: the BLINCS scheme tag, then the 24-byte key.
+    missing = "04" + "00" * 23 + "01"
     _, err = try_rpc("wallet_staking_action", [{"Unbond": {"bond_key": missing}}])
     check(err is not None and re.search(r"bond", err, re.I) is not None
           and re.search(r"not find|not have|missing", err, re.I) is not None,

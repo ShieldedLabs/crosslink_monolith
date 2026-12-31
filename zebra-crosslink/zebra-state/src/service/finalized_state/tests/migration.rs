@@ -914,7 +914,7 @@ fn exercise_bond_columns(db: &ZebraDb, network: &Network, block_1: &Block) {
             hot_key::{HotKeyCertificate, NODE_HOT_KEY_SCHEME},
             identity::grind_intent_secret,
             scheme::{ColdPublicKey, ColdSignature, SecretKey, BLINCS_PUBLIC_KEY_BYTES, BLINCS_SIGNATURE_BYTES},
-            BondKey, BondSalt, BondSignature, FinalizerAddress, PubKeyID,
+            BondKey, BondSalt, FinalizerAddress, PubKeyID,
         },
         transaction::StakingAction,
     };
@@ -930,13 +930,13 @@ fn exercise_bond_columns(db: &ZebraDb, network: &Network, block_1: &Block) {
     let finalizer = target_finalizer
         .checked_identity(&chain_id)
         .expect("a ground intent secret passes the stamp");
-    let bond_key = BondKey([2; 32]);
+    let bond_key = BondKey::from_blincs([2; BondKey::BLINCS_KEY_BYTES]);
     let create = StakingAction::Create {
         amount_zats: 1000,
         unique_pubkey: bond_key,
-        bond_salt: BondSalt([3; 32]),
+        bond_salt: BondSalt([3; 32]), tag: zcash_primitives::bft::BondTag([0; 32]),
         target_finalizer,
-        signature: BondSignature::NIL,
+        signature: None,
     };
     // The store reads no signature, so the cold key and its signature are stand-ins.
     let certificate = HotKeyCertificate {
@@ -1006,9 +1006,9 @@ fn exercise_bond_columns(db: &ZebraDb, network: &Network, block_1: &Block) {
         LockTime::unlocked(),
         Height(0),
         Some(StakingAction::ConvertFinalizerReward {
-            unique_pubkey: BondKey([8; 32]),
-            signature: BondSignature::NIL,
-            bond_salt: BondSalt([9; 32]),
+            unique_pubkey: BondKey::from_blincs([8; BondKey::BLINCS_KEY_BYTES]),
+            signature: None,
+            bond_salt: BondSalt([9; 32]), tag: zcash_primitives::bft::BondTag([0; 32]),
             this_finalizer: finalizer,
             amount_zats: 5,
             last_conversion: zcash_primitives::transaction::TxId::NULL,

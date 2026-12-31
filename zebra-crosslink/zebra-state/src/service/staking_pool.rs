@@ -76,7 +76,8 @@ pub fn staking_pool_from_rows(
 /// the action against the chain: its bond exists in the status the kind needs, and a conversion's
 /// bank covers it. Returns the value an `Unbond` fixes, which the bond keeps until withdrawal.
 pub fn apply_staking_action(pool: &mut StakingPool, chain_id: &[u8; 32], action: &StakingAction) -> Option<u64> {
-    let bond_key = action.bond_key();
+    // A hot-key certificate names no bond and moves no value.
+    let bond_key = action.bond_key()?;
     match action.kind() {
         StakingActionKind::Create => {
             pool.create(bond_key, action.amount_zats(), action.target_finalizer(chain_id));
