@@ -58,19 +58,23 @@
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
-    sync::Arc,
+    collections::{HashMap, HashSet},
+    sync::{
+        mpsc::{channel, sync_channel, Receiver, SyncSender},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
 use rayon::prelude::*;
-use tenderlink::transport::MAX_MESSAGE_SIZE;
+use tenderlink::{stp::ConnectionKey, transport::MAX_MESSAGE_SIZE};
 use zcash_history::{NodeData, NodeDataV2, NodeDataV3, Version, V1, V2, V3};
 use zebra_chain::{
     block::{self, Block, Header, Height},
     parameters::{Network, NetworkUpgrade},
     primitives::zcash_history::{BlockCommitmentTreeRoots, Entry},
     serialization::{ZcashDeserialize, ZcashSerialize},
+    shutdown::is_shutting_down,
     work::difficulty::ParameterDifficulty,
 };
 
@@ -536,26 +540,38 @@ impl<'a> ProofChain<'a> {
     }
 
     /// The openings of our blocks at `heights`.
-    // @Speed: Each opening reads a whole block for its authorizing data root.
+    // @Speed: From NU5 on, each opening reads a whole block for its authorizing data root, which
+    // the database does not keep.
     fn open(&self, heights: &[u32]) -> Option<Vec<Opening>> {
         let (db, chain, network) = (self.db, self.chain.as_ref(), self.db.network());
         heights
             .par_iter()
             .map(|&height| {
                 let id = HashOrHeight::Height(Height(height));
-                let (block, history_root) = match chain.and_then(|chain| chain.block(id)) {
-                    Some(block) => (block.block.clone(), block.pointer_history.as_ref().map(|history| history.root())),
-                    None => (db.block(id).ok()??, db.pow_history_root(Height(height))),
+                let recent = chain.and_then(|chain| chain.block(id));
+                let header = match recent {
+                    Some(recent) => recent.block.header.clone(),
+                    None => db.block_header(id)?,
                 };
                 let commits_past_header = matches!(
-                    block.header.commitment(&network, Height(height)),
+                    header.commitment(&network, Height(height)),
                     Ok(block::Commitment::ChainHistoryBlockTxAuthCommitment(_))
                 );
-                Some(Opening {
-                    header: (*block.header).clone(),
-                    history_root: if commits_past_header && network.crosslink_is_active(Height(height)) { history_root? } else { [0; 32] },
-                    auth_data_root: if commits_past_header { block.auth_data_root().into() } else { [0; 32] },
-                })
+                let mut opening = Opening { header: (*header).clone(), history_root: [0; 32], auth_data_root: [0; 32] };
+                if commits_past_header {
+                    opening.auth_data_root = match recent {
+                        Some(recent) => recent.block.auth_data_root(),
+                        None => db.block(id).ok()??.auth_data_root(),
+                    }
+                    .into();
+                    if network.crosslink_is_active(Height(height)) {
+                        opening.history_root = match recent {
+                            Some(recent) => recent.pointer_history.as_ref()?.root(),
+                            None => db.pow_history_root(Height(height))?,
+                        };
+                    }
+                }
+                Some(opening)
             })
             .collect()
     }
@@ -623,11 +639,15 @@ impl<'a> ProofChain<'a> {
         write_proof(&network, tip_height, &tip, &shown, &node)
     }
 
+    /// Drops the cached nodes that the database holds by now.
+    fn forget_finalized(&self) {
+        let finalized_height = self.db.finalized_tip_height().map_or(0, |height| u64::from(height.0));
+        self.nodes.nodes.borrow_mut().retain(|_, node| node.v1().end_height > finalized_height);
+    }
+
     /// What our chain weighs, for comparing peers' proofs with it. `None` while there is no tip.
     pub(crate) fn weigh(&self) -> Option<OurWork> {
-        let Height(finalized_height) = self.db.finalized_tip_height()?;
-        self.nodes.nodes.borrow_mut().retain(|_, node| node.v1().end_height > u64::from(finalized_height));
-
+        self.forget_finalized();
         let tip_height = self.tip_height()?;
         let first_recent = tip_height.saturating_sub(BEHIND_BLOCKS - 1);
         let work_at = |height| Some(self.header(height)?.difficulty_threshold.to_work()?.as_u128());
@@ -650,25 +670,27 @@ pub struct OurWork {
     pub recent_blocks: u32,
 }
 
-/// The PROOF answering a PROOF_REQ: for our best tip, or "no proof to offer".
-pub(crate) fn serve_proof(db: &ZebraDb, non_finalized: &NonFinalizedState, nodes: &NodeCache, packet_type: u8) -> Vec<u8> {
+/// The PROOF answering a PROOF_REQ: for the chain's tip, or "no proof to offer".
+fn serve_proof(chain: &ProofChain, packet_type: u8) -> Vec<u8> {
     let no_proof = [&[packet_type][..], &0u32.to_le_bytes()].concat();
-    let chain = ProofChain::best(db, non_finalized, nodes);
     let Some((height, hash)) = chain.tip_height().and_then(|height| Some((height, chain.hash(height)?))) else {
         return no_proof;
     };
-    if let Some((_, packet)) = nodes.proof.borrow().as_ref().filter(|(tip_hash, _)| *tip_hash == hash) {
+    if let Some((_, packet)) = chain.nodes.proof.borrow().as_ref().filter(|(tip_hash, _)| *tip_hash == hash) {
         return packet.clone();
     }
+    let started = Instant::now();
+    chain.forget_finalized();
     let Some(proof) = chain.proof(height) else {
         return no_proof;
     };
     let mut packet = [&[packet_type][..], proof.as_slice()].concat();
+    tracing::info!(name: "flyclient.built", tip_height = height, bytes = packet.len(), ms = started.elapsed().as_millis() as u64);
     if packet.len() > MAX_MESSAGE_SIZE {
         tracing::warn!(name: "flyclient.proof_too_large", height, bytes = packet.len(), "the proof of our chain does not fit in a message");
         packet = no_proof;
     }
-    nodes.proof.replace(Some((hash, packet.clone())));
+    chain.nodes.proof.replace(Some((hash, packet.clone())));
     packet
 }
 
@@ -734,12 +756,15 @@ pub struct Verified {
 }
 
 const MALFORMED: &str = "malformed proof";
+/// How many headers `verify` remembers before it starts over: a few megabytes of hashes.
+const CHECKED_HEADERS: usize = 1 << 16;
 
 /// Checks a PROOF without its packet type. `None` is a peer with no proof to offer.
 ///
 /// The proof of work of the samples is checked last, since it costs the most, and that of the tip
-/// first, so that whoever sends a false proof has mined a block for it.
-pub fn verify(network: &Network, body: &[u8]) -> Result<Option<Verified>, &'static str> {
+/// first, so that whoever sends a false proof has mined a block for it. `checked` keeps the hashes
+/// of headers whose proof of work held, so that a block shown again costs a lookup.
+pub fn verify(network: &Network, body: &[u8], checked: &mut HashSet<block::Hash>) -> Result<Option<Verified>, &'static str> {
     if body.len() > MAX_MESSAGE_SIZE {
         return Err(MALFORMED);
     }
@@ -749,7 +774,8 @@ pub fn verify(network: &Network, body: &[u8]) -> Result<Option<Verified>, &'stat
         return if reader.0.is_empty() { Ok(None) } else { Err(MALFORMED) };
     }
     let tip = reader.opening().ok_or(MALFORMED)?;
-    if !proof_of_work_is_valid(network, &tip.header) {
+    let tip_hash = tip.header.hash();
+    if !checked.contains(&tip_hash) && !proof_of_work_is_valid(network, &tip.header) {
         return Err("the tip has no valid proof of work");
     }
 
@@ -785,7 +811,6 @@ pub fn verify(network: &Network, body: &[u8]) -> Result<Option<Verified>, &'stat
         let first = shown.binary_search_by_key(&epoch.start, |block| block.height).map_err(|_| "a history tree is not tied to the tip")?;
         wanted[first] = true;
     }
-    let tip_hash = tip.header.hash();
     for position in positions(network, tip_height, &tip_hash, &roots, octaves) {
         let sample = shown
             .partition_point(|block| block.work_before <= position)
@@ -813,9 +838,14 @@ pub fn verify(network: &Network, body: &[u8]) -> Result<Option<Verified>, &'stat
         }
     }
 
-    if !shown.par_iter().all(|block| proof_of_work_is_valid(network, &block.header)) {
+    let unchecked: Vec<&Shown> = shown.iter().filter(|block| !checked.contains(&block.hash)).collect();
+    if !unchecked.par_iter().all(|block| proof_of_work_is_valid(network, &block.header)) {
         return Err("a sampled header has no valid proof of work");
     }
+    if checked.len() + unchecked.len() >= CHECKED_HEADERS {
+        checked.clear();
+    }
+    checked.extend(unchecked.iter().map(|block| block.hash).chain([tip_hash]));
 
     let shown = shown.iter().map(|block| (block.height, block.hash)).chain([(tip_height, tip_hash)]).collect();
     Ok(Some(Verified { tip_height, tip_hash, tip_work, work, shown }))
@@ -971,6 +1001,9 @@ pub const BEHIND_BLOCKS: u32 = 20;
 /// The wait before asking a peer again, doubled for each ask it has left unanswered. A proof is a
 /// few megabytes, which a slow link takes some seconds to carry.
 const ASK_INTERVAL: Duration = Duration::from_secs(10);
+/// The least time between two proofs from one peer, so that a peer whose tip races ahead cannot
+/// keep us verifying.
+const PROOF_INTERVAL: Duration = Duration::from_secs(30);
 /// A peer that has left more asks than this unanswered counts as having no proof to give.
 const ASKS_BEFORE_GIVING_UP: u32 = 2;
 /// A peer is served one proof in this long; an honest one asks far less often.
@@ -1093,7 +1126,7 @@ impl PeerState {
 
     /// Whether to send the peer a PROOF_REQ now. Counts the ask when it says yes.
     pub fn ask(&mut self, view: &PeerView, our_tip_height: u32, our_finalized_height: u32, now: Instant) -> bool {
-        let wait = ASK_INTERVAL * (1 << self.unanswered.min(4));
+        let wait = if self.unanswered == 0 { PROOF_INTERVAL } else { ASK_INTERVAL * (1 << self.unanswered.min(4)) };
         let due = self.asked_at.is_none_or(|asked_at| now.duration_since(asked_at) >= wait);
         let wanted = (view.needs_proof(our_finalized_height) && self.current_proof(view).is_none()) || self.sync_needs_proof(view, our_tip_height);
         if !(view.offers_proofs && wanted && due) {
@@ -1120,15 +1153,17 @@ impl PeerState {
         self.unanswered = self.unanswered.max(ASKS_BEFORE_GIVING_UP + 1);
     }
 
-    /// Takes the peer's PROOF. Returns the work it proves and the blocks it showed, nothing when
-    /// it answers no open request, or an error when the peer should be dropped.
-    pub fn on_proof(&mut self, network: &Network, body: &[u8], unix_time: i64) -> Result<Option<(Proven, Vec<(u32, block::Hash)>)>, &'static str> {
-        if !self.pending {
-            return Ok(None);
-        }
-        let Some(Verified { tip_height, tip_work, work, shown, .. }) = verify(network, body)? else {
+    /// Whether a PROOF from the peer answers an ask. The next one does not until we ask again.
+    pub fn take_proof(&mut self) -> bool {
+        std::mem::take(&mut self.pending)
+    }
+
+    /// Records what the peer's PROOF, received at `received_at` in UNIX seconds, was found to
+    /// prove. Returns that and the blocks it showed, or nothing if the peer has no proof to offer.
+    pub fn on_verified(&mut self, verified: Option<Verified>, received_at: i64) -> Option<(Proven, Vec<(u32, block::Hash)>)> {
+        let Some(Verified { tip_height, tip_work, work, shown, .. }) = verified else {
             self.no_proof_offered();
-            return Ok(None);
+            return None;
         };
         let proven = Proven {
             work,
@@ -1138,11 +1173,83 @@ impl PeerState {
         };
         self.proven = Some(proven);
         self.shown = shown.clone();
-        self.proven_at = unix_time;
+        self.proven_at = received_at;
         self.fork = None;
-        self.pending = false;
         self.unanswered = 0;
-        Ok(Some((proven, shown)))
+        Some((proven, shown))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The thread that builds and verifies proofs, which take too long for the sync loop.
+// ---------------------------------------------------------------------------
+
+/// Work past this many waiting jobs is dropped: the peer asks again, or is asked again.
+const JOBS_WAITING: usize = 16;
+
+enum Job {
+    Serve { db: ZebraDb, chain: Option<Arc<Chain>> },
+    Verify { body: Vec<u8>, received_at: i64 },
+}
+
+pub(crate) enum Done {
+    /// The PROOF to send to the peer.
+    Packet(Vec<u8>),
+    /// What `verify` made of the peer's PROOF.
+    Verified { result: Result<Option<Verified>, &'static str>, received_at: i64, bytes: usize, ms: u64 },
+}
+
+/// The sync loop's end of the thread.
+pub(crate) struct ProofThread {
+    jobs: SyncSender<(ConnectionKey, Job)>,
+    done: Receiver<(ConnectionKey, Done)>,
+}
+
+impl ProofThread {
+    /// The thread ends when this is dropped. It gives PROOFs `packet_type`.
+    pub fn start(network: Network, packet_type: u8) -> Self {
+        let (jobs, inbox) = sync_channel::<(ConnectionKey, Job)>(JOBS_WAITING);
+        let (outbox, done) = channel();
+        std::thread::Builder::new()
+            .name("flyclient".to_owned())
+            .spawn(move || {
+                let nodes = NodeCache::default();
+                let mut checked = HashSet::new();
+                for (peer, job) in inbox {
+                    if is_shutting_down() {
+                        return;
+                    }
+                    let result = match job {
+                        Job::Serve { db, chain } => Done::Packet(serve_proof(&ProofChain { db: &db, chain, nodes: &nodes }, packet_type)),
+                        Job::Verify { body, received_at } => {
+                            let started = Instant::now();
+                            let result = verify(&network, &body, &mut checked);
+                            Done::Verified { result, received_at, bytes: body.len(), ms: started.elapsed().as_millis() as u64 }
+                        }
+                    };
+                    if outbox.send((peer, result)).is_err() {
+                        return;
+                    }
+                    super::wake_sync_thread();
+                }
+            })
+            .expect("a thread starts");
+        ProofThread { jobs, done }
+    }
+
+    /// Answers the peer's PROOF_REQ with a proof of our best chain.
+    pub fn serve(&self, peer: ConnectionKey, db: &ZebraDb, non_finalized: &NonFinalizedState) {
+        let _ = self.jobs.try_send((peer, Job::Serve { db: db.clone(), chain: non_finalized.best_chain().cloned() }));
+    }
+
+    /// Verifies the peer's PROOF, given without its packet type.
+    pub fn verify(&self, peer: ConnectionKey, body: &[u8], received_at: i64) {
+        let _ = self.jobs.try_send((peer, Job::Verify { body: body.to_vec(), received_at }));
+    }
+
+    /// The work finished since the last call.
+    pub fn done(&self) -> Vec<(ConnectionKey, Done)> {
+        self.done.try_iter().collect()
     }
 }
 
@@ -1985,6 +2092,7 @@ mod tests {
         eprintln!("CROSSLINK_FUZZ_SEED={seed}");
         let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(seed);
         let mut counts: HashMap<String, u32> = HashMap::new();
+        let mut checked = HashSet::new();
         let mut saw = |case: String| *counts.entry(case).or_default() += 1;
 
         for run in 0..200 {
@@ -2001,7 +2109,7 @@ mod tests {
             let chain = FakeChain::random(&mut rng, tip, lie);
             let (heights, proof) = chain.prove();
             assert!(proof.len() < MAX_MESSAGE_SIZE, "{} bytes: {context}", proof.len());
-            let verified = verify(&chain.network, &proof);
+            let verified = verify(&chain.network, &proof, &mut checked);
 
             if let Some((height, lie)) = lie {
                 let shown = height == tip || heights.contains(&height);
@@ -2036,7 +2144,7 @@ mod tests {
                 if changed == proof {
                     continue;
                 }
-                if let Ok(accepted) = verify(&chain.network, &changed) {
+                if let Ok(accepted) = verify(&chain.network, &changed, &mut checked) {
                     let accepted = accepted.unwrap_or_else(|| panic!("byte {at} makes it no proof: {context}"));
                     assert_ne!(accepted.tip_hash, verified.tip_hash, "byte {at} is not checked: {context}");
                     assert_eq!(accepted.work, total, "{context}");
@@ -2092,7 +2200,10 @@ mod tests {
 
         assert_eq!(heights_shown(&network, 903_001, &second.hash(), &node).unwrap(), [903_000]);
         let proof = write_proof(&network, 903_001, &open(&second), &[(903_000, open(&first))], &node).unwrap();
-        let verified = verify(&network, &proof).unwrap().unwrap();
+        let mut checked = HashSet::new();
+        let verified = verify(&network, &proof, &mut checked).unwrap().unwrap();
+        // A second reading rests on the headers remembered from the first.
+        assert_eq!(verify(&network, &proof, &mut checked).unwrap().unwrap().shown, verified.shown);
         assert_eq!(verified.work, leaf.work());
         assert_eq!(verified.shown, [(903_000, first.hash()), (903_001, second.hash())]);
 
@@ -2101,6 +2212,6 @@ mod tests {
         forged.header.nonce.0[0] ^= 1;
         assert!(!proof_of_work_is_valid(&network, &forged.header));
         let proof = write_proof(&network, 903_001, &forged, &[(903_000, open(&first))], &node).unwrap();
-        assert_eq!(verify(&network, &proof).unwrap_err(), "the tip has no valid proof of work");
+        assert_eq!(verify(&network, &proof, &mut checked).unwrap_err(), "the tip has no valid proof of work");
     }
 }
