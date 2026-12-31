@@ -1740,6 +1740,284 @@ mod tests {
         }
     }
 
+    /// A chain's headers and history trees, without its transactions.
+    struct FakeChain {
+        network: Network,
+        tip: u32,
+        /// By height. Genesis is in no tree, so its entry is never read.
+        openings: Vec<Opening>,
+        works: Vec<u128>,
+        /// By the first height of the tree, first leaf and level.
+        nodes: HashMap<(u32, u32, u32), Node>,
+    }
+
+    /// What is false about the block at one height, in a chain whose later headers commit to it.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    enum Lie {
+        LeafWork,
+        LeafTime,
+        LeafHash,
+        Commitment,
+    }
+
+    impl FakeChain {
+        /// A chain up to `tip` on a network whose upgrades fall at random heights, with random
+        /// targets that move no faster than the difficulty adjustment lets them.
+        fn random(rng: &mut rand_chacha::ChaCha8Rng, tip: u32, lie: Option<(u32, Lie)>) -> FakeChain {
+            use zcash_primitives::bft::{BftBootstrap, ZcashCrosslinkParameters, PROTOTYPE_PARAMETERS};
+            use zebra_chain::{
+                parameters::testnet::{ConfiguredActivationHeights, RegtestParameters},
+                work::{difficulty::{ExpandedDifficulty, U256}, equihash::Solution},
+            };
+
+            let mut upgrades: [u32; 5] = std::array::from_fn(|_| rng.random_range(1..=tip + 10));
+            upgrades.sort_unstable();
+            let network = Network::new_regtest(RegtestParameters {
+                activation_heights: ConfiguredActivationHeights {
+                    nu5: Some(upgrades[0]),
+                    nu6_3: Some(upgrades[1]),
+                    nu7: Some(upgrades[2]),
+                    nu8: Some(upgrades[3]),
+                    crosslink: Some(upgrades[4]),
+                    ..Default::default()
+                },
+                crosslink: Some(ZcashCrosslinkParameters { bootstrap: BftBootstrap::Supplied, ..PROTOTYPE_PARAMETERS }),
+                nsm_reissuance_height: Some(Height(upgrades[2])),
+                ..Default::default()
+            });
+
+            let easiest: U256 = network.target_difficulty_limit().into();
+            let hardest = U256::one() << 170;
+            let mut targets: Vec<U256> = Vec::new();
+            let mut trend = 100;
+            let mut header = Header {
+                version: 4,
+                previous_block_hash: network.genesis_hash(),
+                merkle_root: block::merkle::Root([0; 32]),
+                commitment_bytes: [0; 32].into(),
+                time: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+                difficulty_threshold: network.target_difficulty_limit().to_compact(),
+                nonce: [0; 32].into(),
+                solution: Solution::Regtest([0; 36]),
+            };
+            let genesis = Opening { header: header.clone(), history_root: [0; 32], auth_data_root: [0; 32] };
+            let mut chain = FakeChain { network, tip, openings: vec![genesis], works: vec![0], nodes: HashMap::new() };
+            let network = chain.network.clone();
+            // The tree before the block, which its header commits to.
+            let mut tree: Option<Node> = None;
+
+            for height in 1..=tip {
+                let lie = lie.filter(|(at, _)| *at == height).map(|(_, lie)| lie);
+                let upgrade = NetworkUpgrade::current(&network, Height(height));
+                let window = NetworkUpgrade::averaging_window_for_height(&network, Height(height));
+                if rng.random_bool(0.01) {
+                    trend = [0, 84, 84, 100, 132][rng.random_range(0..5)];
+                }
+                let last = &targets[targets.len().saturating_sub(window)..];
+                let target = if last.is_empty() {
+                    easiest >> rng.random_range(0..60u32)
+                } else {
+                    let count = U256::from(last.len());
+                    let mean = last.iter().fold(U256::zero(), |sum, &target| sum + target / count);
+                    let percent: u32 = if trend == 0 { rng.random_range(84..=132) } else { trend };
+                    (mean / U256::from(100) * U256::from(percent)).clamp(hardest, easiest)
+                };
+                header.difficulty_threshold = ExpandedDifficulty::from(target).to_compact();
+                targets.push(header.difficulty_threshold.to_expanded().unwrap().into());
+
+                let commits_to_auth_data = upgrade >= NetworkUpgrade::Nu5 && height > 1;
+                let auth_data_root = if commits_to_auth_data { rng.random() } else { [0; 32] };
+                let (history_root, terminator) = if commits_to_auth_data && upgrade >= NetworkUpgrade::Crosslink {
+                    let root: [u8; 32] = rng.random();
+                    (root, block::fat_pointer_history::crosslink(&root))
+                } else {
+                    ([0; 32], [0; 32])
+                };
+                let mut committed = tree.as_ref().map_or([0; 32], Node::hash);
+                if lie == Some(Lie::Commitment) {
+                    committed[rng.random_range(0..32)] ^= rng.random_range(1..=255u8);
+                }
+                header.commitment_bytes = if commits_to_auth_data {
+                    <[u8; 32]>::from(block::ChainHistoryBlockTxAuthCommitmentHash::from_commitments(&committed.into(), &auth_data_root.into(), &terminator)).into()
+                } else {
+                    committed.into()
+                };
+                header.merkle_root = block::merkle::Root(rng.random());
+                header.nonce = rng.random::<[u8; 32]>().into();
+                header.time += chrono::Duration::seconds(rng.random_range(1..100));
+
+                let hash = header.hash();
+                let time = header.time.timestamp() as u32;
+                let work = header.difficulty_threshold.to_work().unwrap().as_u128();
+                let mut v1 = NodeData {
+                    consensus_branch_id: upgrade.branch_id().unwrap().into(),
+                    subtree_commitment: hash.0,
+                    start_time: time,
+                    end_time: time,
+                    start_target: header.difficulty_threshold.0,
+                    end_target: header.difficulty_threshold.0,
+                    start_sapling_root: rng.random(),
+                    end_sapling_root: rng.random(),
+                    subtree_total_work: work.into(),
+                    start_height: height.into(),
+                    end_height: height.into(),
+                    sapling_tx: rng.random_range(0..1000),
+                };
+                match lie {
+                    Some(Lie::LeafWork) => v1.subtree_total_work = (work + 1).into(),
+                    Some(Lie::LeafTime) => v1.end_time += 1,
+                    Some(Lie::LeafHash) => v1.subtree_commitment[0] ^= 1,
+                    Some(Lie::Commitment) | None => {}
+                }
+                let leaf = match tree_version(upgrade).unwrap() {
+                    1 => Node::V1(v1),
+                    version => {
+                        let v2 = NodeDataV2 { v1, start_orchard_root: rng.random(), end_orchard_root: rng.random(), orchard_tx: rng.random_range(0..1000) };
+                        if version == 2 {
+                            Node::V2(v2)
+                        } else {
+                            Node::V3(NodeDataV3 { v2, start_ironwood_root: rng.random(), end_ironwood_root: rng.random(), ironwood_tx: rng.random_range(0..1000) })
+                        }
+                    }
+                };
+
+                let epoch = epoch_of(&network, height).unwrap();
+                let get = |first_leaf, level| chain.nodes.get(&(epoch.start, first_leaf, level)).cloned();
+                let k = epoch.leaves - 1;
+                let completed = completed_nodes(k, leaf, &get).unwrap();
+                for (level, node) in completed.into_iter().enumerate() {
+                    chain.nodes.insert((epoch.start, k + 1 - (1 << level), level as u32), node);
+                }
+                let get = |first_leaf, level| chain.nodes.get(&(epoch.start, first_leaf, level)).cloned();
+                tree = root(epoch.leaves, &get);
+                chain.openings.push(Opening { header: header.clone(), history_root, auth_data_root });
+                chain.works.push(work);
+                header.previous_block_hash = hash;
+            }
+            chain
+        }
+
+        fn node(&self, epoch: &Epoch, first_leaf: u32, level: u32) -> Option<Node> {
+            self.nodes.get(&(epoch.start, first_leaf, level)).cloned()
+        }
+
+        /// The heights that the chain's proof shows below the tip, and the proof.
+        fn prove(&self) -> (Vec<u32>, Vec<u8>) {
+            let node = |epoch: &Epoch, first_leaf: u32, level: u32| self.node(epoch, first_leaf, level);
+            let tip = &self.openings[self.tip as usize];
+            let heights = heights_shown(&self.network, self.tip, &tip.header.hash(), &node).unwrap();
+            let shown: Vec<(u32, Opening)> = heights.iter().map(|&height| (height, self.openings[height as usize].clone())).collect();
+            let proof = write_proof(&self.network, self.tip, tip, &shown, &node).unwrap();
+            (heights, proof)
+        }
+    }
+
+    /// Proofs of random chains. Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay
+    /// one).
+    ///
+    /// - An honest chain's proof verifies, and states the chain's work.
+    /// - Changing, adding or removing bytes breaks it, unless that names another tip.
+    /// - A lie about a block is refused exactly if the proof shows the block.
+    /// - A run of invented blocks that makes up half of the work after some block is shown.
+    ///
+    /// Regtest does not check proof of work, so `a_proof_of_mainnet_blocks_verifies` covers it.
+    #[test]
+    fn only_true_proofs_of_random_chains_verify() {
+        use rand::Rng;
+
+        let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| rand::rng().next_u64());
+        eprintln!("CROSSLINK_FUZZ_SEED={seed}");
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(seed);
+        let mut counts: HashMap<String, u32> = HashMap::new();
+        let mut saw = |case: String| *counts.entry(case).or_default() += 1;
+
+        for run in 0..200 {
+            let longest = 1u32 << rng.random_range(2..13);
+            let tip = rng.random_range(2..=longest);
+            let lie = rng.random_bool(0.5).then(|| {
+                let lie = [Lie::LeafWork, Lie::LeafTime, Lie::LeafHash, Lie::Commitment][rng.random_range(0..4)];
+                // The tip has no leaf yet.
+                let last = if lie == Lie::Commitment { tip } else { tip - 1 };
+                let first = if rng.random_bool(0.5) { last.saturating_sub(SUFFIX_BLOCKS).max(1) } else { 1 };
+                (rng.random_range(first..=last), lie)
+            });
+            let context = format!("seed {seed} run {run} tip {tip} lie {lie:?}");
+            let chain = FakeChain::random(&mut rng, tip, lie);
+            let (heights, proof) = chain.prove();
+            assert!(proof.len() < MAX_MESSAGE_SIZE, "{} bytes: {context}", proof.len());
+            let verified = verify(&chain.network, &proof);
+
+            if let Some((height, lie)) = lie {
+                let shown = height == tip || heights.contains(&height);
+                assert_eq!(verified.is_err(), shown, "{:?}: {context}", verified.err());
+                saw(format!("{lie:?} {}", if shown { "shown" } else { "passed over" }));
+                continue;
+            }
+
+            let verified = verified.unwrap_or_else(|error| panic!("{error}: {context}")).unwrap();
+            let total: u128 = chain.works[..tip as usize].iter().sum();
+            let hash = |height: u32| chain.openings[height as usize].header.hash();
+            assert_eq!((verified.work, verified.tip_work), (total, chain.works[tip as usize]), "{context}");
+            assert_eq!((verified.tip_height, verified.tip_hash), (tip, hash(tip)), "{context}");
+            let expected: Vec<(u32, block::Hash)> = heights.iter().chain([&tip]).map(|&height| (height, hash(height))).collect();
+            assert_eq!(verified.shown, expected, "{context}");
+            saw(format!("true, {}", if heights.len() as u32 == tip - 1 { "all blocks shown" } else { "sampled" }));
+
+            for _ in 0..50 {
+                let mut changed = proof.clone();
+                let at = rng.random_range(0..proof.len());
+                match rng.random_range(0..4) {
+                    0 => changed.truncate(at),
+                    1 => changed.insert(at, rng.random()),
+                    2 => {
+                        changed.remove(at);
+                    }
+                    _ => changed[at] ^= rng.random_range(1..=255u8),
+                }
+                // Inserting or removing a byte beside its equal can leave the proof as it was.
+                if changed == proof {
+                    continue;
+                }
+                if let Ok(accepted) = verify(&chain.network, &changed) {
+                    let accepted = accepted.unwrap_or_else(|| panic!("byte {at} makes it no proof: {context}"));
+                    assert_ne!(accepted.tip_hash, verified.tip_hash, "byte {at} is not checked: {context}");
+                    assert_eq!(accepted.work, total, "{context}");
+                    saw("another tip".into());
+                }
+            }
+
+            for _ in 0..20 {
+                // The invented blocks are `invented..end`, and the honest chain is left at or
+                // before `invented`.
+                let farthest = 1u32 << rng.random_range(0..=(tip - 1).ilog2());
+                let left_at = tip - rng.random_range(1..=farthest);
+                let mut invented = rng.random_range(left_at..tip);
+                let since: u128 = chain.works[left_at as usize..tip as usize].iter().sum();
+                let mut work: u128 = 0;
+                let mut end = invented;
+                while work < since.div_ceil(2) {
+                    if end < tip {
+                        work += chain.works[end as usize];
+                        end += 1;
+                    } else {
+                        invented -= 1;
+                        work += chain.works[invented as usize];
+                    }
+                }
+                assert!(heights.iter().any(|height| (invented..end).contains(height)), "blocks {invented}..{end} were not sampled: {context}");
+                saw(format!("invented {} the suffix", if end + SUFFIX_BLOCKS > tip { "into" } else { "below" }));
+            }
+        }
+
+        eprintln!("{counts:?}");
+        for case in ["true, all blocks shown", "true, sampled", "LeafWork shown", "LeafTime shown", "LeafHash shown", "Commitment shown", "another tip", "invented into the suffix", "invented below the suffix"] {
+            assert!(counts.get(case).copied().unwrap_or(0) >= 5, "seed {seed}: only {:?} cases {case}", counts.get(case));
+        }
+    }
+
     /// Mainnet's first Heartwood block, proven under the block after it: real proof of work and
     /// a real header commitment.
     #[test]
