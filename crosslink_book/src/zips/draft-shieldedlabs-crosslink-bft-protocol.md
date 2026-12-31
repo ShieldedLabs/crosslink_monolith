@@ -533,7 +533,7 @@ retains the evidence needed for repair until it starts the next height. Historic
 MUST cover the evidence before live service retires it.
 
 While evidence is needed, a requester rotates among eligible peers and doubles the retry
-delay up to a cap. A heartbeat, unrelated status or partial reply MUST NOT restart the
+delay up to a cap. Starting a round clears the retry delays. A heartbeat, unrelated status or partial reply MUST NOT restart the
 retry schedule or discharge the request, except that a reply of votes alone ends a request, and the
 requester asks again for the votes it still lacks. Within its storage limits the requester retains
 verified parts and actively requests a missing value body. Before voting for a value,

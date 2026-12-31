@@ -28,6 +28,7 @@ termination arguments, and `tenderlink/formal/README.md` what is checked of them
 - **Bounded work per tick.** The runtime takes at most `max_receive_per_tick` (32) messages a tick,
   one peer at a time in rotation, and reads consensus messages only from a peer that has proved a key
   on the height's roster.
+- **Evidence requests.** An unanswered request doubles that peer's retry delay, and a round start clears every delay (`Receiver::poll`).
 
 ### Decided
 

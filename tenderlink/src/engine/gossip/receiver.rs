@@ -28,7 +28,7 @@
 //! priority uses hints, while oldest-attempt turns explore ALL fresh compatible
 //! peers. Complete frames still require the sender's actual retained-state gap.
 use super::{Gap, StatusSnapshot, StatusUpdate, UpdateError, step_rank};
-use crate::engine::{BftHeight64, Engine, Error, Frame, Group, Proposal, Result, Sink, Step, Storage, Target};
+use crate::engine::{BftHeight64, Engine, Error, Frame, Group, Proposal, Result, Round, Sink, Step, Storage, Target};
 use std::cmp::Reverse;
 use std::sync::{
     Arc,
@@ -137,6 +137,14 @@ struct Source {
     retry_at: u64,
     selection: Option<Selection>,
 }
+/// What the newest poll did to the retry delays, for the host to log. Each holds a peer and host-clock units.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RetryNews {
+    /// A request timed out and its delay doubled to the longest since this round or its wait began.
+    pub doubled: Option<(u32, u64)>,
+    /// A round start cleared running delays, of which this had the most left.
+    pub cleared: Option<(u32, u64)>,
+}
 /// O(1) scalar words per source and at most `max_requests` logical selections.
 /// This owns no payloads and does not reserve physical receive slots.
 pub struct Receiver {
@@ -146,6 +154,10 @@ pub struct Receiver {
     sequence: Option<u64>,
     serial: u64,
     fair_next: bool,
+    /// Height, round, and whether that round has started, at the newest poll.
+    phase: Option<(BftHeight64, Round, bool)>,
+    longest_delay: u64,
+    retry_news: RetryNews,
 }
 impl Receiver {
     pub fn try_new(cfg: ReceiverConfig) -> Option<Self> {
@@ -157,7 +169,13 @@ impl Receiver {
                 sequence: None,
                 serial: 0,
                 fair_next: false,
+                phase: None,
+                longest_delay: 0,
+                retry_news: RetryNews::default(),
             })
+    }
+    pub fn retry_news(&self) -> RetryNews {
+        self.retry_news
     }
     pub fn peers(&self) -> usize {
         self.sources.len()
@@ -253,7 +271,23 @@ impl Receiver {
             .checked_add(self.cfg.request_timeout)
             .ok_or(Error::Exhausted)?;
         self.sequence = Some(sequence);
+        self.retry_news = RetryNews::default();
+        let phase = (local.height, local.round, local.step != Step::PreRound);
+        let changed = self.phase.replace(phase) != Some(phase);
+        if changed {
+            self.longest_delay = 0;
+        }
         for p in &mut self.sources {
+            // Peers had nothing to send while the round waited to start, so those timeouts say
+            // nothing about them now.
+            if changed && phase.2 {
+                let left = p.retry_at.saturating_sub(now);
+                if left > self.retry_news.cleared.map_or(0, |(_, most)| most) {
+                    self.retry_news.cleared = Some((p.update.peer, left));
+                }
+                p.failures = 0;
+                p.retry_at = 0;
+            }
             let Some(s) = p.selection else { continue };
             if semantic_progress(s.baseline, local) {
                 p.selection = None;
@@ -270,6 +304,10 @@ impl Receiver {
                 p.selection = None;
                 p.failures = failures;
                 p.retry_at = retry_at;
+                if delay > self.longest_delay {
+                    self.longest_delay = delay;
+                    self.retry_news.doubled = Some((p.update.peer, delay));
+                }
             } else if !compatible(local, p.update.status)
                 || now.saturating_sub(p.received) > self.cfg.status_ttl
             {
