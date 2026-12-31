@@ -148,12 +148,15 @@ fn the_cold_field_takes_only_a_cold_scheme() {
     assert_eq!(HotKeyCertificate::from_bytes(&rest(&hot_bytes, &hybrid_bytes)), None, "a hybrid cold key");
 }
 
+/// A published key reads back whole, and a key one byte short reads as none, whatever its
+/// scheme's length.
 #[test]
 fn a_published_key_reads_back() {
     let published = certificate().published();
-    assert_eq!(PublishedHotKey::from_bytes(&published.to_bytes()), Some(published.clone()));
-    assert_eq!(&published.to_bytes()[..8], &2u64.to_be_bytes());
-    assert_eq!(PublishedHotKey::from_bytes(&published.to_bytes()[..40]), None);
+    let bytes = published.to_bytes();
+    assert_eq!(PublishedHotKey::from_bytes(&bytes), Some(published.clone()));
+    assert_eq!(&bytes[..8], &2u64.to_be_bytes());
+    assert_eq!(PublishedHotKey::from_bytes(&bytes[..bytes.len() - 1]), None);
 }
 
 /// Known answer: the bytes a cold key signs for a certificate are consensus data. The hot key is a
