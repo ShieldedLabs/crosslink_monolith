@@ -53,7 +53,7 @@ use zcash_protocol::value::{ZatBalance, Zatoshis};
 use zcash_protocol::{PoolType, ShieldedPool};
 use zcash_primitives::transaction::builder::BundlePadding;
 use zcash_primitives::ed25519_zebra::SigningKey;
-use zcash_keys::keys::{BondSpendingKey, BondViewingKey};
+use zcash_keys::keys::BondSpendingKey;
 use zcash_keys::keys::transparent::{NonHardenedChildIndex, TransparentKeyScope};
 use zcash_transparent::{
     address::TransparentAddress,
@@ -1676,14 +1676,14 @@ fn bond_key_of(usk: &UnifiedSpendingKey) -> Result<&BondSpendingKey, String> {
     usk.bond().ok_or_else(|| "This wallet's spending key has no bond key.".to_string())
 }
 
-/// Whether `action` creates a bond that `viewing_key` holds: its detection tag is the viewing
-/// key's tag of the bond. One hash, where making the bond's BLINCS key to compare it takes tens of
-/// milliseconds, so a wallet tests every creating action it reads this way. The tag covers the
-/// bond key and every term the key derives from, so a match names a bond whose key the account
-/// derives ([ManualWallet::bond_signing_key] makes it when the wallet first signs for the bond).
-fn detects_bond(viewing_key: &BondViewingKey, action: &StakingAction) -> bool {
+/// Whether `action` creates a bond that `bond_sk` holds: its detection tag is the account's tag of
+/// the bond, and the key the account derives from the action's terms is the bond's key. The tag is
+/// one hash and turns every other account's bond away; the key, which takes tens of milliseconds,
+/// is made only for a bond whose tag matches. The tag alone does not suffice: whoever holds the
+/// account's bond viewing key can tag a bond key of their own with it.
+fn holds_bond(bond_sk: &BondSpendingKey, action: &StakingAction) -> bool {
     match (action.bond_terms(), action.bond_tag(), action.bond_key()) {
-        (Some((target, amount_zats, bond_salt)), Some(tag), Some(bond_key)) => viewing_key.detects(&tag, &bond_key, &target, amount_zats, &bond_salt),
+        (Some((target, amount_zats, bond_salt)), Some(tag), Some(bond_key)) => bond_sk.recover_signing_key(&target, amount_zats, &bond_salt, bond_key, &tag).is_some(),
         _ => false,
     }
 }
@@ -2660,8 +2660,8 @@ impl ManualWallet {
     }
 
     /// The signing key for one of our bonds, recovered from the action that created it
-    /// (Create or Convert) in our history. Making a BLINCS bond key takes tens of milliseconds,
-    /// so it is made here, when the wallet signs for the bond, and never while scanning.
+    /// (Create or Convert) in our history. The scan makes the key to take the bond and keeps only
+    /// the action, so the key is made again here, when the wallet signs for the bond.
     fn bond_signing_key(&self, bond_key: BondKey, bond_sk: &BondSpendingKey) -> Result<BondSigningKey, String> {
         for wallet_tx in &self.txs {
             let Some(action) = &wallet_tx.staking_action else { continue; };
@@ -3723,7 +3723,7 @@ fn read_full_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedKeys
     // that only pays us is not ours (#295).
     let we_built_it = t.spent_note_count > 0 || s.spent_note_count > 0 || s.sent_note_count > 0;
     let staking_action = tx.staking_action().filter(|action| we_built_it || wallet.accounts[account_i].bond_sk.as_ref().is_some_and(
-        |bond_sk| detects_bond(&bond_sk.viewing_key(), action)));
+        |bond_sk| holds_bond(bond_sk, action)));
 
     let new_tx = WalletTx {
         account_id: 0,
@@ -7944,9 +7944,9 @@ mod tests {
         assert!(creates > 40 && converts > 40 && altered_terms > 10 && wrong_tags > 5 && paid_a_stranger_to_the_bond > 20, "{counts}");
     }
 
-    /// A wallet that reads a Create it did not pay for, under `tag`, keeps it as its own bond or
-    /// not. The bond key is one no account derives, so only the tag can claim the bond.
-    fn reads_create_as_its_bond(tag: impl FnOnce(&BondKey, &bft::FinalizerAddress, u64, &BondSalt) -> bft::BondTag) -> (ManualWallet, BondKey, bool) {
+    /// A wallet of the account seeded with 7s reads a Create it did not pay for, whose bond key and
+    /// tag `bond` makes from the terms, and keeps it as its own bond or not.
+    fn reads_create_as_its_bond(bond: impl FnOnce(&bft::FinalizerAddress, u64, &BondSalt) -> (BondKey, bft::BondTag)) -> (ManualWallet, BondKey, bool) {
         use rand_chacha::ChaCha20Rng;
         let mut rng = ChaCha20Rng::seed_from_u64(478);
         let usk = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[7; 32], zip32::AccountId::ZERO).unwrap();
@@ -7957,9 +7957,9 @@ mod tests {
 
         let finalizer = bft::FinalizerAddress { cold_key_hash: rng.random(), intent_secret: rng.random() };
         let (amount_zats, bond_salt) = (1_000_000_000, BondSalt(rng.random()));
-        let unique_pubkey = BondKey::from_blincs(rng.random());
+        let (unique_pubkey, tag) = bond(&finalizer, amount_zats, &bond_salt);
         let action = StakingAction::Create {
-            amount_zats, unique_pubkey, bond_salt, tag: tag(&unique_pubkey, &finalizer, amount_zats, &bond_salt), target_finalizer: finalizer,
+            amount_zats, unique_pubkey, bond_salt, tag, target_finalizer: finalizer,
             signature: Some(bft::BondSignature::from_blincs(&[0x5a; bft::scheme::BLINCS_BOND_SIGNATURE_BYTES])),
         };
         let payer = random_orchard_fvk(&mut rng);
@@ -7972,30 +7972,48 @@ mod tests {
         (wallet, unique_pubkey, kept)
     }
 
-    /// The scan takes a bond on its detection tag alone and makes no BLINCS key to check it, which
-    /// would take tens of milliseconds for every creating action read: here the tag is the
-    /// account's, but no account's key derivation gives the bond key, so a scan that derived and
-    /// compared the key would drop the bond. Signing for it then fails, as the key is not ours.
-    #[test]
-    fn the_scan_takes_a_bond_by_its_tag_without_making_its_key() {
-        let usk = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[7; 32], zip32::AccountId::ZERO).unwrap();
-        let viewing_key = usk.bond().unwrap().viewing_key();
-        let (wallet, bond_key, kept) = reads_create_as_its_bond(|bond_key, finalizer, amount_zats, bond_salt| {
-            viewing_key.tag(bond_key, &finalizer.cold_key_hash, amount_zats, bond_salt)
-        });
-        assert!(kept, "a bond under the account's tag is the account's");
-        assert_eq!(wallet.bond_signing_key(bond_key, usk.bond().unwrap()).unwrap_err(), format!("Signing key for bond {bond_key} could not be recovered."));
+    /// The bond of the account seeded with `seed`: the key it derives from the terms, under its tag.
+    fn bond_of(seed: u8) -> impl FnOnce(&bft::FinalizerAddress, u64, &BondSalt) -> (BondKey, bft::BondTag) {
+        move |finalizer, amount_zats, bond_salt| {
+            let usk = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[seed; 32], zip32::AccountId::ZERO).unwrap();
+            let bond_sk = usk.bond().unwrap();
+            let bond_key = bond_sk.derive_pub_key(&finalizer.cold_key_hash, amount_zats, bond_salt);
+            (bond_key, bond_sk.viewing_key().tag(&bond_key, &finalizer.cold_key_hash, amount_zats, bond_salt))
+        }
     }
 
-    /// The same bond under another account's tag is not taken.
+    /// A bond under the account's own detection tag whose key the account does not derive from
+    /// the terms is not taken: whoever holds the account's bond viewing key can make that tag for
+    /// a key of their own, and the wallet could never sign for the bond.
     #[test]
-    fn the_scan_takes_a_bond_by_its_tag_without_making_its_key_control() {
-        let other = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[8; 32], zip32::AccountId::ZERO).unwrap();
-        let viewing_key = other.bond().unwrap().viewing_key();
-        let (_, _, kept) = reads_create_as_its_bond(|bond_key, finalizer, amount_zats, bond_salt| {
-            viewing_key.tag(bond_key, &finalizer.cold_key_hash, amount_zats, bond_salt)
+    fn the_scan_refuses_a_bond_under_its_tag_with_a_foreign_key() {
+        use rand_chacha::ChaCha20Rng;
+        let usk = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[7; 32], zip32::AccountId::ZERO).unwrap();
+        let viewing_key = usk.bond().unwrap().viewing_key();
+        let foreign_key = BondKey::from_blincs(ChaCha20Rng::seed_from_u64(0xf0).random());
+        let (wallet, bond_key, kept) = reads_create_as_its_bond(|finalizer, amount_zats, bond_salt| {
+            (foreign_key, viewing_key.tag(&foreign_key, &finalizer.cold_key_hash, amount_zats, bond_salt))
         });
-        assert!(!kept, "a bond under another account's tag is not the account's");
+        assert!(!kept, "a bond under the account's tag with a key it does not derive is not the account's");
+        let (bonded, unbonding) = stake_positions(&wallet.txs, &TEST_CHAIN_ID);
+        assert!(bonded.is_empty() && unbonding.is_empty());
+        assert!(wallet.bond_signing_key(bond_key, usk.bond().unwrap()).is_err());
+    }
+
+    /// The account's own bond, its derived key under its tag, is taken, shown in its stake and
+    /// signed for; another account's bond is not taken.
+    #[test]
+    fn the_scan_refuses_a_bond_under_its_tag_with_a_foreign_key_control() {
+        let usk = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[7; 32], zip32::AccountId::ZERO).unwrap();
+        let (wallet, bond_key, kept) = reads_create_as_its_bond(bond_of(7));
+        assert!(kept, "the account's own bond is the account's");
+        let (bonded, _) = stake_positions(&wallet.txs, &TEST_CHAIN_ID);
+        assert_eq!(bonded.iter().map(|(b, _, zats)| (b.pk, *zats)).collect::<Vec<_>>(), vec![(bond_key, 1_000_000_000)]);
+        assert_eq!(wallet.bond_signing_key(bond_key, usk.bond().unwrap()).unwrap().public_key(), bond_key);
+
+        let (wallet, _, kept) = reads_create_as_its_bond(bond_of(8));
+        assert!(!kept, "another account's bond is not the account's");
+        assert!(stake_positions(&wallet.txs, &TEST_CHAIN_ID).0.is_empty());
     }
 
     #[test]
