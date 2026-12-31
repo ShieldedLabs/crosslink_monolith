@@ -28,14 +28,21 @@
 //! `(1 - 1 / octaves)^samples <= 2^-SECURITY_BITS`. A forger may try in private, but the offsets
 //! change only with the tip's hash, so each try costs it a new proof of work for the tip.
 //!
-//! # Difficulty adjustment is not checked
+//! # Difficulty adjustment is checked in part
 //!
-//! Nothing checks that a shown block's target is the one the difficulty adjustment gives it. A
-//! miner may therefore put its work into one block of very high declared difficulty. Its
-//! expected work is unchanged, but its luck is not: with a third of the honest hash rate it
-//! shows more work than the honest chain about 28% of the time (the difficulty-raising attack,
-//! FlyClient section 6.1). More connected honest peers do not help against it, because one
-//! connection is enough to show the proof.
+//! A miner that may declare any difficulty can put its work into one block of very high
+//! difficulty. Its expected work is unchanged, but its luck is not: with a third of the honest
+//! hash rate it shows more work than the honest chain about 28% of the time (the
+//! difficulty-raising attack, FlyClient section 6.1). More connected honest peers do not help
+//! against it, because one connection is enough to show the proof.
+//!
+//! The difficulty adjustment sets a block's target to at least 84% of the mean target of its
+//! averaging window, so its work is at most `100/84` of the window's mean work, the mean of
+//! inverses being at least the inverse of the mean. The trees tell the work of any run of blocks,
+//! so a proof shows each block's work beside that of its window (`window_start`), and no block
+//! weighs more than two or so of those before it. Such a forger has to be lucky over many
+//! blocks. The timestamps, and with them the exact target, are not checked, and neither is a
+//! block that no sample shows.
 //!
 //! A proof here only chooses where block downloads start and tells the node how far behind it is;
 //! it never makes a block valid. Full validation refuses the forged block and the node drops the
@@ -70,6 +77,7 @@ use zebra_chain::{
 use crate::{
     constants::MAX_BLOCK_REORG_HEIGHT,
     service::{
+        check::difficulty::POW_MAX_ADJUST_UP_PERCENT,
         finalized_state::ZebraDb,
         non_finalized_state::{Chain, NonFinalizedState},
     },
@@ -85,6 +93,9 @@ pub const SUFFIX_BLOCKS: u32 = 128;
 pub const MIN_SAMPLES: u32 = 256;
 /// A chain whose suffix holds less than `2^-MAX_OCTAVES` of its work cannot be proven.
 pub const MAX_OCTAVES: u32 = 32;
+/// A proof tells the work before each multiple of this many leaves that a window starts after. A
+/// larger figure makes proofs smaller and the check of a block against its window looser.
+const WINDOW_ALIGN: u32 = 64;
 /// Two proofs within this many blocks' work of each other are not told apart. It is the reorg
 /// limit: two chains that close are ones fork choice can still decide between, so nothing is
 /// gained by choosing here, and a smaller figure would turn away honest peers whose proof is a
@@ -328,6 +339,16 @@ fn suffix_start(epochs: &[Epoch], tip_height: u32) -> Option<u32> {
     Some(tip_height.saturating_sub(SUFFIX_BLOCKS).max(epochs.first()?.start))
 }
 
+/// The length of the averaging window of the block at `height`, and the height that a proof counts
+/// the window's work from: that of the last leaf at or before the window's start whose number is a
+/// multiple of `WINDOW_ALIGN`. `None` when the window starts below the first tree.
+fn window_start(network: &Network, epochs: &[Epoch], height: u32) -> Option<(u32, u32)> {
+    let window = NetworkUpgrade::averaging_window_for_height(network, Height(height)) as u32;
+    let first = height.checked_sub(window)?;
+    let epoch = epochs.iter().rev().find(|epoch| epoch.start <= first)?;
+    Some((window, first - (first - epoch.start) % WINDOW_ALIGN))
+}
+
 /// How many times the work of the suffix must double to reach `total`.
 fn octaves(total: u128, suffix_work: u128) -> Option<u32> {
     (0..=MAX_OCTAVES).find(|&octaves| total.div_ceil(1 << octaves) <= suffix_work)
@@ -424,40 +445,54 @@ fn write_proof(
 ) -> Option<Vec<u8>> {
     let mut out = tip_height.to_le_bytes().to_vec();
     write_opening(&mut out, tip);
+    let epochs = epochs(network, tip_height);
+    let mut windows: Vec<u32> = shown
+        .iter()
+        .map(|(height, _)| *height)
+        .chain([tip_height])
+        .filter_map(|height| Some(window_start(network, &epochs, height)?.1))
+        .collect();
+    windows.sort_unstable();
     let mut shown = shown;
-    for epoch in epochs(network, tip_height) {
+    for epoch in &epochs {
         for (first_leaf, level) in peaks(epoch.leaves) {
-            write_subtree(&mut out, &epoch, first_leaf, level, &mut shown, node)?;
+            write_subtree(&mut out, epoch, first_leaf, level, &windows, &mut shown, node)?;
         }
     }
     Some(out)
 }
 
-/// Writes a perfect subtree, and takes the blocks in it off the front of `shown`.
+/// Writes a perfect subtree, split at each height of `windows` inside it, and takes the blocks in
+/// it off the front of `shown`.
 fn write_subtree<'a>(
     out: &mut Vec<u8>,
     epoch: &Epoch,
     first_leaf: u32,
     level: u32,
+    windows: &[u32],
     shown: &mut &'a [(u32, Opening)],
     node: &impl Fn(&Epoch, u32, u32) -> Option<Node>,
 ) -> Option<()> {
-    let end = u64::from(epoch.start + first_leaf) + (1 << level);
+    let start = epoch.start + first_leaf;
+    let end = u64::from(start) + (1 << level);
     let blocks: &'a [(u32, Opening)] = *shown;
-    let Some(((_, opening), rest)) = blocks.split_first().filter(|(block, _)| u64::from(block.0) < end) else {
+    let block = blocks.split_first().filter(|(block, _)| u64::from(block.0) < end);
+    let window = windows.get(windows.partition_point(|&window| window <= start)).filter(|&&window| u64::from(window) < end);
+    if block.is_none() && window.is_none() {
         out.push(CLOSED);
         write_node(out, &node(epoch, first_leaf, level)?);
         return Some(());
-    };
+    }
     out.push(OPEN);
     if level == 0 {
+        let ((_, opening), rest) = block?;
         write_opening(out, opening);
         write_node(out, &node(epoch, first_leaf, 0)?);
         *shown = rest;
         return Some(());
     }
-    write_subtree(out, epoch, first_leaf, level - 1, shown, node)?;
-    write_subtree(out, epoch, first_leaf + (1 << (level - 1)), level - 1, shown, node)
+    write_subtree(out, epoch, first_leaf, level - 1, windows, shown, node)?;
+    write_subtree(out, epoch, first_leaf + (1 << (level - 1)), level - 1, windows, shown, node)
 }
 
 /// What the prover keeps between proofs.
@@ -720,7 +755,7 @@ pub fn verify(network: &Network, body: &[u8]) -> Result<Option<Verified>, &'stat
 
     let epochs = epochs(network, tip_height);
     let suffix_start = suffix_start(&epochs, tip_height).ok_or("no history tree below the tip")?;
-    let mut trees = TreeReader { network, reader, roots: Vec::new(), work_below: 0, shown: Vec::new() };
+    let mut trees = TreeReader { network, reader, roots: Vec::new(), work_below: 0, works_before: Vec::new(), shown: Vec::new() };
     for epoch in &epochs {
         let mut bag: Option<Node> = None;
         for (first_leaf, level) in peaks(epoch.leaves) {
@@ -731,7 +766,7 @@ pub fn verify(network: &Network, body: &[u8]) -> Result<Option<Verified>, &'stat
         trees.work_below += root.work();
         trees.roots.push(root);
     }
-    let TreeReader { reader, roots, work_below: work, shown, .. } = trees;
+    let TreeReader { reader, roots, work_below: work, works_before, shown, .. } = trees;
     if !reader.0.is_empty() {
         return Err(MALFORMED);
     }
@@ -762,11 +797,26 @@ pub fn verify(network: &Network, body: &[u8]) -> Result<Option<Verified>, &'stat
     if wanted.contains(&false) {
         return Err("a block is shown that was not sampled");
     }
+
+    let tip_work = tip.header.difficulty_threshold.to_work().ok_or("bad header difficulty")?.as_u128();
+    for (height, work_before, work) in shown.iter().map(|block| (block.height, block.work_before, block.work)).chain([(tip_height, work, tip_work)]) {
+        let Some((window, start)) = window_start(network, &epochs, height) else {
+            continue;
+        };
+        let start_at = works_before.binary_search_by_key(&start, |&(height, _)| height).map_err(|_| "the work of a difficulty window is not shown")?;
+        // Works and compact targets are rounded down. One more for each block outweighs the first
+        // rounding, and one percent less the second.
+        let window_work = work_before - works_before[start_at].1 + u128::from(height - start);
+        let least_percent = (100 - POW_MAX_ADJUST_UP_PERCENT - 1) as u128;
+        if work.saturating_mul(u128::from(window) * least_percent) > window_work.saturating_mul(100) {
+            return Err("a block has more work than the difficulty adjustment allows it");
+        }
+    }
+
     if !shown.par_iter().all(|block| proof_of_work_is_valid(network, &block.header)) {
         return Err("a sampled header has no valid proof of work");
     }
 
-    let tip_work = tip.header.difficulty_threshold.to_work().ok_or("bad header difficulty")?.as_u128();
     let shown = shown.iter().map(|block| (block.height, block.hash)).chain([(tip_height, tip_hash)]).collect();
     Ok(Some(Verified { tip_height, tip_hash, tip_work, work, shown }))
 }
@@ -789,6 +839,8 @@ struct TreeReader<'a> {
     roots: Vec<Node>,
     /// The work of those trees.
     work_below: u128,
+    /// The first height of each subtree read so far, and the work of all blocks before it.
+    works_before: Vec<(u32, u128)>,
     /// The blocks shown so far.
     shown: Vec<Shown>,
 }
@@ -797,17 +849,14 @@ impl TreeReader<'_> {
     /// Reads the perfect subtree of `epoch`'s tree at `level` that starts at `first_leaf`. `bag` is
     /// the root of the tree of the leaves before it.
     fn subtree(&mut self, epoch: &Epoch, first_leaf: u32, level: u32, bag: Option<&Node>) -> Result<Node, &'static str> {
+        self.works_before.push((epoch.start + first_leaf, self.work_below + bag.map_or(0, Node::work)));
         let node = match self.reader.u8() {
             Some(CLOSED) => self.reader.node(epoch.upgrade).ok_or(MALFORMED)?,
             Some(OPEN) if level == 0 => self.leaf(epoch, first_leaf, bag)?,
             Some(OPEN) => {
-                let shown_before = self.shown.len();
                 let left = self.subtree(epoch, first_leaf, level - 1, bag)?;
                 let bag = append(bag, &left).ok_or(MALFORMED)?;
                 let right = self.subtree(epoch, first_leaf + (1 << (level - 1)), level - 1, Some(&bag))?;
-                if self.shown.len() == shown_before {
-                    return Err("a subtree is open that shows no block");
-                }
                 left.combine(&right).ok_or(MALFORMED)?
             }
             _ => return Err(MALFORMED),
@@ -1758,6 +1807,8 @@ mod tests {
         LeafTime,
         LeafHash,
         Commitment,
+        /// More work than the difficulty adjustment allows.
+        Difficulty,
     }
 
     impl FakeChain {
@@ -1820,7 +1871,8 @@ mod tests {
                     let count = U256::from(last.len());
                     let mean = last.iter().fold(U256::zero(), |sum, &target| sum + target / count);
                     let percent: u32 = if trend == 0 { rng.random_range(84..=132) } else { trend };
-                    (mean / U256::from(100) * U256::from(percent)).clamp(hardest, easiest)
+                    let honest = (mean / U256::from(100) * U256::from(percent)).clamp(hardest, easiest);
+                    if lie == Some(Lie::Difficulty) { mean >> 12 } else { honest }
                 };
                 header.difficulty_threshold = ExpandedDifficulty::from(target).to_compact();
                 targets.push(header.difficulty_threshold.to_expanded().unwrap().into());
@@ -1867,7 +1919,7 @@ mod tests {
                     Some(Lie::LeafWork) => v1.subtree_total_work = (work + 1).into(),
                     Some(Lie::LeafTime) => v1.end_time += 1,
                     Some(Lie::LeafHash) => v1.subtree_commitment[0] ^= 1,
-                    Some(Lie::Commitment) | None => {}
+                    Some(Lie::Commitment | Lie::Difficulty) | None => {}
                 }
                 let leaf = match tree_version(upgrade).unwrap() {
                     1 => Node::V1(v1),
@@ -1917,7 +1969,8 @@ mod tests {
     ///
     /// - An honest chain's proof verifies, and states the chain's work.
     /// - Changing, adding or removing bytes breaks it, unless that names another tip.
-    /// - A lie about a block is refused exactly if the proof shows the block.
+    /// - A lie about a block is refused exactly if the proof shows the block. One about its
+    ///   difficulty needs an averaging window to be refused by.
     /// - A run of invented blocks that makes up half of the work after some block is shown.
     ///
     /// Regtest does not check proof of work, so `a_proof_of_mainnet_blocks_verifies` covers it.
@@ -1938,9 +1991,9 @@ mod tests {
             let longest = 1u32 << rng.random_range(2..13);
             let tip = rng.random_range(2..=longest);
             let lie = rng.random_bool(0.5).then(|| {
-                let lie = [Lie::LeafWork, Lie::LeafTime, Lie::LeafHash, Lie::Commitment][rng.random_range(0..4)];
+                let lie = [Lie::LeafWork, Lie::LeafTime, Lie::LeafHash, Lie::Commitment, Lie::Difficulty][rng.random_range(0..5)];
                 // The tip has no leaf yet.
-                let last = if lie == Lie::Commitment { tip } else { tip - 1 };
+                let last = if matches!(lie, Lie::Commitment | Lie::Difficulty) { tip } else { tip - 1 };
                 let first = if rng.random_bool(0.5) { last.saturating_sub(SUFFIX_BLOCKS).max(1) } else { 1 };
                 (rng.random_range(first..=last), lie)
             });
@@ -1952,8 +2005,10 @@ mod tests {
 
             if let Some((height, lie)) = lie {
                 let shown = height == tip || heights.contains(&height);
-                assert_eq!(verified.is_err(), shown, "{:?}: {context}", verified.err());
-                saw(format!("{lie:?} {}", if shown { "shown" } else { "passed over" }));
+                let has_window = height as usize > NetworkUpgrade::averaging_window_for_height(&chain.network, Height(height));
+                let refused = shown && (lie != Lie::Difficulty || has_window);
+                assert_eq!(verified.is_err(), refused, "{:?}: {context}", verified.err());
+                saw(format!("{lie:?} {}", if refused { "refused" } else { "passed over" }));
                 continue;
             }
 
@@ -2013,7 +2068,7 @@ mod tests {
         }
 
         eprintln!("{counts:?}");
-        for case in ["true, all blocks shown", "true, sampled", "LeafWork shown", "LeafTime shown", "LeafHash shown", "Commitment shown", "another tip", "invented into the suffix", "invented below the suffix"] {
+        for case in ["true, all blocks shown", "true, sampled", "LeafWork refused", "LeafTime refused", "LeafHash refused", "Commitment refused", "Difficulty refused", "another tip", "invented into the suffix", "invented below the suffix"] {
             assert!(counts.get(case).copied().unwrap_or(0) >= 5, "seed {seed}: only {:?} cases {case}", counts.get(case));
         }
     }

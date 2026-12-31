@@ -530,6 +530,16 @@ and the offset is then
 
 $$\Lambda - 1 - \left\lfloor \frac{\Lambda \cdot s}{2^{64 + i}} \right\rfloor.$$
 
+### Difficulty windows
+
+A proof also shows how the work of a block compares with the work before it. Let $h ⦂ \mathbb{N}$ be
+the height of the tip or of a block shown, and let $w ⦂ \mathbb{N}$ be the number of blocks whose
+targets the difficulty adjustment averages at that height. If the block at height $h - w$ is in one
+of the trees, let $p ⦂ \mathbb{N}$ be the number of its leaf, counting from 0 in its tree. The
+*window start* of $h$ is the height of leaf $\mathsf{PROOF\_WINDOW\_ALIGN} \cdot
+\lfloor p / \mathsf{PROOF\_WINDOW\_ALIGN} \rfloor$ of the same tree. Otherwise $h$ has no window
+start.
+
 ### Proof request and proof
 
 A proof request (type byte 0x45) has no body. A node that receives one answers with a proof message
@@ -563,7 +573,8 @@ leaves. A *subtree* is one byte and then,
 - if the byte is 1 and the subtree is larger, its left half and its right half follow, each a
   subtree.
 
-A subtree is closed exactly if no block in it is shown.
+A prover MUST open a subtree if a block in it is shown, or if a window start of the tip or of a block
+shown is in it and is not its first block. It SHOULD close every other subtree.
 
 ### Verification
 
@@ -576,7 +587,12 @@ A verifier folds the nodes of the proof into the roots of the trees. It accepts 
   header;
 - the header of each block shown commits to the blocks before it: the root of its tree before its
   leaf, or, for the first block of a tree, the root of the tree before it;
-- the blocks shown are exactly those that the claim selects; and
+- the blocks shown are exactly those that the claim selects;
+- for the tip and each block shown that has a window start, a subtree of the proof begins at the
+  window start, and $\Lambda_h \cdot w \cdot 83 \leq 100 \cdot (\Lambda_w + n)$, where
+  $\Lambda_h ⦂ \mathbb{N}$ is the work of the block, $n ⦂ \mathbb{N}$ is the number of blocks from
+  the window start to the block before it, and $\Lambda_w ⦂ \mathbb{N}$ is the work of those blocks;
+  and
 - the header of each block shown has valid proof of work.
 
 A verifier MUST reject a node with a work of $2^{112}$ or more, a transaction count of $2^{48}$ or
@@ -588,8 +604,9 @@ and of whose claimed work after that block less than half was mined, is accepted
 most $2^{-\mathsf{PROOF\_SECURITY\_BITS}}$ for each tip that its maker mines (see [Rationale for
 proofs of chain work](#rationale-for-proofs-of-chain-work)).
 
-The difficulty adjustment of the blocks shown is not checked. The proof only chooses where block
-downloads start and tells a node whether it is too far behind its peers to mine. A proven lead keeps
+The window check bounds the difficulty of the tip and of the blocks shown. It does not check their
+timestamps or their exact targets, and it says nothing of the blocks that are not shown. The proof
+only chooses where block downloads start and tells a node whether it is too far behind its peers to mine. A proven lead keeps
 a node from mining only while blocks of the proven chain keep arriving. A proof never makes a block
 valid: every block is validated fully when it arrives, and a peer whose proof does not verify, or
 whose blocks do not, is dropped.
@@ -700,6 +717,7 @@ TODO: Does NewNet replace the Zcash peer-to-peer protocol on Mainnet, or do the 
 | $\mathsf{PROOF\_SUFFIX\_BLOCKS} ⦂ \mathbb{N}$ | 128 | TODO |
 | $\mathsf{PROOF\_MIN\_SAMPLES} ⦂ \mathbb{N}$ | 256 | TODO |
 | $\mathsf{PROOF\_MAX\_OCTAVES} ⦂ \mathbb{N}$ | 32 | TODO |
+| $\mathsf{PROOF\_WINDOW\_ALIGN} ⦂ \mathbb{N}$ | 64 | TODO |
 
 $\mathsf{SLACK\_BLOCKS} ⦂ \mathbb{N}$ is the reorganization limit that Zcash nodes enforce.
 $\mathsf{MAX\_PROPOSAL\_SIZE}$ is the constant of the same name in Crosslink: BFT Protocol
@@ -758,15 +776,28 @@ A forger that mined more than half of the work it claims has better odds: at $k 
 which three quarters were mined passes one try in about $2^{34}$, and one of which nine tenths were
 mined about one in $2^{12}$. Such a forger has done most of the work, and gains at most the rest.
 
-For 1,000,000 blocks of equal work, $k = 13$ and $m = 721$, and a proof is about 2.8 megabytes. For
-3,500,000 blocks, $k = 15$, $m = 832$, and a proof is about 3.4 megabytes. A proof outgrows
-$\mathsf{MAX\_MESSAGE\_SIZE}$ at about 16,000,000 blocks.
+For 1,000,000 blocks of equal work, $k = 13$ and $m = 721$, and a proof is about 2.9 megabytes. For
+3,500,000 blocks, $k = 15$, $m = 832$, and a proof is about 3.5 megabytes. A proof outgrows
+$\mathsf{MAX\_MESSAGE\_SIZE}$ at about 11,000,000 blocks.
 
-The proof does not check difficulty adjustment: a miner with a third of the honest hash power that
-put all its work into one block of very high declared difficulty would show more work than the honest
-chain about 28% of the time [^FlyClient]. A forged proof only delays a node's downloads from honest
-peers until the honest chain outgrows the claim, and its mining for as long as one block may take to
-download.
+A miner that may declare any difficulty has a second way to win. With a third of the honest hash
+power, and all its work put into one block of very high declared difficulty, it would show more work
+than the honest chain about 28% of the time [^FlyClient]. The window check takes most of that luck
+away. The difficulty adjustment gives a block a target of at least 84% of the mean target of its
+averaging window. The mean of inverses is at least the inverse of the mean, so the block's work is at
+most $\tfrac{100}{84}$ of the mean work in the window. The check uses 83 and the added $n$ to allow
+for rounding in targets and works, and starts the window up to $\mathsf{PROOF\_WINDOW\_ALIGN} - 1$
+blocks early so that windows share the nodes they are read from. With a window of 102 blocks, a block
+then weighs at most about twice the mean of those before it, so a forger with a third of the hash
+power has to be lucky over many blocks at once. By a rough estimate its chance falls below one in a
+thousand.
+
+Three limits remain. Timestamps are not checked, so a forger can raise the difficulty as fast as the
+adjustment ever may, whatever its blocks' times say. A block that breaks the window check is found
+only if it is sampled, which is likely in proportion to its work. And a forger that mined at least
+half of the work it claims since its fork point may pass. A forged proof only delays a node's
+downloads from honest peers until the honest chain outgrows the claim, and its mining for as long as
+one block may take to download.
 
 ## Rationale for decided TFCs travelling as data
 
