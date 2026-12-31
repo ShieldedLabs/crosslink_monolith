@@ -709,6 +709,15 @@ impl StartCmd {
 
         info!("opening database, this may take a few minutes");
 
+        if config.state.disable_shipped_slashforks {
+            warn!(
+                "state.disable_shipped_slashforks is set: this node ignores the {} slash fork(s) \
+                 built into this release and applies only those in state.slashforks. Nodes that \
+                 apply a slash fork this node ignores follow a different chain",
+                zebra_chain::parameters::shipped_slashforks().len(),
+            );
+        }
+
         // `config.state` carries the slashfork schedule (see ZebradConfig::resolve_slashforks),
         // so the state service and BFT, which new_network::sync runs, apply the same rules.
         let state_config = config.state.clone();

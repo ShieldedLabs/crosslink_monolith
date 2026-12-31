@@ -105,6 +105,9 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   [#457](https://github.com/ShieldedLabs/crosslink_monolith/issues/457)).
 - `state.slashforks` takes only finalizer identities, each as 64 hex characters, in
   `terminated_finalizers`. `state.network_checkpoint` is unset by default.
+- `crosslink.disable_shipped_slashforks` is now `state.disable_shipped_slashforks`. It makes a node
+  ignore the slash forks built into a release, and is off by default. Operators who choose
+  differently about a built-in slash fork end up on different chains.
 - A finalizer's record of what its key signed is `tenderlink.img` and `tenderlink.journal`, beside the
   seed, so deleting or rebuilding the state keeps it. A running node holds `tenderlink.lock` beside
   them locked, so two nodes cannot sign from one image. After an `import-chain`, tenderlink starts

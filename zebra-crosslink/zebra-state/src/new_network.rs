@@ -87,8 +87,6 @@ const PACKET_TYPE_CROSSLINK_FIRST:   u8 = 0x40;
 const PACKET_TYPE_BFT_STATUS:        u8 = 0x40;
 const PACKET_TYPE_BFT_REQ:           u8 = 0x41;
 const PACKET_TYPE_BFT_DECISIONS:     u8 = 0x42;
-const PACKET_TYPE_FLY_TIP_REQ:       u8 = 0x43;
-const PACKET_TYPE_FLY_TIP:           u8 = 0x44;
 const PACKET_TYPE_FLY_PROOF_REQ:     u8 = 0x45;
 const PACKET_TYPE_FLY_PROOF:         u8 = 0x46;
 const PACKET_TYPE_CERT_PROOF_REQ:    u8 = 0x47;
@@ -169,8 +167,6 @@ const PACKET_TYPE_NAMES: [&str; 256] = {
     names[PACKET_TYPE_BFT_STATUS        as usize] = "BFT_STATUS";
     names[PACKET_TYPE_BFT_REQ           as usize] = "BFT_REQ";
     names[PACKET_TYPE_BFT_DECISIONS     as usize] = "BFT_DECISIONS";
-    names[PACKET_TYPE_FLY_TIP_REQ       as usize] = "FLY_TIP_REQ";
-    names[PACKET_TYPE_FLY_TIP           as usize] = "FLY_TIP";
     names[PACKET_TYPE_FLY_PROOF_REQ     as usize] = "FLY_PROOF_REQ";
     names[PACKET_TYPE_FLY_PROOF         as usize] = "FLY_PROOF";
     names[PACKET_TYPE_CERT_PROOF_REQ    as usize] = "CERT_PROOF_REQ";
@@ -2736,6 +2732,7 @@ pub fn sync(
     let mut bulk_packets_to_send: Vec<(ConnectionKey, Vec<u8>)> = Vec::new();
     let mut fly_peers: HashMap<ConnectionKey, flyclient::PeerState> = HashMap::new();
     let fly_nodes = flyclient::NodeCache::default();
+    let fly_thread = flyclient::ProofThread::start(read_state.network().clone(), PACKET_TYPE_FLY_PROOF);
     // Our finalized height and best tip, and what our chain weighs there.
     let mut fly_our_work: (u32, Option<(Height, Hash)>, Option<flyclient::OurWork>) = (u32::MAX, None, None);
     let mut fly_lead_watch = flyclient::LeadWatch::default();
@@ -3323,6 +3320,40 @@ pub fn sync(
             }
         }}
 
+        for (connection_key, done) in fly_thread.done() {
+            let Some(address) = current_connections.iter().map(|(address, _)| address).find(|address| address.connection_key() == connection_key).cloned() else {
+                continue;
+            };
+            let (result, received_at, bytes, ms) = match done {
+                flyclient::Done::Packet(packet) => {
+                    bulk_packets_to_send.push((connection_key, packet));
+                    continue;
+                }
+                flyclient::Done::Verified { result, received_at, bytes, ms } => (result, received_at, bytes, ms),
+            };
+            let fly_peer = fly_peers.entry(connection_key).or_default();
+            match result.map(|verified| fly_peer.on_verified(verified, received_at)) {
+                Ok(Some((proven, shown))) => {
+                    tracing::info!(name: "flyclient.proven", peer = ?address, tip_height = proven.tip_height, work = proven.work, bytes, ms);
+                    if let Some(fork_height) = flyclient::fork_below_finality(&block_writer.finalized_state.db, &shown) {
+                        let heavier = flyclient::outweighs_ours(fly_our_work.2.and_then(|ours| ours.total), &proven);
+                        fly_peer.disown();
+                        fly_peer.fork = Some(flyclient::Fork { height: fork_height, heavier });
+                        if heavier {
+                            tracing::error!(name: "flyclient.heavier_fork", peer = ?address, fork_height, tip_height = proven.tip_height, work = proven.work,
+                                "a peer proved a chain with more work than ours that leaves ours below our finalized tip; this node cannot follow it");
+                        }
+                    }
+                    dl_init_wanted = true;
+                }
+                Ok(None) => {}
+                Err(reason) => {
+                    kill_peer(&mut current_connections, &mut peer_manager, &mut synthetic_peers, &address, format!("FLY_PROOF refused: {reason}"));
+                    dbg_panic!();
+                }
+            }
+        }
+
         // Discard statuses of disconnected peers
         peers.retain(|connection_key, _| current_connections.iter().any(|(addr, _)| addr.connection_key() == *connection_key));
         fly_peers.retain(|connection_key, _| peers.contains_key(connection_key));
@@ -3443,7 +3474,7 @@ pub fn sync(
                 let our_tip_height = near_tip_chains.tip_height().unwrap_or(our_finalized_height);
                 for (key, view) in &views {
                     if fly_peers.entry(*key).or_default().ask(view, our_tip_height, our_finalized_height, std::time::Instant::now()) {
-                        packets_to_send.push((*key, vec![PACKET_TYPE_FLY_TIP_REQ]));
+                        packets_to_send.push((*key, vec![PACKET_TYPE_FLY_PROOF_REQ]));
                     }
                 }
                 let states: Vec<(Option<&flyclient::PeerState>, flyclient::PeerView)> = views.iter().map(|(key, view)| (fly_peers.get(key), *view)).collect();
@@ -4627,56 +4658,18 @@ pub fn sync(
                 if tx_bridge.is_some() {
                     tx_outs.extend(tx_state.on_mempool_req(connection_key, clock()));
                 }
-            } else if packet_type == PACKET_TYPE_FLY_TIP_REQ {
+            } else if packet_type == PACKET_TYPE_FLY_PROOF_REQ {
                 if !msg.is_empty() {
-                    kill!("Malformed FLY_TIP_REQ");
+                    kill!("Malformed FLY_PROOF_REQ");
                     continue 'process_packets;
                 }
-                packets_to_send.push((connection_key, flyclient::serve_tip(&block_writer.finalized_state.db, &block_writer.non_finalized_state, &fly_nodes, PACKET_TYPE_FLY_TIP)));
-
-            } else if packet_type == PACKET_TYPE_FLY_PROOF_REQ {
                 if fly_peers.entry(connection_key).or_default().serve(std::time::Instant::now()) {
-                    let Some(packet) = some_or_kill!(flyclient::serve_proof(&block_writer.finalized_state.db, &block_writer.non_finalized_state, &fly_nodes, PACKET_TYPE_FLY_PROOF, msg), "Malformed FLY_PROOF_REQ") else {
-                        continue 'process_packets;
-                    };
-                    bulk_packets_to_send.push((connection_key, packet));
-                }
-
-            } else if packet_type == PACKET_TYPE_FLY_TIP {
-                let uniform = || rand::RngExt::random::<f64>(&mut rand::rng());
-                let our_tip_height = block_writer.non_finalized_state.best_tip().map(|(height, _)| height)
-                    .or_else(|| block_writer.finalized_state.db.finalized_tip_height()).map_or(0, |height| height.0);
-                match fly_peers.entry(connection_key).or_default().on_tip(&read_state.network(), our_tip_height, fly_our_work.2.as_ref(), PACKET_TYPE_FLY_PROOF_REQ, msg, uniform) {
-                    Ok(Some(packet)) => packets_to_send.push((connection_key, packet)),
-                    Ok(None) => {}
-                    Err(reason) => {
-                        kill!("{reason}");
-                        continue 'process_packets;
-                    }
+                    fly_thread.serve(connection_key, &block_writer.finalized_state.db, &block_writer.non_finalized_state);
                 }
 
             } else if packet_type == PACKET_TYPE_FLY_PROOF {
-                // @Speed: Verified here on the sync loop: one Equihash check per sample.
-                match fly_peers.entry(connection_key).or_default().on_proof(&read_state.network(), msg, zebra_debug_time::now_unix_time()) {
-                    Ok(Some((proven, shown))) => {
-                        tracing::info!(name: "flyclient.proven", peer = ?connection_address, tip_height = proven.tip_height, work = proven.work, bytes = msg.len());
-                        if let Some(fork_height) = flyclient::fork_below_finality(&block_writer.finalized_state.db, &shown) {
-                            let heavier = flyclient::outweighs_ours(fly_our_work.2.and_then(|ours| ours.total), &proven);
-                            let fly_peer = fly_peers.entry(connection_key).or_default();
-                            fly_peer.disown();
-                            fly_peer.fork = Some(flyclient::Fork { height: fork_height, heavier });
-                            if heavier {
-                                tracing::error!(name: "flyclient.heavier_fork", peer = ?connection_address, fork_height, tip_height = proven.tip_height, work = proven.work,
-                                    "a peer proved a chain with more work than ours that leaves ours below our finalized tip; this node cannot follow it");
-                            }
-                        }
-                        dl_init_wanted = true;
-                    }
-                    Ok(None) => {}
-                    Err(reason) => {
-                        kill!("FLY_PROOF refused: {reason}");
-                        continue 'process_packets;
-                    }
+                if fly_peers.entry(connection_key).or_default().take_proof() {
+                    fly_thread.verify(connection_key, msg, zebra_debug_time::now_unix_time());
                 }
 
             } else if packet_type == PACKET_TYPE_CERT_PROOF_REQ || packet_type == PACKET_TYPE_CERT_LINES_REQ {

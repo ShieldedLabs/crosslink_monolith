@@ -16,7 +16,7 @@ use crate::components::With;
 
 /// Namespace shared by the chain cache and the default durable seed location.
 // A build uses the same chain name for both locations.
-pub(crate) const CHAIN_DIRECTORY: &str = "crosslink_nightly_20270103"; // @Nightly
+pub(crate) const CHAIN_DIRECTORY: &str = "crosslink_nightly_20270104"; // @Nightly
 // pub(crate) const CHAIN_DIRECTORY: &str = "crosslink_featurenet_20261001"; // @Featurenet
 
 /// Centralized, case-insensitive suffix-based deny-list to ban setting config fields with
@@ -347,11 +347,16 @@ impl ZebradConfig {
     /// `export-chain` cannot apply different rules.
     ///
     /// Building the schedule panics on conflicting/interleaving rules, so a bad config is
-    /// rejected at load time.
+    /// rejected at load time. `state.disable_shipped_slashforks` leaves out the shipped rules.
     pub fn resolve_slashforks(&mut self) {
         use zebra_chain::parameters::SlashForkSchedule;
 
-        let schedule = SlashForkSchedule::new(self.state.slashforks.clone());
+        let user_slashforks = self.state.slashforks.clone();
+        let schedule = if self.state.disable_shipped_slashforks {
+            SlashForkSchedule::new_without_shipped(user_slashforks)
+        } else {
+            SlashForkSchedule::new(user_slashforks)
+        };
         self.state.slashforks = schedule.rules().to_vec();
         self.state.slashfork_schedule = std::sync::Arc::new(schedule);
     }
@@ -365,9 +370,13 @@ impl ZebradConfig {
 
         Self {
             state: zebra_state::config::Config {
-                // Configure pqIK3 bootstrap addresses after the seed nodes publish
-                // their new identities. Legacy Noise keys cannot be reused.
-                network_initial_peers: vec![],
+                // Nightly builds reach the nightly nodes and use the nightly network magic below: a
+                // build uses either every @Nightly line or every @Featurenet line.
+                network_initial_peers: vec![
+                    "[::ffff:95.179.185.109]:12001:ibsdmsFQ:yQqhaALi8TTaJjc5w98gzbSvjypTkDB1FWf0MR1FHj4".to_owned(), // @Nightly
+                    "[::ffff:45.76.22.55]:12001:ibsdmsFQ:gKxFTUVJQQbLCvCK6zJnyt3On2byKGRcGZv2_6ewDPg".to_owned(), // @Nightly
+                    "[::ffff:167.179.76.133]:12001:ibsdmsFQ:XLI7GvI2sG3H6jba1LwbsKKZo7warteH5oGe0j1XBCY".to_owned(), // @Nightly
+                ],
                 ..Default::default()
             },
 

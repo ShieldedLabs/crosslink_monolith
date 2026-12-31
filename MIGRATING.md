@@ -4,9 +4,10 @@
 
 Crosslink node, wallet, and visualizer STP endpoints now use pqIK3. Reuse your
 identity seed, but re-export addresses and wallet control keys: the public identities
-change, and editing the selector on a Noise address does not convert it. Configure
-`state.network_initial_peers` with fresh pqIK3 seed-node addresses; there are no
-built-in PQ bootstrap peers until the operators supply their new addresses.
+change, and editing the selector on a Noise address does not convert it. A Nightly
+build has its three pqIK3 seed-node addresses built in. A featurenet build has none
+until the v24 seed nodes start: until then, configure `state.network_initial_peers`
+with fresh pqIK3 seed-node addresses.
 
 
 - **What this is:** a list of everything that tooling and nodes built against branch `main` have to change to work with branch `dev`, which is to be deployed onto `main` as a featurenet. It is written for operators and for a coding agent that has a checkout of this repository. Unless a line says otherwise, heights, names and peers are those of a featurenet build, which has the `// @Featurenet` lines of the source active. See [Which network a build joins](#which-network-a-build-joins).
@@ -151,8 +152,8 @@ The source holds two sets of constants on adjacent lines marked `// @Nightly` an
 
 | Item | Old featurenet (`main`) | New featurenet | Nightly | Where in the repo |
 |---|---|---|---|---|
-| Network magic | `ClT1` | `ClT2` | `CNi9` (`CNi1` on `main`) | `CROSSLINK_FEATURENET` and `CROSSLINK_NIGHTLYNET` in `zebra-crosslink/zebra-chain/src/parameters/constants.rs` |
-| Chain directory name | `crosslink_featurenet_20261001` | `crosslink_featurenet_<launch date>`. The launch date is not decided yet. It will be written as eight digits: year, month, day. | `crosslink_nightly_20270103` | `CHAIN_DIRECTORY` in `zebra-crosslink/zebrad/src/config.rs` |
+| Network magic | `ClT1` | `ClT2` | `CNiA` (`CNi1` on `main`) | `CROSSLINK_FEATURENET` and `CROSSLINK_NIGHTLYNET` in `zebra-crosslink/zebra-chain/src/parameters/constants.rs` |
+| Chain directory name | `crosslink_featurenet_20261001` | `crosslink_featurenet_<launch date>`. The launch date is not decided yet. It will be written as eight digits: year, month, day. | `crosslink_nightly_20270104` | `CHAIN_DIRECTORY` in `zebra-crosslink/zebrad/src/config.rs` |
 | Chain directory name in the wallet app | | the same as the node's | the same as the node's | `NODE_CHAIN_DIRECTORY` in `crosslink-wallet/src/wallet/config.rs` |
 | Old chain directory that the node imports from | `crosslink_featurenet_20260929_staking3d` | none (`OLD_CHAIN_DIRECTORY` deleted) | none | `zebra-crosslink/zebrad/src/config.rs` |
 
@@ -301,7 +302,7 @@ Old definitions: `zebra-crosslink/zebra-crosslink/src/lib.rs` (main), module `co
 | `crosslink.lightwallet_server_listen_addr` | `lightwalletd.listen_addr` | Move the value. |
 | `crosslink.lightwallet_server_ready_port` | `lightwalletd.ready_port` | Move the value. |
 | `crosslink.slashforks`, alias `crosslink.hardforks` | `state.slashforks` | Delete every rule made for the old chain. The new chain starts with none. See [Slash fork entries](#slash-fork-entries). |
-| `crosslink.disable_shipped_slashforks`, alias `crosslink.disable_shipped_hardforks` | deleted | Delete it. The shipped list is empty. |
+| `crosslink.disable_shipped_slashforks`, alias `crosslink.disable_shipped_hardforks` | `state.disable_shipped_slashforks` | Move the value. See [Slash fork entries](#slash-fork-entries). |
 | `network.network = "Testnet"` | deleted, for the built-in network | Delete the line. It is ignored when an old table is beside it; alone it stops the node from starting. See [Which network a build joins](#which-network-a-build-joins). |
 | `[network.testnet_parameters]` (whole table) | deleted, for the built-in network | Delete the table and its sub-tables. One with a Crosslink magic is ignored with a warning. The rows below that name it are for a network that needs the table. |
 | `network.initial_testnet_peers`, `state.network_initial_peers` | same names, with built-in defaults | Delete both to use the built-in peers. |
@@ -322,6 +323,7 @@ Old definitions: `zebra-crosslink/zebra-crosslink/src/lib.rs` (main), module `co
 | `state.explicit_bft_intent_counter` | Counter that selects the finalizer address's intent secret | searched for by the node |
 | `state.bft_payload_mode` | How a proposal's body travels: `"inline"`, `"outlined"` or `"merkle:<32768..1048576>"`. All finalizers of a network must use the same one. | `"inline"` |
 | `state.slashforks` | Array of slash forks. See below. | empty |
+| `state.disable_shipped_slashforks` | Ignore the slash forks built into the release. See below. | `false`: they apply |
 | `lightwalletd.public` | Serve light wallets that are not on this machine | off |
 | `lightwalletd.listen_addr` | Address of the light wallet server | port of `network.listen_addr` + 10001 |
 | `lightwalletd.ready_port` | Readiness port | port of `network.listen_addr` + 10000 |
@@ -344,6 +346,17 @@ Where: `zebra-crosslink/zebra-state/src/config.rs`, `zebra-crosslink/zebrad/src/
 ### Slash fork entries
 
 A slash fork terminates finalizers by operator decision and burns bonds delegated to them. Every node of a network must have the same list.
+
+A release can have slash forks built in. They apply together with the ones in `state.slashforks`. To refuse them, set this in `zebrad.toml`:
+
+```toml
+[state]
+disable_shipped_slashforks = true
+```
+
+The node then ignores every built-in slash fork and applies only the ones in `state.slashforks`. To refuse one and keep the others, copy the others there. The node logs a warning at each start while the setting is on.
+
+**Risk:** operators who choose differently end up on different chains. From a slash fork's BFT height, the two sides reject each other's votes. From its activation height, they disagree about which bonds are burned. Choose before either height. To change the setting after your node has passed the activation height, stop it, delete its chain database and sync again. Keep `secret.seed` and every `tenderlink.*` file beside it.
 
 A rule belongs to one chain. Delete the rule that `v23` operators added for the old chain, with `pow_activation_height` 311,040: the new chain starts from genesis with new finalizer identities. If the rule is moved to `[[state.slashforks]]`, the node refuses to start, because 311,040 is not a multiple of 24,192. A rule made for the new chain goes in `[[state.slashforks]]`:
 
@@ -680,7 +693,7 @@ An ordinary node operator changes only the config. This section is for crawlers,
 | Item | Old | New | Where in the repo |
 |---|---|---|---|
 | STP application ID | one value for every network, `MAGIC2_APP_CROSSLINK` | `MAGIC2_APP_CROSSLINK ^ (network magic as u32 LE, widened to u64)` | `application_id()` in `tenderlink/src/transport.rs` |
-| Peer address suffix | `-fCmrBqp` | same | |
+| Peer address suffix | `-fCmrBqp` | `ibsdmsFQ` (pqIK3). An address with the old suffix is refused and cannot be converted by editing it. | `zebra-crosslink/peer-networking/src/discovery.rs` |
 | `PROTOCOL_VERSION` of peer packets | 1 | 1 | `zebra-crosslink/peer-networking/src/protocol.rs` |
 | Capability `1<<1` (`CAPABILITY_BFT_VALID_ROUND`) | sent | deleted | same file |
 | Capability `1<<3` (`CAPABILITY_CERTIFICATE_PROOFS`) | | sent: the node reads messages 0x47, 0x49, 0x4B and 0x4D | same file |

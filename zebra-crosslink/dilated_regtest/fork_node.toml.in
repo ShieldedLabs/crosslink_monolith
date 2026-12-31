@@ -45,6 +45,7 @@ delete_old_database = true
 ephemeral = false
 seed_file = "@OUT@/fork@N@.id/secret.seed"
 bft_public_address = "127.0.0.1:123@SLOT@@N@"
+disable_shipped_slashforks = true
 network_identity_seed_string = "@SEED@"
 network_local_port = 12@SLOT@0@N@
 network_initial_peers = [@PEERS@]

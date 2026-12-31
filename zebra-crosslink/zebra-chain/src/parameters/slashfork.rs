@@ -32,7 +32,8 @@ pub fn shipped_slashforks() -> Vec<SlashForkConfig> {
 /// The canonical, ordered set of slashfork rules in effect for a node.
 ///
 /// Built once via [`SlashForkSchedule::new`] from the user-configured rules merged
-/// with [`shipped_slashforks`]. The contained rules are sorted by
+/// with [`shipped_slashforks`], or via [`SlashForkSchedule::new_without_shipped`] from
+/// the user-configured rules alone. The contained rules are sorted by
 /// `pow_activation_height` and each rule's `terminated_finalizers` list is sorted,
 /// so the schedule is canonical and ready to be committed to by hash. Because the
 /// rules are height-sorted, lookups binary-search.
@@ -123,6 +124,13 @@ impl SlashForkSchedule {
     ///   which the user rules may restate exactly and then extend).
     pub fn new(user_slashforks: Vec<SlashForkConfig>) -> Self {
         Self::merge(user_slashforks, shipped_slashforks())
+    }
+
+    /// Like [`SlashForkSchedule::new`], but ignores the rules shipped in the executable: the
+    /// schedule is built from `user_slashforks` alone, with the same validation. For operators who
+    /// set `state.disable_shipped_slashforks`.
+    pub fn new_without_shipped(user_slashforks: Vec<SlashForkConfig>) -> Self {
+        Self::merge(user_slashforks, Vec::new())
     }
 
     fn merge(user_slashforks: Vec<SlashForkConfig>, shipped: Vec<SlashForkConfig>) -> Self {

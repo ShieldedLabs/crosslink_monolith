@@ -16,7 +16,7 @@ pub const PACKET_TYPE_HELLO: u8 = 0x07;
 pub const PROTOCOL_VERSION: u16 = 1;
 /// Speaks Crosslink's extensions to the base protocol (types 0x40..=0x7F).
 const CAPABILITY_CROSSLINK: u64 = 1 << 0;
-/// Answers FLY_TIP_REQ and FLY_PROOF_REQ.
+/// Answers FLY_PROOF_REQ.
 pub const CAPABILITY_FLYCLIENT: u64 = 1 << 2;
 /// Reads requests for proofs of certificates (0x47), for decided TFCs without signatures (0x49)
 /// and for the signatures of certificates (0x4B), and answers those it can.
