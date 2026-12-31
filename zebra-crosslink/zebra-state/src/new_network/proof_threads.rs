@@ -797,7 +797,7 @@ pub(super) struct ProofThreads {
 pub(super) fn start(config: &crate::config::Config, db: &ZebraDb) -> ProofThreads {
     let store = ProofStore { dir: config.cache_dir.join("certificate_proofs"), writing: Mutex::default() };
     let shared = Arc::new(Shared { chains: Default::default(), store });
-    if let Some(program) = config.proof_program.clone() {
+    if let Some(program) = config.proof_program.clone().filter(|_| config.prove_certificates) {
         let (shared, db) = (shared.clone(), db.clone());
         std::thread::Builder::new()
             .name("certificate prover".to_owned())

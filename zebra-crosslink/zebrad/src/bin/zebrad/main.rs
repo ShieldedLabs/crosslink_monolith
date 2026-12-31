@@ -54,11 +54,11 @@ fn require_cpu_features() {
 
     // SAFETY: every x86-64 CPU has `cpuid`, and each leaf is read only if the CPU has it.
     // `xgetbv` is there when the system has turned on XSAVE, which bit 27 says.
-    let (ecx1, ebx7, ecx81, avx_state) = unsafe {
+    let (ecx1, ebx7, ecx7, ecx81, avx_state) = unsafe {
         let ecx1 = __cpuid(1).ecx;
-        let ebx7 = if __cpuid(0).eax >= 7 { __cpuid_count(7, 0).ebx } else { 0 };
+        let (ebx7, ecx7) = if __cpuid(0).eax >= 7 { let leaf = __cpuid_count(7, 0); (leaf.ebx, leaf.ecx) } else { (0, 0) };
         let ecx81 = if __cpuid(0x8000_0000).eax >= 0x8000_0001 { __cpuid(0x8000_0001).ecx } else { 0 };
-        (ecx1, ebx7, ecx81, ecx1 & (1 << 27) != 0 && _xgetbv(0) & 6 == 6)
+        (ecx1, ebx7, ecx7, ecx81, ecx1 & (1 << 27) != 0 && _xgetbv(0) & 6 == 6)
     };
 
     let mut missing = false;
@@ -84,6 +84,8 @@ fn require_cpu_features() {
     require(cfg!(target_feature = "bmi1"), ebx7 & (1 << 3) != 0, "BMI1");
     require(cfg!(target_feature = "bmi2"), ebx7 & (1 << 8) != 0, "BMI2");
     require(cfg!(target_feature = "lzcnt"), ecx81 & (1 << 5) != 0, "LZCNT");
+    require(cfg!(target_feature = "gfni"), ecx7 & (1 << 8) != 0, "GFNI");
+    require(cfg!(target_feature = "vpclmulqdq"), ecx7 & (1 << 10) != 0 && avx_state, "VPCLMULQDQ");
     if missing {
         let _ = std::io::stderr().write_all(b"\n");
         std::process::exit(1);

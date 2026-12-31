@@ -321,6 +321,7 @@ Old definitions: `zebra-crosslink/zebra-crosslink/src/lib.rs` (main), module `co
 | `state.seed_file` | Absolute path of the node's 32-byte secret. Must be outside `state.cache_dir`. Required when `state.cache_dir` is set. | `<local data dir>/crosslink/<chain directory>/secret.seed` |
 | `state.bft_public_address` | The address other nodes reach this finalizer at | none |
 | `state.explicit_bft_intent_counter` | Counter that selects the finalizer address's intent secret | searched for by the node |
+| `state.prove_certificates` | Make [certificate proofs](#certificate-proofs) on this node. Set `false` on a small machine. | `true` |
 | `state.bft_payload_mode` | How a proposal's body travels: `"inline"`, `"outlined"` or `"merkle:<32768..1048576>"`. All finalizers of a network must use the same one. | `"inline"` |
 | `state.slashforks` | Array of slash forks. See below. | empty |
 | `state.disable_shipped_slashforks` | Ignore the slash forks built into the release. See below. | `false`: they apply |
@@ -456,7 +457,7 @@ A joining node downloads old TFCs and blocks without the finalizers' signatures.
 
 | What | Detail |
 |---|---|
-| Config | There is no key for it. Every default build makes and uses proofs. A hybrid build does neither. |
+| Config | `state.prove_certificates`, `true` unless set. With `false` a node makes no proofs, and still checks, keeps and serves the ones its peers make. A hybrid build neither makes nor uses proofs. |
 | Processes | The node starts its own program again as `zebrad certificate-proofs`, once for proving and once for checking, at low priority. If one dies, the node carries on and tries again after a minute. Do not run the subcommand yourself. |
 | Files | `certificate_proofs` in `state.cache_dir` holds files named `tfc-<n>` and `pow-<n>`, where `n` is the number of certificates covered. The last 16 proofs and every 1,000th are kept: about 3.5 MB for each 10,000 certificates of a list. |
 

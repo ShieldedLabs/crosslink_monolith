@@ -248,6 +248,12 @@ pub struct Config {
     #[serde(skip)]
     pub proof_program: Option<PathBuf>,
 
+    /// Whether this node makes proofs of certificates itself. Defaults to `true`. With `false` it still
+    /// asks peers for proofs, checks them, keeps the longest and serves it, for a small part of the
+    /// processor time and memory. A network needs at least one node that proves as fast as
+    /// certificates come.
+    pub prove_certificates: bool,
+
     /// User-led slashfork rules, as supplied in the config file. These are merged with
     /// [`zebra_chain::parameters::slashfork::shipped_slashforks`] and validated by building a
     /// [`SlashForkSchedule`] into `slashfork_schedule`; after loading, this holds the canonical,
@@ -405,6 +411,7 @@ impl Default for Config {
             explicit_bft_intent_counter: None,
             bft_payload_mode: "inline".to_string(),
             proof_program: None,
+            prove_certificates: true,
             slashforks: Vec::new(),
             disable_shipped_slashforks: false,
             slashfork_schedule: Default::default(),
