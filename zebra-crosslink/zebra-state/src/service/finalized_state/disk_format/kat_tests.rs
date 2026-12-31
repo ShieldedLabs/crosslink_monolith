@@ -125,7 +125,7 @@ fn kat_fin_marker() {
     assert_disk_kat(FinMarker { height: Height(0x0102_0304), hash: block::Hash([0xab; 32]) }, "01020304abababababababababababababababababababababababababababababababab");
 }
 
-/// A bond key is its 25 tagged bytes, verbatim: the BLINCS tag 4, then the key.
+/// A bond key is its 25 tagged bytes, verbatim: the bond key tag, then the key.
 #[test]
 fn kat_bond_key() {
     let key = BondKey::from_blincs(std::array::from_fn(|i| i as u8));
