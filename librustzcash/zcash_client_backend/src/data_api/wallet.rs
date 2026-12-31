@@ -3248,36 +3248,32 @@ where
     let orchard_saks = vec![];
 
     if let Some(action) = staking_action {
-        // A bond-creating action (Create, Convert) carries its own derivation inputs; a later
-        // action on a bond derives from the terms of the action that created it, looked up in
+        // A bond-creating action (Create, Convert) carries its own derivation inputs and tag; a
+        // later action on a bond derives from those of the action that created it, looked up in
         // the wallet's history. A hot-key certificate is signed by its cold key, so it takes no
         // bond key.
-        let signing_key = if action.is_bond_signed() {
-            let create = if action.bond_terms().is_some() {
-                Some(action.clone())
-            } else {
-                wallet_db
-                    .get_bond_create_action(action.unique_pubkey())
-                    .map_err(Error::DataSource)?
-            };
-            let (target_finalizer, amount_zats, bond_salt) = create
-                .and_then(|create| create.bond_terms())
-                .ok_or(Error::BondSigningKeyNotDerivable)?;
-            let signing_key = spending_keys
-                .usk
-                .bond()
-                .and_then(|bond| {
-                    bond.recover_signing_key(
-                        &target_finalizer,
-                        amount_zats,
-                        &bond_salt,
-                        action.unique_pubkey(),
-                    )
-                })
-                .ok_or(Error::BondSigningKeyNotDerivable)?;
-            Some(signing_key)
-        } else {
-            None
+        let signing_key: Option<Box<dyn zcash_primitives::bft::BondSigner>> = match action.bond_key() {
+            Some(bond_key) => {
+                let create = if action.bond_terms().is_some() {
+                    Some(action.clone())
+                } else {
+                    wallet_db
+                        .get_bond_create_action(bond_key)
+                        .map_err(Error::DataSource)?
+                };
+                let ((target_finalizer, amount_zats, bond_salt), tag) = create
+                    .and_then(|create| create.bond_terms().zip(create.bond_tag()))
+                    .ok_or(Error::BondSigningKeyNotDerivable)?;
+                let signing_key = spending_keys
+                    .usk
+                    .bond()
+                    .and_then(|bond| {
+                        bond.recover_signing_key(&target_finalizer, amount_zats, &bond_salt, bond_key, &tag)
+                    })
+                    .ok_or(Error::BondSigningKeyNotDerivable)?;
+                Some(Box::new(signing_key))
+            }
+            None => None,
         };
         build_state.builder.put_staking_action(action, signing_key);
     }

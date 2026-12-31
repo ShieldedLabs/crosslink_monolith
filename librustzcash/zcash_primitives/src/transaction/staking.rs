@@ -8,7 +8,7 @@ use serde::Serialize;
 use zcash_protocol::value::{ZatBalance, Zatoshis};
 
 use super::{TxId, zip248::BundleType};
-use crate::bft::{BondKey, BondSalt, BondSignature, FinalizerAddress, PubKeyID};
+use crate::bft::{BondKey, BondSalt, BondSignature, BondTag, FinalizerAddress, PubKeyID};
 use crate::encoding::{ReadBytesExt, WriteBytesExt};
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]//, Serialize, Deserialize)]
@@ -259,15 +259,15 @@ const BOND_SIGHASH_INFO: [u8; 2] = [1, 0];
 /// Writes the authorizing data of a staking bundle whose action a bond key signs.
 pub(crate) fn write_bond_authorization<W: Write>(signature: &BondSignature, mut writer: W) -> io::Result<()> {
     writer.write_all(&BOND_SIGHASH_INFO)?;
-    writer.write_all(&signature.0)
+    writer.write_all(signature.as_bytes())
 }
 
-/// Reads what [write_bond_authorization] writes. Any other bytes are an error.
+/// Reads what [write_bond_authorization] writes: a whole tagged BLINCS signature. Any other bytes
+/// are an error.
 pub(crate) fn read_bond_authorization(payload: &[u8]) -> io::Result<BondSignature> {
     payload
         .strip_prefix(&BOND_SIGHASH_INFO)
-        .and_then(|signature| signature.try_into().ok())
-        .map(BondSignature)
+        .and_then(BondSignature::from_bytes)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "not a staking bundle's authorizing data"))
 }
 
@@ -286,19 +286,9 @@ fn read_tagged_signature<R: Read>(mut reader: R) -> io::Result<crate::bft::schem
     crate::bft::scheme::TaggedSignature::from_bytes(&bytes).ok_or_else(invalid)
 }
 
-/// [StakingAction]'s JSON carries each 64-byte signature as a plain byte array, as it did before
-/// the signatures were typed.
+/// [StakingAction]'s JSON of a hot-key certificate.
 mod staking_action_json {
-    use crate::bft::{BondSignature, TMSig};
     use serde::Serializer;
-
-    pub(super) trait Bytes64 { fn bytes64(&self) -> &[u8; 64]; }
-    impl Bytes64 for BondSignature { fn bytes64(&self) -> &[u8; 64] { &self.0 } }
-    impl Bytes64 for TMSig { fn bytes64(&self) -> &[u8; 64] { &self.0 } }
-
-    pub(super) fn array64<T: Bytes64, S: Serializer>(value: &T, serializer: S) -> Result<S::Ok, S::Error> {
-        serde_big_array::BigArray::serialize(value.bytes64(), serializer)
-    }
 
     pub(super) fn certificate<S: Serializer>(value: &std::sync::Arc<crate::bft::hot_key::HotKeyCertificate>, serializer: S) -> Result<S::Ok, S::Error> {
         serde::Serialize::serialize(value.as_ref(), serializer)
@@ -311,7 +301,11 @@ mod staking_action_json {
 // action unless its work stamp passes on the chain, and derives the identity the stake belongs to
 // from it, so stake names an identity only through the `r` its cold seed alone could give.
 //
-// In JSON each key, salt and txid is its type's hex string, and each signature a byte array.
+// In JSON each key, salt, tag and txid is its type's hex string, and each signature a byte array
+// (`null` for an action not yet signed).
+//
+// `signature` is the bond signature, which the staking bundle's authorizing data carries: `None`
+// in the effecting data and until a bond key signs the action.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 pub enum StakingAction {
     Create {
@@ -321,14 +315,14 @@ pub enum StakingAction {
         /// otherwise derive one key and be rejected as a duplicate. Carried here so a wallet
         /// restored from seed can rederive the key from the chain alone.
         bond_salt: BondSalt,
+        /// The bond's detection tag under its owner's bond viewing key.
+        tag: BondTag,
         target_finalizer: FinalizerAddress,
-        #[serde(serialize_with = "staking_action_json::array64")]
-        signature: BondSignature,
+        signature: Option<BondSignature>,
     },
     Unbond {
         unique_pubkey: BondKey,
-        #[serde(serialize_with = "staking_action_json::array64")]
-        signature: BondSignature,
+        signature: Option<BondSignature>,
         /// See [StakingAction::spends].
         #[serde(with = "crate::bft::serde_as::txid_reversed_hex")]
         spends: TxId,
@@ -336,8 +330,7 @@ pub enum StakingAction {
     Withdraw {
         amount_zats: u64,
         unique_pubkey: BondKey,
-        #[serde(serialize_with = "staking_action_json::array64")]
-        signature: BondSignature,
+        signature: Option<BondSignature>,
         /// See [StakingAction::spends].
         #[serde(with = "crate::bft::serde_as::txid_reversed_hex")]
         spends: TxId,
@@ -348,8 +341,7 @@ pub enum StakingAction {
     // forward *or* backward — a revert needs no state lookup.
     Redelegate {
         unique_pubkey: BondKey,
-        #[serde(serialize_with = "staking_action_json::array64")]
-        signature: BondSignature,
+        signature: Option<BondSignature>,
         from_finalizer: FinalizerAddress,
         to_finalizer: FinalizerAddress,
         /// See [StakingAction::spends].
@@ -367,10 +359,11 @@ pub enum StakingAction {
     // mining this one replaces, so the authorization cannot be used twice.
     ConvertFinalizerReward {
         unique_pubkey: BondKey,
-        #[serde(serialize_with = "staking_action_json::array64")]
-        signature: BondSignature,
+        signature: Option<BondSignature>,
         /// Same role as in Create: lets a wallet rederive the bond key from the chain.
         bond_salt: BondSalt,
+        /// Same role as in Create.
+        tag: BondTag,
         this_finalizer: PubKeyID,
         amount_zats: u64,
         /// The txid of the last conversion of `this_finalizer`'s rewards on this chain, or
@@ -381,8 +374,7 @@ pub enum StakingAction {
     },
     // A finalizer's cold key names its hot key from a version on (post-quantum plan). The
     // certificate authorizes itself, so this action names no bond and carries no bond signature,
-    // and moves no value. `bond_key` gives its identity, so the mempool holds one certificate
-    // per identity at a time.
+    // and moves no value.
     PublishHotKey(#[serde(serialize_with = "staking_action_json::certificate")] std::sync::Arc<crate::bft::hot_key::HotKeyCertificate>),
 }
 
@@ -409,18 +401,23 @@ impl StakingAction {
         }
     }
 
-    /// The bond this action operates on: `unique_pubkey` in every variant that has one. A hot-key
-    /// certificate names no bond; its identity stands in, so two certificates for one identity
-    /// conflict as two actions on one bond do.
-    pub fn bond_key(&self) -> BondKey {
+    /// The bond this action operates on, whose key must have signed it: `unique_pubkey` in every
+    /// variant that has one. A hot-key certificate names no bond
+    /// ([StakingAction::hot_key_identity]).
+    pub fn bond_key(&self) -> Option<BondKey> {
         match self {
             StakingAction::Create { unique_pubkey, .. }
             | StakingAction::Unbond { unique_pubkey, .. }
             | StakingAction::Withdraw { unique_pubkey, .. }
             | StakingAction::Redelegate { unique_pubkey, .. }
-            | StakingAction::ConvertFinalizerReward { unique_pubkey, .. } => *unique_pubkey,
-            StakingAction::PublishHotKey(certificate) => BondKey(certificate.identity()),
+            | StakingAction::ConvertFinalizerReward { unique_pubkey, .. } => Some(*unique_pubkey),
+            StakingAction::PublishHotKey(_) => None,
         }
+    }
+
+    /// The identity a [StakingAction::PublishHotKey] names a hot key for.
+    pub fn hot_key_identity(&self) -> Option<PubKeyID> {
+        self.hot_key_certificate().map(|certificate| PubKeyID(certificate.identity()))
     }
 
     /// The certificate a [StakingAction::PublishHotKey] publishes.
@@ -435,21 +432,6 @@ impl StakingAction {
     /// certificate, which its cold key signs.
     pub fn is_bond_signed(&self) -> bool {
         !matches!(self, StakingAction::PublishHotKey(_))
-    }
-
-    /// Zero for kinds that don't carry an amount.
-    /// The bond key this action names, which is the key that must have signed it.
-    pub fn unique_pubkey(&self) -> BondKey {
-        match self {
-            StakingAction::Create { unique_pubkey, .. }
-            | StakingAction::Unbond { unique_pubkey, .. }
-            | StakingAction::Withdraw { unique_pubkey, .. }
-            | StakingAction::Redelegate { unique_pubkey, .. }
-            | StakingAction::ConvertFinalizerReward { unique_pubkey, .. } => {
-                *unique_pubkey
-            }
-            StakingAction::PublishHotKey(_) => self.bond_key(),
-        }
     }
 
     /// The derivation terms of a bond-creating action — (target, amount, salt) — which a
@@ -467,6 +449,14 @@ impl StakingAction {
         }
     }
 
+    /// The detection tag a bond-creating action carries ([BondTag]).
+    pub fn bond_tag(&self) -> Option<BondTag> {
+        match self {
+            StakingAction::Create { tag, .. } | StakingAction::ConvertFinalizerReward { tag, .. } => Some(*tag),
+            _ => None,
+        }
+    }
+
     /// Whether this action's amount is allowed.
     ///
     /// A new bond (Create) must carry a power of 10 zats. Every other action is
@@ -480,41 +470,48 @@ impl StakingAction {
         }
     }
 
-    /// The bond signature, over the transaction's shielded sighash.
-    pub fn signature(&self) -> BondSignature {
+    /// The bond signature, over the transaction's staking sighash, if the action has one.
+    pub fn signature(&self) -> Option<&BondSignature> {
         match self {
             StakingAction::Create { signature, .. }
             | StakingAction::Unbond { signature, .. }
             | StakingAction::Withdraw { signature, .. }
             | StakingAction::Redelegate { signature, .. }
-            | StakingAction::ConvertFinalizerReward { signature, .. } => *signature,
-            StakingAction::PublishHotKey(_) => BondSignature::NIL,
+            | StakingAction::ConvertFinalizerReward { signature, .. } => signature.as_ref(),
+            StakingAction::PublishHotKey(_) => None,
         }
     }
 
-    /// Sets the bond signature.
+    /// The bond signature's place: `None` for a hot-key certificate, which no bond key signs.
+    fn signature_mut(&mut self) -> Option<&mut Option<BondSignature>> {
+        match self {
+            StakingAction::Create { signature, .. }
+            | StakingAction::Unbond { signature, .. }
+            | StakingAction::Withdraw { signature, .. }
+            | StakingAction::Redelegate { signature, .. }
+            | StakingAction::ConvertFinalizerReward { signature, .. } => Some(signature),
+            StakingAction::PublishHotKey(_) => None,
+        }
+    }
+
+    /// Sets the bond signature. A hot-key certificate takes none.
     pub fn set_signature(&mut self, sig: BondSignature) {
-        match self {
-            StakingAction::Create { signature, .. }
-            | StakingAction::Unbond { signature, .. }
-            | StakingAction::Withdraw { signature, .. }
-            | StakingAction::Redelegate { signature, .. }
-            | StakingAction::ConvertFinalizerReward { signature, .. } => {
-                *signature = sig
-            }
-            StakingAction::PublishHotKey(_) => {}
+        if let Some(signature) = self.signature_mut() {
+            *signature = Some(sig);
         }
     }
 
-    /// This action with its bond signature cleared.
+    /// This action without its bond signature.
     ///
     /// A staking bundle's effecting data is this form, so the signature can sign the sighash
     /// without signing itself; the signature is the bundle's authorizing data, which the block
-    /// commits to, so a relayer cannot strip it. Only the bond signature is cleared:
+    /// commits to, so a relayer cannot strip it. Only the bond signature is removed:
     /// `finalizer_signature` signs a standalone message, so the txid can commit to it.
     pub fn unsigned(&self) -> Self {
         let mut unsigned = self.clone();
-        unsigned.set_signature(BondSignature::NIL);
+        if let Some(signature) = unsigned.signature_mut() {
+            *signature = None;
+        }
         unsigned
     }
 
@@ -627,35 +624,37 @@ impl StakingAction {
         })
     }
 
-    /// Writes this action as a staking bundle's effecting data: the tag byte, then every field
+    /// Writes this action as a staking bundle's effecting data: the wire tag byte, then every field
     /// but the bond signature.
     pub fn write_effects<W: Write>(&self, mut writer: W) -> io::Result<()> {
         writer.write_u8(self.wire_tag())?;
         match self {
-            StakingAction::Create { amount_zats, unique_pubkey, bond_salt, target_finalizer, signature: _ } => {
-                writer.write_all(&unique_pubkey.0)?;
+            StakingAction::Create { amount_zats, unique_pubkey, bond_salt, target_finalizer, tag, signature: _ } => {
+                writer.write_all(unique_pubkey.as_bytes())?;
                 writer.write_all(&bond_salt.0)?;
+                writer.write_all(&tag.0)?;
                 target_finalizer.write(&mut writer)?;
                 writer.write_u64_le(*amount_zats)
             }
             StakingAction::Unbond { unique_pubkey, spends, signature: _ } => {
-                writer.write_all(&unique_pubkey.0)?;
+                writer.write_all(unique_pubkey.as_bytes())?;
                 writer.write_all(spends.as_ref())
             }
             StakingAction::Withdraw { amount_zats, unique_pubkey, spends, signature: _ } => {
-                writer.write_all(&unique_pubkey.0)?;
+                writer.write_all(unique_pubkey.as_bytes())?;
                 writer.write_u64_le(*amount_zats)?;
                 writer.write_all(spends.as_ref())
             }
             StakingAction::Redelegate { unique_pubkey, from_finalizer, to_finalizer, spends, signature: _ } => {
-                writer.write_all(&unique_pubkey.0)?;
+                writer.write_all(unique_pubkey.as_bytes())?;
                 from_finalizer.write(&mut writer)?;
                 to_finalizer.write(&mut writer)?;
                 writer.write_all(spends.as_ref())
             }
-            StakingAction::ConvertFinalizerReward { unique_pubkey, bond_salt, this_finalizer, amount_zats, last_conversion, finalizer_signature, signature: _ } => {
-                writer.write_all(&unique_pubkey.0)?;
+            StakingAction::ConvertFinalizerReward { unique_pubkey, bond_salt, tag, this_finalizer, amount_zats, last_conversion, finalizer_signature, signature: _ } => {
+                writer.write_all(unique_pubkey.as_bytes())?;
                 writer.write_all(&bond_salt.0)?;
+                writer.write_all(&tag.0)?;
                 writer.write_all(&this_finalizer.0)?;
                 writer.write_u64_le(*amount_zats)?;
                 writer.write_all(last_conversion.as_ref())?;
@@ -665,50 +664,57 @@ impl StakingAction {
         }
     }
 
-    /// Reads what [StakingAction::write_effects] writes. The bond signature reads as
-    /// [BondSignature::NIL].
+    /// Reads what [StakingAction::write_effects] writes, with no bond signature. A bond key
+    /// tagged with any scheme but BLINCS is an error.
     pub fn read_effects<R: Read>(mut reader: R) -> io::Result<StakingAction> {
         fn array32<R: Read>(reader: &mut R) -> io::Result<[u8; 32]> {
             let mut bytes = [0u8; 32];
             reader.read_exact(&mut bytes)?;
             Ok(bytes)
         }
+        fn bond_key<R: Read>(reader: &mut R) -> io::Result<BondKey> {
+            let mut bytes = [0u8; BondKey::BYTES];
+            reader.read_exact(&mut bytes)?;
+            BondKey::from_bytes(&bytes).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "a bond key is a tagged BLINCS key"))
+        }
 
         let tag = reader.read_u8()?;
         let unknown_tag = || io::Error::new(io::ErrorKind::InvalidData, format!("unexpected staking action tag: {tag}"));
         let kind = StakingActionKind::try_from(tag).map_err(|()| unknown_tag())?;
-        let signature = BondSignature::NIL;
+        let signature = None;
 
         Ok(match kind {
             StakingActionKind::Null => return Err(unknown_tag()),
             StakingActionKind::Create => StakingAction::Create {
-                unique_pubkey: BondKey(array32(&mut reader)?),
+                unique_pubkey: bond_key(&mut reader)?,
                 bond_salt: BondSalt(array32(&mut reader)?),
+                tag: BondTag(array32(&mut reader)?),
                 target_finalizer: FinalizerAddress::read(&mut reader)?,
                 amount_zats: reader.read_u64_le()?,
                 signature,
             },
             StakingActionKind::Unbond => StakingAction::Unbond {
-                unique_pubkey: BondKey(array32(&mut reader)?),
+                unique_pubkey: bond_key(&mut reader)?,
                 spends: TxId::from_bytes(array32(&mut reader)?),
                 signature,
             },
             StakingActionKind::Withdraw => StakingAction::Withdraw {
-                unique_pubkey: BondKey(array32(&mut reader)?),
+                unique_pubkey: bond_key(&mut reader)?,
                 amount_zats: reader.read_u64_le()?,
                 spends: TxId::from_bytes(array32(&mut reader)?),
                 signature,
             },
             StakingActionKind::Redelegate => StakingAction::Redelegate {
-                unique_pubkey: BondKey(array32(&mut reader)?),
+                unique_pubkey: bond_key(&mut reader)?,
                 from_finalizer: FinalizerAddress::read(&mut reader)?,
                 to_finalizer: FinalizerAddress::read(&mut reader)?,
                 spends: TxId::from_bytes(array32(&mut reader)?),
                 signature,
             },
             StakingActionKind::ConvertFinalizerReward => StakingAction::ConvertFinalizerReward {
-                unique_pubkey: BondKey(array32(&mut reader)?),
+                unique_pubkey: bond_key(&mut reader)?,
                 bond_salt: BondSalt(array32(&mut reader)?),
+                tag: BondTag(array32(&mut reader)?),
                 this_finalizer: PubKeyID(array32(&mut reader)?),
                 amount_zats: reader.read_u64_le()?,
                 last_conversion: TxId::from_bytes(array32(&mut reader)?),
@@ -724,50 +730,59 @@ impl StakingAction {
 }
 impl std::fmt::Display for StakingAction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        /// A field shown quoted by its type's Display: keys and txids byte-reversed, salts and
-        /// signatures in stored order.
+        /// A field shown quoted by its type's Display: finalizer keys and txids byte-reversed,
+        /// bond keys, salts and tags in stored order.
         struct Shown<'a>(&'a dyn std::fmt::Display);
         impl std::fmt::Debug for Shown<'_> {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "\"{}\"", self.0) }
+        }
+        /// A bond signature by its Debug, which is short; `None` until the action is signed.
+        struct Signature<'a>(&'a Option<BondSignature>);
+        impl std::fmt::Debug for Signature<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                match self.0 { Some(signature) => write!(f, "{signature:?}"), None => write!(f, "None") }
+            }
         }
 
         let fmter = &mut f.debug_struct("StakingAction");
 
         match self {
-            StakingAction::Create { amount_zats, unique_pubkey, bond_salt, target_finalizer, signature } => {
+            StakingAction::Create { amount_zats, unique_pubkey, bond_salt, target_finalizer, tag, signature } => {
                 fmter.field("kind", &"Create");
                 fmter.field("unique_public_key", &Shown(unique_pubkey));
-                fmter.field("signature", &Shown(signature));
+                fmter.field("signature", &Signature(signature));
                 fmter.field("bond_salt", &Shown(bond_salt));
+                fmter.field("tag", &Shown(tag));
                 fmter.field("target_finalizer", target_finalizer);
                 fmter.field("amount_zats", amount_zats);
             }
             StakingAction::Unbond { unique_pubkey, signature, spends } => {
                 fmter.field("kind", &"Unbond");
                 fmter.field("unique_public_key", &Shown(unique_pubkey));
-                fmter.field("signature", &Shown(signature));
+                fmter.field("signature", &Signature(signature));
                 fmter.field("spends", &Shown(spends));
             }
             StakingAction::Withdraw { amount_zats, unique_pubkey, signature, spends } => {
                 fmter.field("kind", &"Withdraw");
                 fmter.field("unique_public_key", &Shown(unique_pubkey));
-                fmter.field("signature", &Shown(signature));
+                fmter.field("signature", &Signature(signature));
                 fmter.field("amount_zats", amount_zats);
                 fmter.field("spends", &Shown(spends));
             }
             StakingAction::Redelegate { unique_pubkey, signature, from_finalizer, to_finalizer, spends } => {
                 fmter.field("kind", &"Redelegate");
                 fmter.field("unique_public_key", &Shown(unique_pubkey));
-                fmter.field("signature", &Shown(signature));
+                fmter.field("signature", &Signature(signature));
                 fmter.field("from_finalizer", from_finalizer);
                 fmter.field("to_finalizer", to_finalizer);
                 fmter.field("spends", &Shown(spends));
             }
-            StakingAction::ConvertFinalizerReward { unique_pubkey, signature, bond_salt, this_finalizer, amount_zats, last_conversion, finalizer_signature } => {
+            StakingAction::ConvertFinalizerReward { unique_pubkey, signature, bond_salt, tag, this_finalizer, amount_zats, last_conversion, finalizer_signature } => {
                 fmter.field("kind", &"ConvertFinalizerReward");
                 fmter.field("unique_public_key", &Shown(unique_pubkey));
-                fmter.field("signature", &Shown(signature));
+                fmter.field("signature", &Signature(signature));
                 fmter.field("bond_salt", &Shown(bond_salt));
+                fmter.field("tag", &Shown(tag));
                 fmter.field("this_finalizer", &Shown(this_finalizer));
                 fmter.field("amount_zats", amount_zats);
                 fmter.field("last_conversion", &Shown(last_conversion));

@@ -71,7 +71,7 @@ pub(super) use self::v7::{check_v7_typed_effect_payload_sizes, has_recognized_ef
 
 #[cfg(test)]
 pub(crate) use self::v7::{
-    read_bundle_data_framing, write_bundle_data_framing, write_bundle_data_map,
+    parse_effect, read_bundle_data_framing, write_bundle_data_framing, write_bundle_data_map,
 };
 pub use self::{
     coinbase::CoinbaseBundleBytes,

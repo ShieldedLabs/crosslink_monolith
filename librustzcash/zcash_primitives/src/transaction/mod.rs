@@ -1454,7 +1454,7 @@ impl<A: Authorization> TransactionData<A> {
             .find_map(|bundle| Some((bundle, bundle.staking_action()?)))?;
         let mut action = action.clone();
         if let Some(V7AuthBundleBytes::Staking { signature, .. }) = bundle.auth() {
-            action.set_signature(*signature);
+            action.set_signature(signature.clone());
         }
         Some(action)
     }

@@ -1,11 +1,11 @@
 //! Tests of the staking actions: random ones through ZIP 248's bundles and digests, and known
 //! answers for the bytes, digests and JSON, which a round trip cannot pin.
 
-use super::bytes::{V7AuthBundleBytes, V7EffectBundleBytes};
+use super::bytes::{V7AuthBundleBytes, V7EffectBundleBytes, parse_effect};
 use super::zip248::{BundleId, BundleVariant, ValuePoolDeltas};
 use super::*;
 use crate::bft::{
-    BondKey, BondSalt, BondSignature, FinalizerAddress, PubKeyID,
+    BondKey, BondSalt, BondSignature, BondTag, FinalizerAddress, PubKeyID,
     hot_key::HotKeyCertificate,
     scheme::{self, ColdPublicKey, ColdSignature, Scheme, TaggedSignature},
     sign_finalizer_reward_conversion,
@@ -15,9 +15,14 @@ use serde::Serialize;
 use std::{boxed::Box, eprintln, string::String, sync::Arc, vec, vec::Vec};
 use zcash_protocol::value::MAX_MONEY;
 
-const BOND_KEY: BondKey = BondKey([0x11; 32]);
-const BOND_SIG: BondSignature = BondSignature([0x13; 64]);
+const BOND_KEY: BondKey = BondKey::from_blincs([0x11; 24]);
 const BOND_SALT: BondSalt = BondSalt([0x12; 32]);
+const BOND_TAG: BondTag = BondTag([0x17; 32]);
+
+/// A bond signature of fixed bytes; encodings do not verify it.
+fn bond_sig() -> Option<BondSignature> {
+    Some(BondSignature::from_blincs(&[0x13; scheme::BLINCS_SIGNATURE_BYTES]))
+}
 const SPENDS: TxId = TxId::from_bytes([0x14; 32]);
 const AMOUNT: u64 = 1_000_000;
 const REWARD: u64 = 123_456_789;
@@ -36,15 +41,16 @@ fn actions() -> [StakingAction; 5] {
     // A hybrid hot key in every build: the encodings pinned here read the scheme from the tag.
     let hot_a = scheme::SecretKey::derive(scheme::Scheme::MlDsa44Ed25519, &[7; 32], 0).unwrap();
     let b = finalizer(8);
-    let unbond = StakingAction::Unbond { unique_pubkey: BOND_KEY, signature: BOND_SIG, spends: SPENDS };
-    let withdraw = StakingAction::Withdraw { amount_zats: AMOUNT, unique_pubkey: BOND_KEY, signature: BOND_SIG, spends: SPENDS };
-    let redelegate = StakingAction::Redelegate { unique_pubkey: BOND_KEY, signature: BOND_SIG, from_finalizer: a, to_finalizer: b, spends: SPENDS };
+    let unbond = StakingAction::Unbond { unique_pubkey: BOND_KEY, signature: bond_sig(), spends: SPENDS };
+    let withdraw = StakingAction::Withdraw { amount_zats: AMOUNT, unique_pubkey: BOND_KEY, signature: bond_sig(), spends: SPENDS };
+    let redelegate = StakingAction::Redelegate { unique_pubkey: BOND_KEY, signature: bond_sig(), from_finalizer: a, to_finalizer: b, spends: SPENDS };
     [
-        StakingAction::Create { amount_zats: AMOUNT, unique_pubkey: BOND_KEY, bond_salt: BOND_SALT, target_finalizer: a, signature: BOND_SIG },
+        StakingAction::Create { amount_zats: AMOUNT, unique_pubkey: BOND_KEY, bond_salt: BOND_SALT, tag: BOND_TAG, target_finalizer: a, signature: bond_sig() },
         StakingAction::ConvertFinalizerReward {
             unique_pubkey: BOND_KEY,
-            signature: BOND_SIG,
+            signature: bond_sig(),
             bond_salt: BOND_SALT,
+            tag: BOND_TAG,
             this_finalizer: a.identity(&CHAIN),
             amount_zats: REWARD,
             last_conversion: SPENDS,
@@ -71,25 +77,27 @@ fn random_rng() -> StdRng {
 /// signs its kind.
 fn random_action(rng: &mut StdRng, hot_keys: &[scheme::PublicKey], max_zats: u64) -> StakingAction {
     let amount_zats = rng.random_range(0..=max_zats) >> rng.random_range(0..64);
-    let unique_pubkey = BondKey(rng.random());
+    let unique_pubkey = BondKey::from_blincs(rng.random());
     let bond_salt = BondSalt(rng.random());
+    let tag = BondTag(rng.random());
     let spends = TxId::from_bytes(rng.random());
     let signature = random_signature(rng);
     let address = |rng: &mut StdRng| FinalizerAddress { cold_key_hash: rng.random(), intent_secret: rng.random() };
     match rng.random_range(0..6) {
-        0 => StakingAction::Create { amount_zats, unique_pubkey, bond_salt, target_finalizer: address(rng), signature },
+        0 => StakingAction::Create { amount_zats, unique_pubkey, bond_salt, tag, target_finalizer: address(rng), signature },
         1 => StakingAction::Unbond { unique_pubkey, signature, spends },
         2 => StakingAction::Withdraw { amount_zats, unique_pubkey, signature, spends },
         3 => StakingAction::Redelegate { unique_pubkey, signature, from_finalizer: address(rng), to_finalizer: address(rng), spends },
         4 => {
-            let tag = [Scheme::Ed25519, Scheme::MlDsa44Ed25519, Scheme::Blincs][rng.random_range(0..3usize)] as u8;
-            let mut bytes = vec![0; Scheme::tagged_signature_len(tag).unwrap()];
+            let scheme_tag = [Scheme::Ed25519, Scheme::MlDsa44Ed25519, Scheme::Blincs][rng.random_range(0..3usize)] as u8;
+            let mut bytes = vec![0; Scheme::tagged_signature_len(scheme_tag).unwrap()];
             rng.fill(&mut bytes[..]);
-            bytes[0] = tag;
+            bytes[0] = scheme_tag;
             StakingAction::ConvertFinalizerReward {
                 unique_pubkey,
                 signature,
                 bond_salt,
+                tag,
                 this_finalizer: PubKeyID(rng.random()),
                 amount_zats,
                 last_conversion: spends,
@@ -113,10 +121,10 @@ fn random_action(rng: &mut StdRng, hot_keys: &[scheme::PublicKey], max_zats: u64
     }
 }
 
-fn random_signature(rng: &mut StdRng) -> BondSignature {
-    let mut bytes = [0; 64];
+fn random_signature(rng: &mut StdRng) -> Option<BondSignature> {
+    let mut bytes = [0; scheme::BLINCS_SIGNATURE_BYTES];
     rng.fill(&mut bytes[..]);
-    BondSignature(bytes)
+    Some(BondSignature::from_blincs(&bytes))
 }
 
 fn random_hot_keys(rng: &mut StdRng) -> Vec<scheme::PublicKey> {
@@ -129,7 +137,7 @@ fn random_hot_keys(rng: &mut StdRng) -> Vec<scheme::PublicKey> {
 fn bundle(action: &StakingAction) -> uninterpreted::Bundle {
     let auth = action.is_bond_signed().then(|| V7AuthBundleBytes::Staking {
         bundle_type: action.bundle_type(),
-        signature: action.signature(),
+        signature: action.signature().expect("a bond-signed action here is signed").clone(),
     });
     uninterpreted::Bundle::from_parts(V7EffectBundleBytes::Staking(action.unsigned()), auth).unwrap()
 }
@@ -199,7 +207,7 @@ fn random_staking_transactions_round_trip_and_every_byte_is_committed_to() {
 
         if action.is_bond_signed() {
             let mut resigned = action.clone();
-            resigned.set_signature(random_signature(&mut rng));
+            resigned.set_signature(random_signature(&mut rng).unwrap());
             let resigned = transaction(&resigned);
             assert_eq!(resigned.txid(), tx.txid());
             assert_ne!(digests(&resigned).1, digests(&tx).1);
@@ -287,16 +295,18 @@ fn random_staking_faults_break_the_rule_they_should() {
 }
 
 // The effecting payloads of the four actions whose fields are all fixed-size, by length and
-// digest, and the authorizing payload's digest. Computed apart from this code, with Python's
-// `hashlib.blake2b` over the fields in their documented order.
+// digest, and the authorizing payload's digest. The lengths are counted by hand from the fields:
+// the wire tag (1), the tagged bond key (25), then Create's salt, detection tag, finalizer address
+// and amount (32 + 32 + 48 + 8), Unbond's spent txid (32), Withdraw's amount and txid (8 + 32),
+// Redelegate's two addresses and txid (48 + 48 + 32). The digests were recorded from this code.
 #[test]
 fn kat_staking_bundle_digests() {
     let [create, _, unbond, withdraw, redelegate] = actions();
     for (action, tag, len, digest) in [
-        (create, 1, 121, "3e0c0dfe72b1021115ccc356bd9e9142be4712cca031fa789d65f8e9ede91959"),
-        (unbond, 6, 65, "466bfe5c1bc07b0e7792bbe76354647e7fae83170e4dd945284730678eb4adfc"),
-        (withdraw, 7, 73, "4b473be80a822bd81d81a2173471cfb675dc55ed4c1f02343ee109b3c2e13f29"),
-        (redelegate, 8, 161, "59f2d35f31a4577c5be3146a47957efd282b1121cf73d3a1900800781cf8f3d3"),
+        (create, 1, 146, "64cac7a25a99d4a94651a75f888c3e1d209b51124b9b673ec9ad6225c0c210c7"),
+        (unbond, 6, 58, "ff86976547da2ebf8810f95869b9d9d8f2303312ca110dcbbf88209b9f523bc7"),
+        (withdraw, 7, 66, "86b04fa179fcd230073a0804212db428339ee9408741718cdd0469364f6b3229"),
+        (redelegate, 8, 154, "db543322177ecda796c01b165da1cfd531512b167a10c5dd6f3e75d43a9cea1f"),
     ] {
         let mut wire = Vec::new();
         action.write_effects(&mut wire).unwrap();
@@ -304,33 +314,37 @@ fn kat_staking_bundle_digests() {
         assert_eq!(hex::encode(txid::hash_v7_staking_effects_bytes(&action).as_bytes()), digest);
     }
     assert_eq!(
-        hex::encode(txid::hash_v7_staking_auth_bytes(&BOND_SIG).as_bytes()),
-        "61c20d5a4edc23f108bd41b9bebf4fb6a4f28b987c2a1d1583919d67869660dc"
+        hex::encode(txid::hash_v7_staking_auth_bytes(&bond_sig().unwrap()).as_bytes()),
+        "6b9df26b256d1b5a970d8d9276468a5ecdb105a66c1268d0b5065a678abf46a8"
     );
 }
 
 /// Stands in [`kat_staking_json`]'s table for the conversion's JSON, which is pinned apart.
 const CONVERSION_JSON_PINNED_BELOW: &str = "pinned below";
 
-// The JSON of staking actions and roster members, which RPC clients and the GUI read.
+// The JSON of staking actions and roster members, which RPC clients and the GUI read. Each action
+// is pinned unsigned, its signature `null`; a signed action's JSON has the signature's bytes as an
+// array in its place.
 #[test]
 fn kat_staking_json() {
+    let signed = format!("[4{}]", ",19".repeat(scheme::BLINCS_SIGNATURE_BYTES));
     for (action, expected) in actions().iter().zip([
-        r#"{"Create":{"amount_zats":1000000,"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","bond_salt":"1212121212121212121212121212121212121212121212121212121212121212","target_finalizer":"070707070707070707070707070707070707070707070707070707070707070787878787878787878787878787878787","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19]}}"#,
+        r#"{"Create":{"amount_zats":1000000,"unique_pubkey":"04111111111111111111111111111111111111111111111111","bond_salt":"1212121212121212121212121212121212121212121212121212121212121212","tag":"1717171717171717171717171717171717171717171717171717171717171717","target_finalizer":"070707070707070707070707070707070707070707070707070707070707070787878787878787878787878787878787","signature":null}}"#,
         CONVERSION_JSON_PINNED_BELOW,
-        r#"{"Unbond":{"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"spends":"1414141414141414141414141414141414141414141414141414141414141414"}}"#,
-        r#"{"Withdraw":{"amount_zats":1000000,"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"spends":"1414141414141414141414141414141414141414141414141414141414141414"}}"#,
-        r#"{"Redelegate":{"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"from_finalizer":"070707070707070707070707070707070707070707070707070707070707070787878787878787878787878787878787","to_finalizer":"080808080808080808080808080808080808080808080808080808080808080888888888888888888888888888888888","spends":"1414141414141414141414141414141414141414141414141414141414141414"}}"#,
+        r#"{"Unbond":{"unique_pubkey":"04111111111111111111111111111111111111111111111111","signature":null,"spends":"1414141414141414141414141414141414141414141414141414141414141414"}}"#,
+        r#"{"Withdraw":{"amount_zats":1000000,"unique_pubkey":"04111111111111111111111111111111111111111111111111","signature":null,"spends":"1414141414141414141414141414141414141414141414141414141414141414"}}"#,
+        r#"{"Redelegate":{"unique_pubkey":"04111111111111111111111111111111111111111111111111","signature":null,"from_finalizer":"070707070707070707070707070707070707070707070707070707070707070787878787878787878787878787878787","to_finalizer":"080808080808080808080808080808080808080808080808080808080808080888888888888888888888888888888888","spends":"1414141414141414141414141414141414141414141414141414141414141414"}}"#,
     ]) {
         if expected == CONVERSION_JSON_PINNED_BELOW {
             // Its hybrid signature is 2,485 bytes, written as a JSON array: pinned by its fields
             // up to the signature, then by the BLAKE3 hash of the whole.
-            let json = json(action);
-            assert!(json.starts_with(r#"{"ConvertFinalizerReward":{"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"bond_salt":"1212121212121212121212121212121212121212121212121212121212121212","this_finalizer":"49a2b1a729c0bd34f67b485e0b59058f802ae0b96a0591c49bd781dfa6f8f4d8","amount_zats":123456789,"last_conversion":"1414141414141414141414141414141414141414141414141414141414141414","finalizer_signature":[3,"#), "{json}");
-            assert_eq!(hex::encode(crate::bft::scheme::hash(json.as_bytes())), "2d9fcbe2aa267b1192621d819470a4f934973f7dd6608958223a86c83b3833f8");
+            let json = json(&action.unsigned());
+            assert!(json.starts_with(r#"{"ConvertFinalizerReward":{"unique_pubkey":"04111111111111111111111111111111111111111111111111","signature":null,"bond_salt":"1212121212121212121212121212121212121212121212121212121212121212","tag":"1717171717171717171717171717171717171717171717171717171717171717","this_finalizer":"49a2b1a729c0bd34f67b485e0b59058f802ae0b96a0591c49bd781dfa6f8f4d8","amount_zats":123456789,"last_conversion":"1414141414141414141414141414141414141414141414141414141414141414","finalizer_signature":[3,"#), "{json}");
+            assert_eq!(hex::encode(crate::bft::scheme::hash(json.as_bytes())), "1666b314eebe6f3d8473f22bb2c7bbbb7bd656b05a22321b2f859e33e8530350");
             continue;
         }
-        assert_eq!(json(action), expected);
+        assert_eq!(json(&action.unsigned()), expected);
+        assert_eq!(json(action), expected.replace("null", &signed));
     }
 
     let address = finalizer(7);
@@ -350,4 +364,144 @@ fn kat_roster_member_bytes() {
     member.write_to_vec(&mut bytes);
     assert_eq!(hex::encode(&bytes), "d8f4f8a6df81d79bc491056ab9e02a808f05590b5e487bf634bdc029a7b1a24940420f00000000000100000000000000151515151515151515151515151515151515151515151515151515151515151540420f000000000001070707070707070707070707070707070707070707070707070707070707070787878787878787878787878787878787");
     assert_eq!(RosterMember::read_from(&mut &bytes[..]).expect("parses"), member);
+}
+
+/// Each action's effecting data with its bond key's scheme tag set to `tag`.
+fn effects_with_key_tag(action: &StakingAction, tag: u8) -> Vec<u8> {
+    let mut wire = Vec::new();
+    action.write_effects(&mut wire).unwrap();
+    // The wire tag, then the tagged bond key.
+    assert_eq!(wire[1], BondKey::BLINCS_TAG);
+    wire[1] = tag;
+    wire
+}
+
+/// A staking action whose bond key is tagged with any scheme but BLINCS does not read.
+#[test]
+fn staking_action_whose_bond_key_is_not_blincs_is_refused() {
+    for action in actions() {
+        for tag in [0, Scheme::Ed25519 as u8, Scheme::MlDsa44Ed25519 as u8, 5] {
+            let wire = effects_with_key_tag(&action, tag);
+            assert!(parse_effect(action.bundle_type(), BundleVariant::DEFAULT, &wire).is_err(), "{:?} tag {tag}", action.kind());
+        }
+    }
+}
+
+#[test]
+fn staking_action_whose_bond_key_is_not_blincs_is_refused_control() {
+    for action in actions() {
+        let wire = effects_with_key_tag(&action, Scheme::Blincs as u8);
+        let read = parse_effect(action.bundle_type(), BundleVariant::DEFAULT, &wire).unwrap();
+        assert_eq!(read, V7EffectBundleBytes::Staking(action.unsigned()));
+    }
+}
+
+/// Where a creating action's detection tag starts: after the wire tag, the bond key and the salt.
+const DETECTION_TAG_AT: usize = 1 + BondKey::BYTES + 32;
+
+/// A creating action whose detection tag is a byte short or long does not read.
+#[test]
+fn detection_tag_of_another_length_is_refused() {
+    let [create, convert, ..] = actions();
+    for action in [create, convert] {
+        let mut wire = Vec::new();
+        action.write_effects(&mut wire).unwrap();
+        assert_eq!(wire[DETECTION_TAG_AT..DETECTION_TAG_AT + 32], BOND_TAG.0);
+        let mut short = wire.clone();
+        short.remove(DETECTION_TAG_AT);
+        let mut long = wire.clone();
+        long.insert(DETECTION_TAG_AT, 0x17);
+        for changed in [short, long] {
+            assert!(parse_effect(action.bundle_type(), BundleVariant::DEFAULT, &changed).is_err(), "{:?}", action.kind());
+        }
+    }
+}
+
+#[test]
+fn detection_tag_of_another_length_is_refused_control() {
+    let [create, convert, ..] = actions();
+    for action in [create, convert] {
+        let mut wire = Vec::new();
+        action.write_effects(&mut wire).unwrap();
+        // Any 32 bytes are a tag to consensus.
+        wire[DETECTION_TAG_AT..DETECTION_TAG_AT + 32].copy_from_slice(&[0xee; 32]);
+        let read = parse_effect(action.bundle_type(), BundleVariant::DEFAULT, &wire).unwrap();
+        let V7EffectBundleBytes::Staking(read) = read else { panic!("a staking action") };
+        assert_eq!(read.bond_tag(), Some(BondTag([0xee; 32])));
+    }
+}
+
+/// The authorizing data of a staking bundle: its sighash info, then the signature's bytes.
+fn authorization(signature: &[u8]) -> Vec<u8> {
+    [&[1, 0][..], signature].concat()
+}
+
+/// A staking bundle's authorizing data reads only as a whole tagged BLINCS signature.
+#[test]
+fn bond_authorization_of_another_scheme_or_length_is_refused() {
+    let whole = bond_sig().unwrap();
+    let hybrid = scheme::SecretKey::derive(Scheme::MlDsa44Ed25519, &[7; 32], 0).unwrap();
+    let hybrid = TaggedSignature::from(&hybrid.sign(crate::bft::BOND_SIGNATURE_CONTEXT, &[0x42; 32]).unwrap());
+    let ed25519 = TaggedSignature::ed25519([0x13; 64]);
+    for signature in [
+        hybrid.as_bytes().to_vec(),
+        ed25519.as_bytes().to_vec(),
+        whole.as_bytes()[..crate::bft::BOND_SIGNATURE_BYTES - 1].to_vec(),
+        [&whole.as_bytes()[..], &[0][..]].concat(),
+        Vec::new(),
+    ] {
+        assert!(super::staking::read_bond_authorization(&authorization(&signature)).is_err(), "{} bytes", signature.len());
+    }
+    let mut ed25519_tag = *whole.as_bytes();
+    ed25519_tag[0] = Scheme::Ed25519 as u8;
+    assert!(super::staking::read_bond_authorization(&authorization(&ed25519_tag)).is_err());
+}
+
+#[test]
+fn bond_authorization_of_another_scheme_or_length_is_refused_control() {
+    let whole = bond_sig().unwrap();
+    assert_eq!(super::staking::read_bond_authorization(&authorization(whole.as_bytes())).unwrap(), whole);
+}
+
+/// The staking signature hash of a transaction of `action` alone.
+fn staking_sighash(action: &StakingAction) -> [u8; 32] {
+    let tx = transaction(action);
+    let context = ::transparent::sighash::TransparentSigningContext::<zcash_protocol::value::Zatoshis>::new(vec![], vec![]);
+    let cache = sighash::V7SighashData::from_transaction(&tx, &(), &context).unwrap();
+    *cache
+        .signature_hash(&sighash::V7SignatureContext::Staking { bundle_type: action.bundle_type() })
+        .unwrap()
+        .as_ref()
+}
+
+/// A bond signature over one transaction's staking sighash does not authorize another
+/// transaction's action on the same bond.
+#[test]
+fn bond_signature_over_another_transaction_is_refused() {
+    let key = crate::bft::tests::bond_signing_key([0x21; 32]);
+    let [_, _, unbond, ..] = actions();
+    let mut unbond = unbond.clone();
+    let StakingAction::Unbond { unique_pubkey, .. } = &mut unbond else { unreachable!() };
+    *unique_pubkey = key.public_key();
+    let signature = key.sign(&staking_sighash(&unbond)).unwrap();
+    let StakingAction::Unbond { spends, .. } = &mut unbond else { unreachable!() };
+    *spends = TxId::from_bytes([0x15; 32]);
+    assert!(!crate::bft::verify_bond_signature(&key.public_key(), &staking_sighash(&unbond), &signature));
+}
+
+/// The bond key's signature over a transaction's staking sighash, which excludes the signature
+/// itself, verifies on the transaction that carries it.
+#[test]
+fn bond_signature_over_another_transaction_is_refused_control() {
+    let key = crate::bft::tests::bond_signing_key([0x21; 32]);
+    let [_, _, unbond, ..] = actions();
+    let mut unbond = unbond.clone();
+    let StakingAction::Unbond { unique_pubkey, .. } = &mut unbond else { unreachable!() };
+    *unique_pubkey = key.public_key();
+    let sighash = staking_sighash(&unbond);
+    unbond.set_signature(key.sign(&sighash).unwrap());
+    let read = Transaction::read(&to_bytes(&transaction(&unbond))[..], BranchId::Crosslink).unwrap();
+    let read = read.staking_action().unwrap();
+    assert_eq!(staking_sighash(&read), sighash);
+    assert!(crate::bft::verify_bond_signature(&read.bond_key().unwrap(), &sighash, read.signature().unwrap()));
 }

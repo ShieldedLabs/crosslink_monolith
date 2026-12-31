@@ -3481,7 +3481,7 @@ pub(crate) fn get_bond_create_action<P: Parameters>(
         if action.bond_terms().is_none() {
             continue;
         }
-        if action.unique_pubkey() == bond_key {
+        if action.bond_key() == Some(bond_key) {
             return Ok(Some(action));
         }
     }

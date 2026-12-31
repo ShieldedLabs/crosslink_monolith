@@ -1,8 +1,8 @@
-//! Crosslink's finalizer and bond identifiers: 32-byte values with no logic of their own, kept
+//! Crosslink's finalizer and bond identifiers: values with no logic of their own, kept
 //! here so that crates below `zcash_primitives`, such as `zcash_keys`, can name them.
 //! `zcash_primitives::bft` re-exports each of them, with the BFT and staking logic that uses them.
 //!
-//! Each is shown as 64 hex characters, byte-reversed where noted, as RPCs and the GUI show it;
+//! Each is shown as hex, byte-reversed where noted, as RPCs and the GUI show it;
 //! with the `serde` feature its JSON is that same string.
 
 use core::fmt;
@@ -137,14 +137,111 @@ impl<'de> serde::Deserialize<'de> for PubKeyID {
 }
 
 /// A bond's unique public key: the key that signs every action on the bond, and the
-/// bond's identity in state. Not a finalizer key and not a txid. Shown byte-reversed, as
-/// [PubKeyID] is, so a bond key reads the same wherever an RPC or the GUI shows one.
-#[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct BondKey(pub [u8; 32]);
-hex32_newtype_impls!(BondKey, true);
+/// bond's identity in state. Not a finalizer key and not a txid. Its bytes are a tagged BLINCS
+/// public key: the tag [BondKey::BLINCS_TAG], then the 24-byte verifying key. Every key and
+/// signature of the post-quantum design carries its scheme's tag; a bond key may be of BLINCS
+/// alone, so no other tag makes one. Shown as hex of the tagged bytes in stored order, as a key
+/// and not a hash.
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BondKey([u8; BondKey::BYTES]);
+
+impl BondKey {
+    /// The scheme tag of BLINCS (`zcash_primitives::bft::scheme::Scheme::Blincs`).
+    pub const BLINCS_TAG: u8 = 4;
+    /// A BLINCS verifying key's length.
+    pub const BLINCS_KEY_BYTES: usize = 24;
+    /// The tagged key's length.
+    pub const BYTES: usize = 1 + Self::BLINCS_KEY_BYTES;
+
+    /// The bond key whose BLINCS verifying key is `key`.
+    pub const fn from_blincs(key: [u8; Self::BLINCS_KEY_BYTES]) -> BondKey {
+        let mut bytes = [0u8; Self::BYTES];
+        bytes[0] = Self::BLINCS_TAG;
+        let mut i = 0;
+        while i < Self::BLINCS_KEY_BYTES {
+            bytes[1 + i] = key[i];
+            i += 1;
+        }
+        BondKey(bytes)
+    }
+
+    /// The bond key these tagged bytes are: `None` unless they are [BondKey::BYTES] long and
+    /// tagged [BondKey::BLINCS_TAG].
+    pub fn from_bytes(bytes: &[u8]) -> Option<BondKey> {
+        let bytes: [u8; Self::BYTES] = bytes.try_into().ok()?;
+        (bytes[0] == Self::BLINCS_TAG).then_some(BondKey(bytes))
+    }
+
+    /// The tag, then the key.
+    pub const fn as_bytes(&self) -> &[u8; Self::BYTES] {
+        &self.0
+    }
+
+    /// The BLINCS verifying key, without its tag.
+    pub fn blincs_key(&self) -> [u8; Self::BLINCS_KEY_BYTES] {
+        self.0[1..].try_into().expect("a bond key is a tag and a BLINCS key")
+    }
+}
+
+/// The bond key whose BLINCS key is all zero: a key no one holds.
+impl Default for BondKey {
+    fn default() -> Self {
+        BondKey::from_blincs([0; Self::BLINCS_KEY_BYTES])
+    }
+}
+
+/// Why text is not a [BondKey].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BondKeyParseError {
+    /// Not [BondKey::BYTES] bytes of hex.
+    Hex(hex::FromHexError),
+    /// Bytes of the right length whose tag is not [BondKey::BLINCS_TAG].
+    NotBlincs,
+}
+
+impl fmt::Display for BondKeyParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BondKeyParseError::Hex(error) => write!(f, "a bond key is {} hex characters: {error}", 2 * BondKey::BYTES),
+            BondKeyParseError::NotBlincs => write!(f, "a bond key's first byte is the BLINCS tag {:02x}", BondKey::BLINCS_TAG),
+        }
+    }
+}
+
+impl fmt::Display for BondKey { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt_byte_str(f, &self.0) } }
+impl fmt::Debug   for BondKey { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "BondKey({})", self) } }
+/// Reads the hex that [BondKey]'s Display writes.
+impl core::str::FromStr for BondKey {
+    type Err = BondKeyParseError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let mut bytes = [0u8; BondKey::BYTES];
+        hex::decode_to_slice(s, &mut bytes).map_err(BondKeyParseError::Hex)?;
+        BondKey::from_bytes(&bytes).ok_or(BondKeyParseError::NotBlincs)
+    }
+}
+#[cfg(feature = "serde")]
+impl serde::Serialize for BondKey {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for BondKey {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = <alloc::borrow::Cow<'de, str> as serde::Deserialize>::deserialize(deserializer)?;
+        s.parse().map_err(serde::de::Error::custom)
+    }
+}
 
 /// The random salt in a bond's terms, which separates two bonds one account creates on the same
 /// terms. Random bytes with no display convention, so shown in stored order.
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BondSalt(pub [u8; 32]);
 hex32_newtype_impls!(BondSalt, false);
+
+/// A bond's detection tag, which a creating action carries: a keyed hash of the bond under its
+/// owner's bond viewing key, by which that key finds its bonds on chain with one hash each.
+/// Nothing else can compute it, so consensus checks only its length. Shown in stored order.
+#[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BondTag(pub [u8; 32]);
+hex32_newtype_impls!(BondTag, false);

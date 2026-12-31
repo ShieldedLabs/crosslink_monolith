@@ -914,6 +914,44 @@ impl ColdSecretKey {
     }
 }
 
+/// A BLINCS key made from a 32-byte seed of its own, which draws each signature's randomness
+/// under `randomness_context` ([`BlincsSecretKey::sign`]): for keys that are neither hot nor
+/// cold, such as a bond's (`bft::BondSigningKey`), whose owners derive the seed themselves.
+/// Making one takes seconds; [`SeededBlincsKey::from_seed_and_tree`] makes it again at once.
+#[cfg(any(test, feature = "blincs-signing"))]
+pub struct SeededBlincsKey {
+    key: BlincsSecretKey,
+    randomness_context: &'static str,
+}
+
+#[cfg(any(test, feature = "blincs-signing"))]
+impl SeededBlincsKey {
+    pub fn from_seed(seed: [u8; 32], randomness_context: &'static str) -> SeededBlincsKey {
+        SeededBlincsKey { key: BlincsSecretKey::from_seed(seed), randomness_context }
+    }
+
+    /// The key of [`SeededBlincsKey::from_seed`], from the tree that key gave
+    /// ([`SeededBlincsKey::tree`]): see [`SecretKey::derive_from_tree`].
+    pub fn from_seed_and_tree(seed: [u8; 32], tree: &[u8], randomness_context: &'static str) -> Option<SeededBlincsKey> {
+        Some(SeededBlincsKey { key: BlincsSecretKey::from_seed_and_tree(seed, tree)?, randomness_context })
+    }
+
+    /// BLINCS's verifying key, untagged.
+    pub fn public_key(&self) -> [u8; BLINCS_PUBLIC_KEY_BYTES] {
+        *self.key.signer.public_key()
+    }
+
+    /// The nodes of the key's top tree, [`BLINCS_TREE_BYTES`] long. They are not secret.
+    pub fn tree(&self) -> &[u8] {
+        self.key.signer.tree()
+    }
+
+    /// Signs `message` in `context`, untagged. One key, context and message give one signature.
+    pub fn sign(&self, context: &[u8], message: &[u8]) -> Result<Box<[u8; BLINCS_SIGNATURE_BYTES]>, Error> {
+        self.key.sign(self.randomness_context, context, message)
+    }
+}
+
 #[cfg(any(test, feature = "blincs-signing"))]
 fn cold_blincs_seed(cold_seed: &[u8; 32]) -> [u8; 32] {
     let mut seed = [0u8; 32];

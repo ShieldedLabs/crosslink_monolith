@@ -22,6 +22,9 @@ use zcash_protocol::{
 };
 use zcash_script::{op, opcode::PushValue, script};
 
+use std::boxed::Box;
+
+use crate::bft::BondSigner;
 use crate::transaction::{
     EffectsOnly, StakingAction, Transaction, TransactionData, TxVersion, coinbase,
     components::orchard::bundle_version_for_branch,
@@ -114,6 +117,8 @@ pub enum Error<FE, SE = Infallible> {
     /// The staking action needs its bond key's signature, and [`Builder::put_staking_action`]
     /// was given no signing key.
     StakingSigningKeyNotAvailable,
+    /// The bond key could not sign the staking action.
+    BondSigning(crate::bft::scheme::Error),
     /// The transaction has inputs in excess of outputs and fees; the user must
     /// add a change output.
     ChangeRequired(ZatBalance),
@@ -245,6 +250,9 @@ impl<FE: fmt::Display, SE: fmt::Display> fmt::Display for Error<FE, SE> {
             }
             Error::StakingSigningKeyNotAvailable => {
                 write!(f, "The staking action's bond signing key is missing")
+            }
+            Error::BondSigning(e) => {
+                write!(f, "The bond key could not sign the staking action: {e:?}")
             }
             Error::ChangeRequired(amount) => write!(
                 f,
@@ -1287,7 +1295,7 @@ pub struct Builder<P, U> {
     orchard_bundle_version: Option<orchard::bundle::BundleVersion>,
     ironwood_builder: Option<orchard::builder::Builder>,
     /// The staking action and, if a bond key signs it, that key.
-    staking_action: Option<(StakingAction, Option<ed25519_zebra::SigningKey>)>,
+    staking_action: Option<(StakingAction, Option<Box<dyn BondSigner>>)>,
     _progress_notifier: U,
 }
 
@@ -1911,13 +1919,14 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
 
     /// Puts a staking action in the transaction and selects version 7, which carries it.
     ///
-    /// `signing_key` is the key of the bond that the action names. Every action needs it but
+    /// `signing_key` is the key of the bond that the action names, such as a
+    /// [`BondSigningKey`](crate::bft::BondSigningKey). Every action needs it but
     /// [`StakingAction::PublishHotKey`], which no bond key signs. The action's own
     /// bond signature is ignored.
     pub fn put_staking_action(
         &mut self,
         action: StakingAction,
-        signing_key: Option<ed25519_zebra::SigningKey>,
+        signing_key: Option<Box<dyn BondSigner>>,
     ) {
         self.staking_action = Some((action, signing_key));
         self.tx_version = TxVersion::V7;
@@ -2515,7 +2524,8 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                         })
                         .map_err(Error::Sighash)?
                         .as_ref();
-                    bond_signature = Some(BondSignature(signing_key.sign(&sighash).to_bytes()));
+                    bond_signature =
+                        Some(signing_key.sign_bond(&sighash).map_err(Error::BondSigning)?);
                 }
                 (unauthed_tx, transparent, Some(shielded), None)
             } else {

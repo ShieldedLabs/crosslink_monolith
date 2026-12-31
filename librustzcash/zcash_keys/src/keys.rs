@@ -251,7 +251,7 @@ impl Era {
 }
 
 mod bond;
-pub use bond::BondSpendingKey;
+pub use bond::{BondSpendingKey, BondViewingKey};
 
 /// Typecode under which the bond spending key is carried in the `unstable` USK encoding.
 ///
