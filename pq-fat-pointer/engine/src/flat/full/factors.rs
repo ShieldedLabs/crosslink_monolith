@@ -293,7 +293,7 @@ mod tests {
     fn position_tables_match_all_calls_including_predecessor_boundaries() {
         for n in [1usize, 3, 1024] {
             let b = Builder::new(Mode::Witness);
-            let log = (n * CALLS).next_power_of_two().ilog2() as usize;
+            let log = ((n * CALLS).next_power_of_two().ilog2() as usize).max(WIDTH.ilog2() as usize);
             let build = |u: u64| {
                 let values = (0..log)
                     .map(|i| F::new(i as u64 + u, u ^ 0x23, 8 * u))
@@ -335,7 +335,7 @@ mod tests {
         let beta = value(197);
         for n in [1usize, 31, 32, 33, 65, 1024] {
             let b = Builder::new(Mode::Witness);
-            let bits = (n * CALLS).next_power_of_two().ilog2() as usize;
+            let bits = ((n * CALLS).next_power_of_two().ilog2() as usize).max(WIDTH.ilog2() as usize);
             let input = |k: usize| {
                 (0..bits)
                     .map(|j| b.element(value(k + j)))
