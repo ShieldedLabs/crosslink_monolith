@@ -347,11 +347,16 @@ impl ZebradConfig {
     /// `export-chain` cannot apply different rules.
     ///
     /// Building the schedule panics on conflicting/interleaving rules, so a bad config is
-    /// rejected at load time.
+    /// rejected at load time. `state.disable_shipped_slashforks` leaves out the shipped rules.
     pub fn resolve_slashforks(&mut self) {
         use zebra_chain::parameters::SlashForkSchedule;
 
-        let schedule = SlashForkSchedule::new(self.state.slashforks.clone());
+        let user_slashforks = self.state.slashforks.clone();
+        let schedule = if self.state.disable_shipped_slashforks {
+            SlashForkSchedule::new_without_shipped(user_slashforks)
+        } else {
+            SlashForkSchedule::new(user_slashforks)
+        };
         self.state.slashforks = schedule.rules().to_vec();
         self.state.slashfork_schedule = std::sync::Arc::new(schedule);
     }

@@ -255,8 +255,14 @@ pub struct Config {
     /// merged list. `terminated_finalizers` takes each finalizer's identity as 64 hex characters.
     pub slashforks: Vec<SlashForkConfig>,
 
+    /// Ignore the slashfork rules shipped in the executable
+    /// ([`zebra_chain::parameters::slashfork::shipped_slashforks`]) and use only `slashforks`.
+    /// Defaults to `false`: the shipped rules apply. A node that ignores a shipped rule follows a
+    /// different chain from the nodes that apply it.
+    pub disable_shipped_slashforks: bool,
+
     /// Slashfork rules for this network. Not read from the config file; built from `slashforks`
-    /// by the caller.
+    /// and `disable_shipped_slashforks` by the caller.
     #[serde(skip)]
     pub slashfork_schedule: Arc<SlashForkSchedule>,
 }
@@ -401,6 +407,7 @@ impl Default for Config {
             bft_payload_mode: "inline".to_string(),
             proof_program: None,
             slashforks: Vec::new(),
+            disable_shipped_slashforks: false,
             slashfork_schedule: Default::default(),
         }
     }
