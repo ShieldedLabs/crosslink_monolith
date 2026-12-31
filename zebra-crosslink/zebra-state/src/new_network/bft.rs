@@ -4775,8 +4775,10 @@ fn publish_engine_status(snapshot: &tenderlink::engine::runtime::Snapshot<'_>, a
         parked_decision_height: *PARKED_DECISION_HEIGHT.lock().unwrap(),
         bft_restores: BFT_RESTORES.load(std::sync::atomic::Ordering::Relaxed),
         tenderlink_held: snapshot.catching_up,
-        conflicting_quorums: CONFLICTING_QUORUMS_SEEN.load(std::sync::atomic::Ordering::Relaxed),
+        // The lock on the reports is held to the end of this statement, and the count is raised only
+        // under it, so the count must be read after the reports.
         conflicts: CONFLICTING_QUORUMS_REPORTED.lock().unwrap().iter().map(|(conflict, _)| conflict.clone()).collect(),
+        conflicting_quorums: CONFLICTING_QUORUMS_SEEN.load(std::sync::atomic::Ordering::Relaxed),
     });
 }
 
