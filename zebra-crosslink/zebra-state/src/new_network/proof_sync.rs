@@ -236,7 +236,10 @@ pub(super) fn is_provable(voting: &VotingRoster) -> bool {
 mod tests {
     use rand::{rngs::StdRng, Rng, RngExt, SeedableRng};
     use tenderlink::{engine::PublicKey, SortedRosterMember};
-    use zcash_primitives::bft::{scheme::TaggedSignature, Certificate, TFCHash, VoteNamespace};
+    use zcash_primitives::bft::{
+        scheme::{TaggedSignature, BLINCS_PUBLIC_KEY_BYTES},
+        Certificate, TFCHash, VoteNamespace,
+    };
 
     use super::*;
 
@@ -323,7 +326,7 @@ mod tests {
             4 => voting.roster[seat].pub_key.0[rng.random_range(0..32)] ^= 1 << rng.random_range(0..8),
             5 => {
                 let PublicKey::Blincs(key) = &mut voting.roster[seat].hot_key else { unreachable!() };
-                key[rng.random_range(0..48)] ^= 1 << rng.random_range(0..8);
+                key[rng.random_range(0..BLINCS_PUBLIC_KEY_BYTES)] ^= 1 << rng.random_range(0..8);
             }
             _ => {
                 let mut added = voting.roster[seat].clone();
@@ -346,7 +349,7 @@ mod tests {
             let n = rng.random_range(1..=20);
             let roster: Vec<SortedRosterMember> = (0..n)
                 .map(|_| {
-                    let (mut identity, mut key) = ([0; 32], [0; 48]);
+                    let (mut identity, mut key) = ([0; 32], [0; BLINCS_PUBLIC_KEY_BYTES]);
                     rng.fill_bytes(&mut identity);
                     rng.fill_bytes(&mut key);
                     let stake = if rng.random() { rng.random_range(1..5) } else { rng.random_range(1..1 << 50) };
