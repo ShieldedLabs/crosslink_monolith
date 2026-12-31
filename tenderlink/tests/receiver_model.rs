@@ -114,6 +114,7 @@ fn seeded_receiver_schedules_preserve_capacity_freshness_and_token_origins() {
     let mut total_started = 0;
     let mut stale_rejections = 0;
     let mut full_rejections = 0;
+    let mut cleared = 0;
     for seed in 1..=12 {
         let cfg = ReceiverConfig {
             max_peers: 5,
@@ -217,6 +218,22 @@ fn seeded_receiver_schedules_preserve_capacity_freshness_and_token_origins() {
             );
             assert_eq!(receiver.peers(), latest.len());
             assert!(receiver.peers() <= cfg.max_peers);
+            // Phases 1 and 5 each start a round.
+            if event % 32 == 0 && [1, 5].contains(&(event / 32)) {
+                let eligible = latest.values().filter(|p| {
+                    p.update.status.config == local.config
+                        && p.update.status.height == local.height
+                        && now - p.received <= cfg.status_ttl
+                });
+                assert_eq!(
+                    active.len(),
+                    eligible.count().min(cfg.max_requests),
+                    "a round start left a peer unasked: seed={seed}, event={event}"
+                );
+                cleared += usize::from(receiver.retry_news().cleared.is_some());
+            } else {
+                assert_eq!(receiver.retry_news().cleared, None);
+            }
             for key in &active {
                 let p = latest.get(&key.peer).expect("request to a removed peer");
                 assert_eq!(key.generation, p.update.generation);
@@ -284,6 +301,7 @@ fn seeded_receiver_schedules_preserve_capacity_freshness_and_token_origins() {
         "schedule failed to exercise nominations"
     );
     assert!(stale_rejections > 100 && full_rejections > 0);
+    assert!(cleared > 0, "no round start met a running delay");
 }
 
 #[test]

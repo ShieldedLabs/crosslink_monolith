@@ -2015,6 +2015,34 @@ impl Network {
                     self.receiver
                         .poll(snapshot, self.sequence, now)
                         .map_err(core_error)?;
+                    let retries = self.receiver.retry_news();
+                    let identity = |member: u32| {
+                        let public = self.peers.iter().find(|p| p.member == Some(member)).and_then(|p| p.public);
+                        public.map(|id| hex::encode(&id.0[..4])).unwrap_or_default()
+                    };
+                    // The first doubling is routine: it follows any request left without an answer.
+                    let routine = config.request_timeout.saturating_mul(2);
+                    if let Some((member, delay)) = retries.doubled.filter(|(_, delay)| *delay > routine) {
+                        tracing::info!(
+                            name: "bft.request_delay_doubled",
+                            height = snapshot.height.0,
+                            round = snapshot.round,
+                            step = ?snapshot.step,
+                            peer = %identity(member),
+                            delay_seconds = delay as f64 / 1000.0,
+                            "a peer left an evidence request unanswered, so the next one to it waits longer",
+                        );
+                    }
+                    if let Some((member, left)) = retries.cleared {
+                        tracing::info!(
+                            name: "bft.request_delay_cleared",
+                            height = snapshot.height.0,
+                            round = snapshot.round,
+                            peer = %identity(member),
+                            left_seconds = left as f64 / 1000.0,
+                            "a round started, so every peer can be asked for evidence at once",
+                        );
+                    }
                     for peer in &self.peers {
                         if let Some(member) = peer.member {
                             let request = self.receiver.request_for(member);
