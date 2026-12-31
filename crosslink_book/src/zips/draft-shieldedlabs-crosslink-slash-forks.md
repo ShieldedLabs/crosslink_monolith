@@ -395,9 +395,9 @@ Steps to compute $S(r)$:
 2. For every bond in $E_{A-1}$ that is active with its target in $F$: add it to $S$.
 3. For every bond in $E_{A-1}$ that is unbonding with its target in $F$, with its unbond in a block
    at height $u$: if $A - W < u < A$, add it to $S$.
-4. For every redelegate in a block of the interior whose finalizer to move from is in $F$, add the
-   redelegated bond, active or unbonding, if it has a record in $E_{A-1}$. A bond created after the
-   redelegate under the same bond key is another bond.
+4. For every redelegate in a block of the interior whose finalizer to move from is in $F$: if a
+   bond, active or unbonding, has a record in $E_{A-1}$ under the redelegate's bond key, add it to
+   $S$, whenever it was created.
 5. Return $S$.
 
 No bond that was delegated to a finalizer in $F$ in the slash window is withdrawn before the burn
@@ -405,10 +405,11 @@ No bond that was delegated to a finalizer in $F$ in the slash window is withdraw
 height, and a bond burned by one has no record when the next burns.
 
 $S(r)$ is the set of bonds that were delegated to a finalizer in $F$ at the end of some block of
-$[A - W, A)$, together with the bonds that a redelegate in a block of the interior moved from a
-finalizer in $F$. The second set reaches bonds that no block end shows on a finalizer in $F$: a bond
-created on $T \in F$ and redelegated away in one block, or redelegated onto $T$ and away from it in
-one block, is added by step 4.
+$[A - W, A)$, together with the bonds under a bond key that a redelegate in a block of the interior
+moved from a finalizer in $F$. The second set reaches bonds that no block end shows on a finalizer
+in $F$: a bond created on $T \in F$ and redelegated away in one block, or redelegated onto $T$ and
+away from it in one block, is added by step 4, and so is a bond created under the key of a burned
+bond that had left $T$.
 
 The whole value of a burned bond is burned. The stake of every finalizer at a snapshot of height $A$
 or more excludes it.
@@ -588,8 +589,8 @@ slash fork then acts as a deadline by which stakers move, more than as a punishm
 
 Most staking actions that landed on chain are unrelated to any terminated finalizer. Reclaiming them
 would be unjust and would need extra machinery, and in a long stall, ignoring them would look like a
-very large reorganization. So a slash fork respects them, and burns only the bonds delegated to a
-terminated finalizer in the slash window, and its finalizer rewards.
+very large reorganization. So a slash fork respects them, and burns only the bonds whose bond keys
+were delegated to a terminated finalizer in the slash window, and its finalizer rewards.
 
 Without BB4, a terminated finalizer could convert its accumulated commission into a fresh bond
 outside the burn set and keep its stake. Burning the balance at activation makes the finalizer
