@@ -4,9 +4,10 @@
 
 Crosslink node, wallet, and visualizer STP endpoints now use pqIK3. Reuse your
 identity seed, but re-export addresses and wallet control keys: the public identities
-change, and editing the selector on a Noise address does not convert it. Configure
-`state.network_initial_peers` with fresh pqIK3 seed-node addresses; there are no
-built-in PQ bootstrap peers until the operators supply their new addresses.
+change, and editing the selector on a Noise address does not convert it. A Nightly
+build has its three pqIK3 seed-node addresses built in. A featurenet build has none
+until the v24 seed nodes start: until then, configure `state.network_initial_peers`
+with fresh pqIK3 seed-node addresses.
 
 
 - **What this is:** a list of everything that tooling and nodes built against branch `main` have to change to work with branch `dev`, which is to be deployed onto `main` as a featurenet. It is written for operators and for a coding agent that has a checkout of this repository. Unless a line says otherwise, heights, names and peers are those of a featurenet build, which has the `// @Featurenet` lines of the source active. See [Which network a build joins](#which-network-a-build-joins).
@@ -649,7 +650,7 @@ An ordinary node operator changes only the config. This section is for crawlers,
 | Item | Old | New | Where in the repo |
 |---|---|---|---|
 | STP application ID | one value for every network, `MAGIC2_APP_CROSSLINK` | `MAGIC2_APP_CROSSLINK ^ (network magic as u32 LE, widened to u64)` | `application_id()` in `tenderlink/src/transport.rs` |
-| Peer address suffix | `-fCmrBqp` | same | |
+| Peer address suffix | `-fCmrBqp` | `ibsdmsFQ` (pqIK3). An address with the old suffix is refused and cannot be converted by editing it. | `zebra-crosslink/peer-networking/src/discovery.rs` |
 | `PROTOCOL_VERSION` of peer packets | 1 | 1 | `zebra-crosslink/peer-networking/src/protocol.rs` |
 | Capability `1<<1` (`CAPABILITY_BFT_VALID_ROUND`) | sent | deleted | same file |
 | Capability `1<<3` (`CAPABILITY_CERTIFICATE_PROOFS`) | | sent: the node reads messages 0x47, 0x49 and 0x4B | same file |

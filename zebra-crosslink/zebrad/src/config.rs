@@ -365,9 +365,13 @@ impl ZebradConfig {
 
         Self {
             state: zebra_state::config::Config {
-                // Configure pqIK3 bootstrap addresses after the seed nodes publish
-                // their new identities. Legacy Noise keys cannot be reused.
-                network_initial_peers: vec![],
+                // Nightly builds reach the nightly nodes and use the nightly network magic below: a
+                // build uses either every @Nightly line or every @Featurenet line.
+                network_initial_peers: vec![
+                    "[::ffff:95.179.185.109]:12001:ibsdmsFQ:yQqhaALi8TTaJjc5w98gzbSvjypTkDB1FWf0MR1FHj4".to_owned(), // @Nightly
+                    "[::ffff:45.76.22.55]:12001:ibsdmsFQ:gKxFTUVJQQbLCvCK6zJnyt3On2byKGRcGZv2_6ewDPg".to_owned(), // @Nightly
+                    "[::ffff:167.179.76.133]:12001:ibsdmsFQ:XLI7GvI2sG3H6jba1LwbsKKZo7warteH5oGe0j1XBCY".to_owned(), // @Nightly
+                ],
                 ..Default::default()
             },
 
