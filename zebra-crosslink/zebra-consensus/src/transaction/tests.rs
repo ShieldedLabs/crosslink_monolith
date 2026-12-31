@@ -7008,11 +7008,109 @@ mod staking_signature {
         assert_eq!(sighash(&tx_with(Some(action.clone()))), sighash(&signed_with(action, &key)));
     }
 
+    /// An action the test builder is given unsigned carries a tagged all-zero signature, which
+    /// verifies under no key: `check::staking_action_signature` refuses it.
     #[test]
-    fn unsigned_is_rejected() {
+    fn zero_signature_is_rejected() {
         let (action, _) = create_action([0xa1; 32]);
-        let err = check(&tx_with(Some(action))).unwrap_err();
+        let tx = tx_with(Some(action));
+        assert!(tx.staking_action().unwrap().signature().is_some_and(|signature| signature.as_bytes()[1..].iter().all(|&byte| byte == 0)));
+        let err = check(&tx).unwrap_err();
         assert!(matches!(err, TransactionError::StakingActionSignatureInvalid { .. }));
+    }
+
+    #[test]
+    fn zero_signature_is_rejected_control() {
+        let (action, key) = create_action([0xa1; 32]);
+        assert!(check(&signed_with(action, &key)).is_ok());
+    }
+
+    /// The signed transaction's bytes without the authorizing entry of its staking bundle. The
+    /// transaction's other bundles have no authorizing data, so its authorizing map, which ends
+    /// the transaction, holds that entry alone: a count of 1, the entry's bundleType, bundleVariant
+    /// 0 and payload length, then the payload, a `sighashInfo` of [1, 0] and the signature.
+    fn without_its_authorizing_entry(tx: &Transaction) -> Vec<u8> {
+        use zebra_chain::serialization::ZcashSerialize;
+        let mut bytes = tx.zcash_serialize_to_vec().expect("a test transaction serializes");
+        let action = tx.staking_action().expect("the transaction has a staking action");
+        let signature = action.signature().expect("the action is signed").as_bytes();
+        let payload_len = u16::try_from(2 + signature.len()).expect("a bond signature is short").to_le_bytes();
+        let bundle_type = u8::try_from(action.bundle_type().to_u64()).expect("a staking bundle type is one byte");
+        let mut entry = vec![1, bundle_type, 0, 0xfd, payload_len[0], payload_len[1], 1, 0];
+        entry.extend_from_slice(signature);
+        assert!(bytes.ends_with(&entry), "the authorizing map holds the staking entry alone");
+        bytes.truncate(bytes.len() - entry.len());
+        bytes.push(0);
+        bytes
+    }
+
+    /// A staking action naming a bond, in a transaction with no authorizing entry for its bundle,
+    /// does not parse: converting the wire body to typed bundles refuses a bond-signed staking
+    /// bundle without authorizing data (`V7ConversionError::MissingAuthorization`, in
+    /// zcash_primitives' `v7_retained_for_conversion`). `validate_auth_correspondence` judges
+    /// only an entry that is present. So the action never reaches
+    /// `check::staking_action_signature`, whose refusal of an action with no signature holds
+    /// only for a transaction built in memory.
+    #[test]
+    fn bond_action_with_no_authorizing_entry_does_not_parse() {
+        use zebra_chain::serialization::ZcashDeserializeInto;
+        let (action, key) = create_action([0xa1; 32]);
+        let bytes = without_its_authorizing_entry(&signed_with(action, &key));
+        let err = bytes.zcash_deserialize_into::<Transaction>().unwrap_err();
+        assert!(err.to_string().contains("has no authorizing data"), "{err}");
+    }
+
+    /// The same action, signed, with its authorizing entry, parses and passes the check.
+    #[test]
+    fn bond_action_with_no_authorizing_entry_does_not_parse_control() {
+        use zebra_chain::serialization::{ZcashDeserializeInto, ZcashSerialize};
+        let (action, key) = create_action([0xa1; 32]);
+        let tx = signed_with(action, &key);
+        without_its_authorizing_entry(&tx);
+        let bytes = tx.zcash_serialize_to_vec().expect("a test transaction serializes");
+        let parsed: Transaction = bytes.zcash_deserialize_into().expect("the signed transaction parses");
+        assert_eq!(parsed, tx);
+        assert!(check(&parsed).is_ok());
+    }
+
+    /// The signed transaction's bytes with one bit flipped in the only run of the 32 bytes `field`.
+    fn with_field_changed(tx: &Transaction, field: &[u8; 32]) -> Vec<u8> {
+        use zebra_chain::serialization::ZcashSerialize;
+        let mut bytes = tx.zcash_serialize_to_vec().expect("a test transaction serializes");
+        let mut runs = bytes.windows(field.len()).enumerate().filter(|(_, window)| window == field).map(|(at, _)| at);
+        let at = runs.next().expect("the transaction carries the field");
+        assert_eq!(runs.next(), None, "the field occurs once");
+        bytes[at + 7] ^= 0x10;
+        bytes
+    }
+
+    /// The bond signature covers the detection tag and the salt: a signed Create whose tag, or
+    /// whose salt, is changed afterwards still parses, and `check::staking_action_signature`
+    /// refuses it, as the sighash it was signed over is not the transaction's.
+    #[test]
+    fn changed_tag_or_salt_is_rejected() {
+        use zebra_chain::serialization::ZcashDeserializeInto;
+        let (action, key) = create_action([0xa1; 32]);
+        let (Some(tag), Some((_, _, salt))) = (action.bond_tag(), action.bond_terms()) else {
+            panic!("a create carries a tag and a salt");
+        };
+        let tx = signed_with(action, &key);
+        for (name, field) in [("tag", tag.0), ("salt", salt.0)] {
+            let parsed: Transaction = with_field_changed(&tx, &field).zcash_deserialize_into().expect("a changed tag or salt parses");
+            assert_ne!(parsed.staking_action(), tx.staking_action(), "{name}");
+            let err = check(&parsed).unwrap_err();
+            assert!(matches!(err, TransactionError::StakingActionSignatureInvalid { .. }), "{name}: {err:?}");
+        }
+    }
+
+    #[test]
+    fn changed_tag_or_salt_is_rejected_control() {
+        use zebra_chain::serialization::{ZcashDeserializeInto, ZcashSerialize};
+        let (action, key) = create_action([0xa1; 32]);
+        let tx = signed_with(action, &key);
+        let parsed: Transaction = tx.zcash_serialize_to_vec().expect("a test transaction serializes").zcash_deserialize_into().expect("the signed transaction parses");
+        assert_eq!(parsed, tx);
+        assert!(check(&parsed).is_ok());
     }
 
     /// A bond signature verifies only under the key the action names: another bond key's
@@ -7038,17 +7136,16 @@ mod staking_signature {
         bytes
     }
 
-    /// A bond key tagged with any scheme but BLINCS is no bond key: a transaction carrying one
-    /// does not parse, so it never reaches the signature check, whatever it is signed with.
+    /// A bond key tagged with any scheme but BLINCS of the bonds' shape is no bond key, not even
+    /// one tagged as a finalizer's BLINCS key: a transaction carrying one does not parse, so it
+    /// never reaches the signature check, whatever it is signed with.
     #[test]
     fn bond_key_of_another_scheme_does_not_parse() {
         use zebra_chain::serialization::ZcashDeserializeInto;
         let (action, key) = create_action([0xa1; 32]);
         let tx = signed_with(action, &key);
-        for tag in [0, 1, 2, 3, BondKey::BLINCS_TAG ^ 0x40, 0xff] {
-            if tag == BondKey::BLINCS_TAG {
-                continue;
-            }
+        let finalizer_blincs = zcash_primitives::bft::scheme::Scheme::Blincs as u8;
+        for tag in [0, 1, 2, 3, finalizer_blincs, BondKey::BLINCS_TAG ^ 0x40, 0xff] {
             let bytes = with_bond_key_tag(&tx, &key.public_key(), tag);
             assert!(bytes.zcash_deserialize_into::<Transaction>().is_err(), "tag {tag}");
         }
