@@ -9,7 +9,7 @@
 //!   32-byte STP seed by [seed_from_text]. The resulting STP address is printed at startup.
 //! - Viewing (`Hello`, `Discover`, `VizSubscribe`) is open to any STP peer. `Control` is only for
 //!   peers whose static public key is in `stp.control_keys`; the key is the one
-//!   the Noise IK handshake proved (`Event::Connected { address.key }`, set from the
+//!   the pqIK3 handshake proved (`Event::Connected { address.key }`, set from the
 //!   initiator's static key, shielded_transport_pigeon-6.0.0 src/stp.rs:8527, 8687, 4949).
 //! - STP messages are unordered and best-effort: a client resends a request that got no
 //!   answer, with the same id. Requests of one peer are handled in arrival order by that
@@ -41,7 +41,7 @@ use shielded_transport_pigeon::pump::Event;
 use shielded_transport_pigeon::stp::{
     b64, new_keypair_from_connect_magic1_with_seed, new_pump_with_options, ConnectionKey, Dscp,
     IdentityKeyPair, NetworkThreadOptions, STPAddress,
-    CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+    CONNECT_MAGIC1_PQ3,
 };
 use tokio::sync::Notify;
 use tracing::{error, info, warn};
@@ -93,10 +93,10 @@ pub fn seed_from_text(text: &str) -> [u8; 32] {
 /// The STP keypair for the seed text.
 pub fn identity_from_text(text: &str) -> IdentityKeyPair {
     new_keypair_from_connect_magic1_with_seed(
-        CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+        CONNECT_MAGIC1_PQ3,
         seed_from_text(text),
     )
-    .expect("the Noise IK magic always derives a keypair")
+    .expect("the pqIK3 magic always derives a keypair")
 }
 
 /// The seed text: the configured one, else the one persisted at `state_dir/SEED_FILE_NAME`,
@@ -152,7 +152,7 @@ pub fn parse_client_key(text: &str) -> Result<Vec<u8>, String> {
             return Ok(key);
         }
     }
-    let magic = b64(&CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b.to_le_bytes()[..6]);
+    let magic = b64(&CONNECT_MAGIC1_PQ3.to_le_bytes()[..6]);
     if let Some(address) = STPAddress::parse(&format!("[::]:1:{magic}:{text}")) {
         return Ok(address.key);
     }
@@ -252,7 +252,6 @@ pub fn spawn(handle: NodeHandle, setup: StpSetup) -> std::io::Result<StpService>
         }
     };
     let (mut pump, mut endpoint) = new_pump_with_options(
-        vec![setup.keypair.clone()],
         setup.listen.port(),
         None,
         // As tenderlink (tenderlink/src/lib.rs SharedTransport::new).
@@ -265,6 +264,7 @@ pub fn spawn(handle: NodeHandle, setup: StpSetup) -> std::io::Result<StpService>
             ..Default::default()
         },
     );
+    assert!(endpoint.try_listen(&setup.keypair), "could not enqueue STP listener");
     let stop = Arc::new(AtomicBool::new(false));
     let rt = tokio::runtime::Handle::current();
 
@@ -324,7 +324,7 @@ pub fn spawn(handle: NodeHandle, setup: StpSetup) -> std::io::Result<StpService>
                                 Err(err) => state.queues.reply(0, NodeMsg::Error(format!("undecodable request: {err:?}"))),
                             }
                         }
-                        Event::ConnectFailed { .. } => {}
+                        Event::ConnectFailed { .. } | Event::ReceiveMaximum { .. } => {}
                     }
                 }
                 if last_sweep.elapsed() >= Duration::from_secs(1) {

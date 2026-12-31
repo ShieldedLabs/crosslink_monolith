@@ -47,7 +47,7 @@ opt-level = 3
 network-trace = { path = "../zebra-crosslink/network-trace" }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
-shielded_transport_pigeon = "7.0"
+shielded_transport_pigeon = "12.0.0"
 blake3 = "1.8.2"
 ed25519-zebra = "5.0.0"
 hex = "0.4.3"

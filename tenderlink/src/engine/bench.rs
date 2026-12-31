@@ -1279,7 +1279,7 @@ async fn run_inner(
     let identities: Vec<_> = (0..online)
         .map(|i| {
             crate::new_keypair_from_connect_magic1_with_seed(
-                crate::CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+                crate::CONNECT_MAGIC1_PQ3,
                 seed("transport", i),
             )
             .ok_or_else(|| invalid("STP identity construction failed"))

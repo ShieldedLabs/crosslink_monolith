@@ -50,7 +50,7 @@ seed_file = "@ROOT@/dilated_regtest/out/state0.seed"
 bft_public_address = "127.0.0.1:12301"
 network_identity_seed_string = "This is node one."
 network_local_port = 12001
-network_initial_peers = ["[::ffff:127.0.0.1]:12002:-fCmrBqp:kadD12IIrFqeXeftIyVA3mgLY4WovpjYK7dgWlVjR0g"]
+network_initial_peers = ["[::ffff:127.0.0.1]:12002:ibsdmsFQ:n3wA8tTe6ZQ0DUDUR1l6pfNCo3Qhl0HtpuuS4v3Ct_I"]
 
 [state.network_checkpoint]
 height = 0

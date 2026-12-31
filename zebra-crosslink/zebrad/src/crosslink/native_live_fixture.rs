@@ -42,7 +42,7 @@ impl Relay {
         )
         .ok_or("invalid receiver address")?;
         let key = tenderlink::new_keypair_from_connect_magic1_with_seed(
-            tenderlink::CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+            tenderlink::CONNECT_MAGIC1_PQ3,
             *blake3::hash(b"native handover live relay").as_bytes(),
         )
         .ok_or("cannot create fixture transport identity")?;

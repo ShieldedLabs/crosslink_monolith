@@ -255,11 +255,11 @@ impl NetworkThreadHandle {
 mod tests {
     use super::*;
     use shielded_transport_pigeon::stp::{ConnectionStats, new_keypair_from_connect_magic1,
-        CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b};
+        CONNECT_MAGIC1_PQ3};
     use std::net::Ipv6Addr;
 
     fn key() -> IdentityKeyPair {
-        new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b).unwrap()
+        new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3).unwrap()
     }
     fn port() -> u16 {
         super::super::tests::free_port()

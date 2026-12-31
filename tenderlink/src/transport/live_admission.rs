@@ -661,11 +661,11 @@ mod tests {
     use super::*;
     use admission_plan::Limit;
     use shielded_transport_pigeon::stp::{
-        CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b, new_keypair_from_connect_magic1,
+        CONNECT_MAGIC1_PQ3, new_keypair_from_connect_magic1,
     };
     use std::net::Ipv6Addr;
     fn peer(tier: PeerTier, port: u16) -> (ConnectionKey, PeerState) {
-        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b)
+        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3)
             .unwrap();
         let address = STPAddress::from(Ipv6Addr::LOCALHOST, port, &key);
         (
@@ -761,7 +761,7 @@ mod tests {
     }
     #[test]
     fn hub_opt_in_survives_later_attach_and_preserves_bounds_and_first_heads() {
-        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b)
+        let key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3)
             .unwrap();
         let limits = TransportLimits {
             consumer_inbox_messages: 2,
@@ -898,7 +898,7 @@ mod tests {
     fn opt_in_one_message_windows_deliver_over_real_stp_loopback() {
         let node = || {
             let key =
-                new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b)
+                new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3)
                     .unwrap();
             let port = super::super::tests::free_port();
             let address = STPAddress::from(Ipv6Addr::LOCALHOST, port, &key);
@@ -1045,7 +1045,7 @@ mod tests {
     }
     fn recurring_hub(limits: TransportLimits, policy: Option<Policy>) -> Hub {
         let local =
-            new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b)
+            new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3)
                 .unwrap();
         let (mut handle, _) = NetworkThreadHandle::new_unstarted(
             vec![local],

@@ -46,7 +46,7 @@
 //!   default (src/wire.rs:565-568), or the constructor panics (src/stp.rs:7845-7856).
 //!   Messages over 2 MiB are FEC-segmented (src/stp.rs:1992). Tenderlink uses 4 MiB
 //!   (tenderlink/src/transport.rs:162).
-//! - Identity: `new_keypair_from_connect_magic1_with_seed(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+//! - Identity: `new_keypair_from_connect_magic1_with_seed(CONNECT_MAGIC1_PQ3,
 //!   seed: [u8; 32])` (src/stp.rs:295, magic at :20) derives an x25519 keypair from a seed via
 //!   ChaCha20. The node's 32-byte seed comes from hashing the seed text in its config.
 //! - Address: `STPAddress { ip: Ipv6Addr, port, magic1, key }` (src/stp.rs:333), built with

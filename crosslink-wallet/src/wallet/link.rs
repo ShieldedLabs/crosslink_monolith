@@ -33,7 +33,7 @@ use crosslink_visualizer_link::{
 use shielded_transport_pigeon::pump::{Event, LockfreeEndpoint};
 use shielded_transport_pigeon::stp::{
     new_keypair_from_connect_magic1_with_seed, new_pump_with_options, ConnectionKey, Dscp,
-    IdentityKeyPair, NetworkThreadOptions, STPAddress, CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+    IdentityKeyPair, NetworkThreadOptions, STPAddress, CONNECT_MAGIC1_PQ3,
 };
 
 /// How often an unanswered request is sent again.
@@ -57,8 +57,8 @@ pub fn client_identity(wallet_seed: &[u8; 32]) -> IdentityKeyPair {
     hash.update(b"crosslink-wallet stp client identity v1");
     hash.update(wallet_seed);
     let derived: [u8; 32] = hash.finalize().into();
-    new_keypair_from_connect_magic1_with_seed(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b, derived)
-        .expect("Noise IK x25519 is a supported magic1")
+    new_keypair_from_connect_magic1_with_seed(CONNECT_MAGIC1_PQ3, derived)
+        .expect("pqIK3 is a supported magic1")
 }
 
 /// The printable form of an identity's public key: base64, the last field of an STP address,
@@ -134,7 +134,7 @@ impl NodeLink {
         // Port 0: the OS picks one; nobody dials a wallet. The send buffer's upper bound must
         // exceed the largest message (a viz response or a test-format file).
         let (mut pump, endpoint) =
-            new_pump_with_options(vec![identity], 0, None, (1_000_000, 512 * 1024, 4 * MAX_MESSAGE_SIZE as u32), MAX_MESSAGE_SIZE, options);
+            new_pump_with_options(0, None, (1_000_000, 512 * 1024, 4 * MAX_MESSAGE_SIZE as u32), MAX_MESSAGE_SIZE, options);
         let pump_stop = shared.clone();
         std::thread::Builder::new()
             .name("wallet-stp-pump".into())
@@ -148,7 +148,7 @@ impl NodeLink {
         let loop_address = address.clone();
         std::thread::Builder::new()
             .name("wallet-stp-link".into())
-            .spawn(move || ClientLoop::new(endpoint, loop_address, loop_shared, cmd_rx).run())
+            .spawn(move || ClientLoop::new(identity, endpoint, loop_address, loop_shared, cmd_rx).run())
             .expect("failed to spawn the STP link thread");
         NodeLink { cmds, _owner: Arc::new(Stopper(shared.clone())), shared, address, client_key }
     }
@@ -233,6 +233,7 @@ fn msg_kind(msg: &NodeMsg) -> &'static str {
 }
 
 struct ClientLoop {
+    identity: IdentityKeyPair,
     endpoint: LockfreeEndpoint,
     address: STPAddress,
     shared: Arc<Shared>,
@@ -275,10 +276,10 @@ fn same_subscription(a: &RequestToZebra, b: &RequestToZebra) -> bool {
 }
 
 impl ClientLoop {
-    fn new(endpoint: LockfreeEndpoint, address: STPAddress, shared: Arc<Shared>, cmds: mpsc::Receiver<Cmd>) -> Self {
+    fn new(identity: IdentityKeyPair, endpoint: LockfreeEndpoint, address: STPAddress, shared: Arc<Shared>, cmds: mpsc::Receiver<Cmd>) -> Self {
         let now = Instant::now();
         ClientLoop {
-            endpoint, address, shared, cmds,
+            identity, endpoint, address, shared, cmds,
             peer: None, greeted: false, dialling: false,
             next_dial: now, last_heard: now, last_hello: now,
             next_id: 1, hello_id: 0, pending: HashMap::new(),
@@ -336,7 +337,7 @@ impl ClientLoop {
             let mut busy = false;
 
             if self.peer.is_none() && !self.dialling && now >= self.next_dial {
-                self.dialling = self.endpoint.try_connect(self.address.clone());
+                self.dialling = self.endpoint.try_connect(&self.identity, self.address.clone());
                 if !self.dialling { self.next_dial = now + REDIAL_EVERY; }
             }
 
@@ -380,6 +381,7 @@ impl ClientLoop {
                             self.lost(format!("disconnected: {reason:?}"));
                         }
                     }
+                    Event::ReceiveMaximum { .. } => {},
                     Event::Message { peer, data } => {
                         if Some(peer) != self.peer { continue; }
                         self.last_heard = now;

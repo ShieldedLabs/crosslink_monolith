@@ -198,7 +198,7 @@ mod tests {
         network.pull.current_connections = (2..=4)
             .map(|id| {
                 let key = crate::new_keypair_from_connect_magic1_with_seed(
-                    crate::CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+                    crate::CONNECT_MAGIC1_PQ3,
                     [id; 32],
                 )
                 .unwrap();
@@ -247,7 +247,7 @@ mod tests {
             for fair in [false, true] {
                 let (mut config, _) = super::super::tests::fixture();
                 let key = crate::stp::new_keypair_from_connect_magic1(
-                    crate::CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+                    crate::CONNECT_MAGIC1_PQ3,
                 )
                 .unwrap();
                 config.transport = SharedTransport::with_limits(

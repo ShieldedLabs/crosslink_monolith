@@ -5,7 +5,7 @@ use rand::seq::{IteratorRandom, SliceRandom};
 use rand::RngExt;
 use static_assertions::const_assert;
 use tenderlink::stp::{
-    max_single_datagram_message_size, CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+    max_single_datagram_message_size, CONNECT_MAGIC1_PQ3,
     ConnectionKey, STPAddress,
 };
 use tenderlink::transport::{address_group, address_prefix};
@@ -16,45 +16,25 @@ use crate::protocol::{
     PACKET_TYPE_PEER_ADDRESS_LIST, PACKET_TYPE_TRY_HOLE_PUNCH, PACKET_TYPE_WANT_HOLE_PUNCH,
 };
 
-/// STP 2.0 selector (`-fCmrBqp`). The handshake rejects older selectors,
-/// so `initial_peer` upgrades configured addresses before dialing.
-pub const CRYPTO_MAGIC: u64 = CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b;
+/// Crosslink uses the pqIK3 handshake exclusively.
+pub const CRYPTO_MAGIC: u64 = CONNECT_MAGIC1_PQ3;
 
-/// Earlier Noise IK selectors for X25519 keys. Zebra v16 and v17 generated
-/// STP 0.x addresses (`1fgEw5Nx`). STP 1.x used `11Q8bpGo`. The seed alone
-/// determines the key, so upgrading the selector preserves peer identity.
-const OLD_CRYPTO_MAGIC1S: [u64; 2] = [0x7193_c304_f8d5, 0xa891_6e3c_54d7];
-
-/// What startup does with one `network_initial_peers` entry.
 #[derive(Debug, PartialEq)]
 pub enum InitialPeer {
-    /// Dial this address with its current selector.
     Dial(STPAddress),
-    /// Dial the same peer with the current handshake selector.
-    Updated(STPAddress),
-    /// Not dialled, and why.
     Skipped(String),
 }
 
-/// Parse a seed address and migrate older selectors for the same handshake.
+/// Legacy Noise addresses cannot be converted to PQ identities.
 pub fn initial_peer(peer_str: &str) -> InitialPeer {
-    let Some(mut address) = STPAddress::parse(peer_str) else {
+    let Some(address) = STPAddress::parse(peer_str) else {
         return InitialPeer::Skipped("not an STP address".to_string());
     };
-    if address.magic1 == CRYPTO_MAGIC {
-        return InitialPeer::Dial(address);
+    if address.magic1 == CRYPTO_MAGIC && address.key.len() == 32 {
+        InitialPeer::Dial(address)
+    } else {
+        InitialPeer::Skipped("requires a pqIK3 address with a 32-byte identity".to_string())
     }
-    if OLD_CRYPTO_MAGIC1S.contains(&address.magic1) {
-        address.magic1 = CRYPTO_MAGIC;
-        return InitialPeer::Updated(address);
-    }
-    InitialPeer::Skipped(format!(
-        "its selector {} ({}) is not this node's {} ({})",
-        tenderlink::stp::b64(&address.magic1.to_le_bytes()[..6]),
-        tenderlink::stp::crypto_string_from_connect_magic1(address.magic1).unwrap_or("unknown"),
-        tenderlink::stp::b64(&CRYPTO_MAGIC.to_le_bytes()[..6]),
-        tenderlink::stp::crypto_string_from_connect_magic1(CRYPTO_MAGIC).unwrap_or("unknown"),
-    ))
 }
 
 /// Number of prefix buckets for recently heard peers.
@@ -2344,41 +2324,11 @@ mod tests {
         assert!(!manager.take_selected(&peer, Some(now), now));
     }
 
-    /// A config written by v16 or v17 names its peers with the 0.x selector. Each is dialled
-    /// with the current selector and the same key, and any other selector is skipped, so the
-    /// node starts either way.
     #[test]
-    fn initial_peers_with_an_older_selector_are_dialled_with_the_current_one() {
-        // The same feature-net node as `zebrad generate` of v17 wrote it and as dev lists it.
-        let v17 = "[::ffff:45.63.75.9]:12001:1fgEw5Nx:-w4ArAa4esTUBjgig6xIQJ4N8DlwL5aufGMcDPGzPE4";
-        let current =
-            "[::ffff:45.63.75.9]:12001:-fCmrBqp:-w4ArAa4esTUBjgig6xIQJ4N8DlwL5aufGMcDPGzPE4";
-        let address = STPAddress::parse(current).unwrap();
-        assert_eq!(initial_peer(current), InitialPeer::Dial(address.clone()));
-        assert_eq!(initial_peer(v17), InitialPeer::Updated(address.clone()));
-        assert_eq!(
-            initial_peer(&v17.replace("1fgEw5Nx", "11Q8bpGo")),
-            InitialPeer::Updated(address.clone())
-        );
-        assert_eq!(format!("{address:?}"), current);
-
-        // Plaintext, of 1.0 or now, and a selector no release used.
-        for selector in ["Gwn4skNt", "qzmupjQf", "AQAAAAAA"] {
-            let peer = v17.replace("1fgEw5Nx", selector);
-            assert!(
-                matches!(initial_peer(&peer), InitialPeer::Skipped(_)),
-                "{peer}"
-            );
-        }
-        assert_eq!(
-            initial_peer("45.63.75.9:12001"),
-            InitialPeer::Skipped("not an STP address".to_string())
-        );
+    fn legacy_initial_peers_are_not_rewritten() {
+        assert!(matches!(initial_peer("[::1]:12001:-fCmrBqp:-w4ArAa4esTUBjgig6xIQJ4N8DlwL5aufGMcDPGzPE4"), InitialPeer::Skipped(_)));
     }
 
-    /// Random addresses crowded into few groups, some connected: the first dial goes to a group we
-    /// have no connection to if any bucket holds only such addresses, the second is open to all, one
-    /// bucket never gives two, and no connected peer is dialled.
     #[test]
     fn fuzz_dials_prefer_new_address_groups() {
         use rand::RngExt;
@@ -2500,8 +2450,7 @@ mod tests {
     }
 
     /// Any `network_initial_peers` entry, well-formed or mangled, with any selector and key: startup
-    /// never panics, dials only with `CRYPTO_MAGIC`, rewrites exactly the older selectors keeping
-    /// the address and key, and the dialled address prints as an entry that dials itself.
+    /// never panics, dials only PQ identities, and dialled addresses round trip.
     #[test]
     fn fuzz_initial_peers() {
         use rand::{RngExt, SeedableRng};
@@ -2512,9 +2461,9 @@ mod tests {
         let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(seed);
         let b64 = |bytes: &[u8]| tenderlink::stp::b64(bytes);
         let selectors = [
-            "-fCmrBqp", "1fgEw5Nx", "11Q8bpGo", "Gwn4skNt", "qzmupjQf", "AQAAAAAA",
+            "ibsdmsFQ", "-fCmrBqp", "1fgEw5Nx", "11Q8bpGo", "Gwn4skNt", "qzmupjQf", "AQAAAAAA",
         ];
-        let (mut dialled, mut updated, mut skipped) = (0, 0, 0);
+        let (mut dialled, mut skipped) = (0, 0);
         for case in 0..20_000 {
             let ip = match rng.random_range(0..3) {
                 0 => format!(
@@ -2580,22 +2529,9 @@ mod tests {
                     dialled += 1;
                     a
                 }
-                (Some(p), InitialPeer::Updated(a)) => {
-                    assert!(
-                        OLD_CRYPTO_MAGIC1S.contains(&p.magic1),
-                        "seed {seed} case {case}: {entry} -> {outcome:?}"
-                    );
-                    assert_eq!(
-                        (a.ip, a.port, a.magic1, &a.key),
-                        (p.ip, p.port, CRYPTO_MAGIC, &p.key),
-                        "seed {seed} case {case}: {entry}"
-                    );
-                    updated += 1;
-                    a
-                }
                 (Some(p), InitialPeer::Skipped(_)) => {
                     assert!(
-                        p.magic1 != CRYPTO_MAGIC && !OLD_CRYPTO_MAGIC1S.contains(&p.magic1),
+                        p.magic1 != CRYPTO_MAGIC || p.key.len() != 32,
                         "seed {seed} case {case}: {entry} -> {outcome:?}"
                     );
                     skipped += 1;
@@ -2610,8 +2546,8 @@ mod tests {
             );
         }
         assert!(
-            dialled > 1000 && updated > 1000 && skipped > 1000,
-            "seed {seed}: {dialled} dialled, {updated} updated, {skipped} skipped"
+            dialled > 0 && skipped > 1000,
+            "seed {seed}: {dialled} dialled, {skipped} skipped"
         );
     }
 }

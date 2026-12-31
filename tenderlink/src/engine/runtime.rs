@@ -2660,7 +2660,7 @@ mod tests {
 
     pub(super) fn fixture() -> (RuntimeConfig, SigningKey) {
         let identity = crate::stp::new_keypair_from_connect_magic1(
-            crate::CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+            crate::CONNECT_MAGIC1_PQ3,
         )
         .unwrap();
         // These tests inject synthetic sessions and never advertise our port.
@@ -2683,7 +2683,7 @@ mod tests {
     }
     pub(super) fn address(port: u16) -> STPAddress {
         let identity = crate::new_keypair_from_connect_magic1_with_seed(
-            crate::CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+            crate::CONNECT_MAGIC1_PQ3,
             [3; 32],
         )
         .unwrap();

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::stp::{
-    new_keypair_from_connect_magic1, CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b as MAGIC,
+    new_keypair_from_connect_magic1, CONNECT_MAGIC1_PQ3 as MAGIC,
 };
 use network_trace::testing::TraceProbe;
 use shielded_transport_pigeon::pump::DisconnectReason;

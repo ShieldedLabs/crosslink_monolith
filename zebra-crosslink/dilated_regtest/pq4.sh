@@ -73,7 +73,7 @@ node_config() {
     for m in $NODES op; do
       d="$OUT/w$m"; [ "$m" = op ] && d="$OUT/op"
       mkdir -p "$d"
-      "$WALLET" --stp "[::ffff:127.0.0.1]:9:-fCmrBqp:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" \
+      "$WALLET" --stp "[::ffff:127.0.0.1]:9:ibsdmsFQ:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" \
         --seed-file "$d/wallet.seed" control finalizer-pubkey > "$d/stp_key.txt" 2>/dev/null & pids="$pids $!"
     done
     wait $pids

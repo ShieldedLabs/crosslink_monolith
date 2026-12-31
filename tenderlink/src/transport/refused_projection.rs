@@ -2,7 +2,7 @@
 //! are real Hub code; no STP ingress, authentication or wire timing is claimed.
 use super::*;
 use crate::stp::{
-    CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b, new_keypair_from_connect_magic1,
+    CONNECT_MAGIC1_PQ3, new_keypair_from_connect_magic1,
 };
 use admission_plan::{Limit, Policy};
 use std::net::Ipv6Addr;
@@ -68,7 +68,7 @@ impl Reference {
 }
 fn fixture() -> (Hub, Pump, Vec<STPAddress>, Instant) {
     let local =
-        new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b).unwrap();
+        new_keypair_from_connect_magic1(CONNECT_MAGIC1_PQ3).unwrap();
     let (mut handle, pump) = NetworkThreadHandle::new_unstarted_on(
         vec![local],
         0,
@@ -93,7 +93,7 @@ fn fixture() -> (Hub, Pump, Vec<STPAddress>, Instant) {
         .map(|id| STPAddress {
             ip: Ipv6Addr::LOCALHOST,
             port: 40_000 + id as u16,
-            magic1: CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+            magic1: CONNECT_MAGIC1_PQ3,
             key: vec![id as u8 + 1; 32],
         })
         .collect();

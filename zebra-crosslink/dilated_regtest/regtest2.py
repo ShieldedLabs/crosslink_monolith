@@ -20,7 +20,7 @@ LIMIT = float(os.environ.get("LIMIT", 112))   # Seconds from the first node's st
 TEARDOWN = 6
 NODES = (0, 1)
 SEEDS = ("This is node one.", "This is node two.")
-KEYS = ("t8f7oazO_pKnFzFX6kb-CcibEpND6vj2uYyEIcYKjxg", "kadD12IIrFqeXeftIyVA3mgLY4WovpjYK7dgWlVjR0g")
+KEYS = ("a_X7fW19cD-SRcKvYO6032rXALdcLx7LHvdp0CByW7I", "n3wA8tTe6ZQ0DUDUR1l6pfNCo3Qhl0HtpuuS4v3Ct_I")
 BASE = 28000
 BOND = 10_000_000
 CROSSLINK = 150   # Nightly's activation height. Regtest has no Crosslink unless its config names one.
@@ -128,7 +128,7 @@ def config(root, n, started):
         "state": {"cache_dir": (home / "state").as_posix(), "seed_file": (home / "node.seed").as_posix(),
                   "bft_public_address": f"127.0.0.1:{port(n, 2)}", "network_identity_seed_string": SEEDS[n],
                   "network_local_port": port(n, 2), "network_connect_only": True,
-                  "network_initial_peers": [f"[::ffff:127.0.0.1]:{port(other, 2)}:-fCmrBqp:{KEYS[other]}"]},
+                  "network_initial_peers": [f"[::ffff:127.0.0.1]:{port(other, 2)}:ibsdmsFQ:{KEYS[other]}"]},
         "mining": {"internal_miner": False},
         "network.testnet_parameters.activation_heights": {"Crosslink": CROSSLINK},
     }.items():
@@ -184,7 +184,7 @@ def prep(wallet_exe):
         (d / "wallet.toml").write_text("")
         jobs.append((d, subprocess.Popen(
             [wallet_exe, "--config", str(d / "wallet.toml"), "--stp",
-             "[::ffff:127.0.0.1]:9:-fCmrBqp:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+             "[::ffff:127.0.0.1]:9:ibsdmsFQ:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
              "--seed-file", str(d / "wallet.seed"), "control", "finalizer-pubkey"],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, creationflags=NO_WINDOW)))
     for d, proc in jobs:

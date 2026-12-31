@@ -294,7 +294,7 @@ impl super::Config {
         for entry in &self.network_initial_peers {
             use peer_networking::InitialPeer::*;
             let address = match peer_networking::initial_peer(entry) {
-                Dial(a) | Updated(a) => a,
+                Dial(a) => a,
                 Skipped(reason) => return Err(format!("invalid configured seed: {reason}")),
             };
             if address.key.len() != 32 {
@@ -734,8 +734,7 @@ fn default_enabled_policy_rejects_incompatible_legacy_settings_without_fallback(
     empty.validate_public_peer_policy().unwrap();
     let mut private = public_config(1);
     let mut address = match peer_networking::initial_peer(&private.network_initial_peers[0]) {
-        peer_networking::InitialPeer::Dial(address)
-        | peer_networking::InitialPeer::Updated(address) => address,
+        peer_networking::InitialPeer::Dial(address) => address,
         peer_networking::InitialPeer::Skipped(_) => unreachable!(),
     };
     address.ip = std::net::Ipv6Addr::LOCALHOST;
@@ -791,8 +790,7 @@ fn local_seed_compatibility_keeps_mixed_public_competition_in_strict_bound() {
         for index in 0..count as usize {
             let mut address =
                 match peer_networking::initial_peer(&config.network_initial_peers[index]) {
-                    peer_networking::InitialPeer::Dial(a)
-                    | peer_networking::InitialPeer::Updated(a) => a,
+                    peer_networking::InitialPeer::Dial(a) => a,
                     peer_networking::InitialPeer::Skipped(_) => unreachable!(),
                 };
             address.ip = std::net::Ipv6Addr::LOCALHOST;
