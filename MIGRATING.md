@@ -150,8 +150,8 @@ The source holds two sets of constants on adjacent lines marked `// @Nightly` an
 
 | Item | Old featurenet (`main`) | New featurenet | Nightly | Where in the repo |
 |---|---|---|---|---|
-| Network magic | `ClT1` | `ClT2` | `CNi8` (`CNi1` on `main`) | `CROSSLINK_FEATURENET` and `CROSSLINK_NIGHTLYNET` in `zebra-crosslink/zebra-chain/src/parameters/constants.rs` |
-| Chain directory name | `crosslink_featurenet_20261001` | `crosslink_featurenet_<launch date>`. The launch date is not decided yet. It will be written as eight digits: year, month, day. | `crosslink_nightly_20270102` | `CHAIN_DIRECTORY` in `zebra-crosslink/zebrad/src/config.rs` |
+| Network magic | `ClT1` | `ClT2` | `CNi9` (`CNi1` on `main`) | `CROSSLINK_FEATURENET` and `CROSSLINK_NIGHTLYNET` in `zebra-crosslink/zebra-chain/src/parameters/constants.rs` |
+| Chain directory name | `crosslink_featurenet_20261001` | `crosslink_featurenet_<launch date>`. The launch date is not decided yet. It will be written as eight digits: year, month, day. | `crosslink_nightly_20270103` | `CHAIN_DIRECTORY` in `zebra-crosslink/zebrad/src/config.rs` |
 | Chain directory name in the wallet app | | the same as the node's | the same as the node's | `NODE_CHAIN_DIRECTORY` in `crosslink-wallet/src/wallet/config.rs` |
 | Old chain directory that the node imports from | `crosslink_featurenet_20260929_staking3d` | none (`OLD_CHAIN_DIRECTORY` deleted) | none | `zebra-crosslink/zebrad/src/config.rs` |
 
