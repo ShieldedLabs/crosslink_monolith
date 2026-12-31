@@ -103,7 +103,7 @@ fn config(weights: [u64; 4], crosslink: bool) -> Config {
         .iter()
         .zip(weights)
         .map(|(key, weight)| Member::single_ed25519(VerificationKeyBytes::from(key).into(), weight))
-        .collect();
+        .collect::<Vec<_>>();
     let t = Timeouts {
         propose: 30,
         prevote: 5,
@@ -112,12 +112,18 @@ fn config(weights: [u64; 4], crosslink: bool) -> Config {
         inc_prevote: 1,
         inc_precommit: 2,
     };
-    if crosslink {
-        Config::crosslink([42; 32], members, LIMITS.max_body, 10, t)
-    } else {
-        Config::new([42; 32], members, LIMITS.max_body, 10, t)
-    }
-    .unwrap()
+    // The scenes have seat 0 propose round 0 of height 4, and seat 1 round 1.
+    (0..=u8::MAX)
+        .map(|byte| {
+            if crosslink {
+                Config::crosslink([byte; 32], members.clone(), LIMITS.max_body, 10, t)
+            } else {
+                Config::new([byte; 32], members.clone(), LIMITS.max_body, 10, t)
+            }
+            .unwrap()
+        })
+        .find(|c| (0..2).all(|round| c.proposer(BftHeight64(4), round) == round as usize))
+        .unwrap()
 }
 
 #[derive(Default)]

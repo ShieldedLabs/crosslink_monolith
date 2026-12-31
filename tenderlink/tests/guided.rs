@@ -586,42 +586,47 @@ fn guided_healthy_and_compact_decisions_agree_without_periodic_bulk() {
 
 #[test]
 fn guided_periodic_bare_and_status_recover_all_lost_initial_outputs() {
-    let mut net = Net::uniform(4, Emission::Guided);
-    net.lose_live = true;
-    net.chaos = true;
-    net.run(0, 1500);
-    assert!(net.counts.periodic_bare > 0);
-    assert!(net.counts.targeted > 0);
-    assert!(
-        net.counts.dropped_packages > 0,
-        "exercise dropped complete packages"
-    );
-    assert!(
-        net.counts.stale_status > 0,
-        "exercise duplicate/reordered latest status"
-    );
-    for i in 0..4 {
-        assert_eq!(net.decided(i, 0), Some(body_id(&net.body)));
+    let (mut dropped_packages, mut stale_status) = (0, 0);
+    // Which events are lost and repeated depends on `serial` modulo 11 and 7, so this starts at
+    // every phase of the two together.
+    for phase in 0..77 {
+        let mut net = Net::uniform(4, Emission::Guided);
+        net.lose_live = true;
+        net.chaos = true;
+        net.serial = phase;
+        net.run(0, 1500);
+        assert!(net.counts.periodic_bare > 0, "phase {phase}");
+        assert!(net.counts.targeted > 0, "phase {phase}");
+        dropped_packages += net.counts.dropped_packages;
+        stale_status += net.counts.stale_status;
+        for i in 0..4 {
+            assert_eq!(net.decided(i, 0), Some(body_id(&net.body)), "phase {phase}");
+        }
     }
+    assert!(dropped_packages > 0, "exercise dropped complete packages");
+    assert!(stale_status > 0, "exercise duplicate/reordered latest status");
 }
 
 #[test]
 fn absent_proposer_weighted_cohort_and_late_node_targeted_dec() {
-    // Nodes 1,2,3 carry 9/10 total weight (>2/3); round-0 proposer 0 is absent.
-    let mut net = Net::new(&[0, 1, 2, 3], &[1, 3, 3, 3], Emission::Guided, 512);
-    net.offline[0] = true;
+    // The round-0 proposer is absent. Any three nodes carry at least 7/10 of the weight (>2/3).
+    let (ids, weights) = ([0, 1, 2, 3], [1, 3, 3, 3]);
+    let absent = config(&ids, &weights).proposer(BftHeight64(0), 0);
+    let present = (absent + 1) % 4;
+    let mut net = Net::new(&ids, &weights, Emission::Guided, 512);
+    net.offline[absent] = true;
     net.chaos = true;
     net.run(0, 1800);
-    assert!(net.nodes[1].as_ref().unwrap().e.view().unwrap().round > 0);
-    assert_eq!(net.decided(0, 0), None);
-    net.offline[0] = false;
+    assert!(net.nodes[present].as_ref().unwrap().e.view().unwrap().round > 0);
+    assert_eq!(net.decided(absent, 0), None);
+    net.offline[absent] = false;
     let before = net.dec_deliveries;
     net.run(0, 1500);
     assert!(
         net.dec_deliveries > before,
         "late node must receive targeted complete DEC"
     );
-    assert_eq!(net.decided(0, 0), net.decided(1, 0));
+    assert_eq!(net.decided(absent, 0), net.decided(present, 0));
 }
 
 #[test]

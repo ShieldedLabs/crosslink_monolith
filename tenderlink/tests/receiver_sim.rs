@@ -1075,16 +1075,18 @@ fn paired_late_same_session_responses_are_valid_even_after_request_expiry() {
 fn paired_weighted_cohort_decides_then_late_proposer_catches_up() {
     for mode in [Mode::Sender, Mode::Receiver] {
         let mut net = Net::new(mode, &[1, 3, 3, 3], 512, 19, true, K);
-        net.offline[0] = true;
+        // Any three nodes carry at least 7/10 of the weight, which is a quorum.
+        let absent = net.config.proposer(BftHeight64(0), 0);
+        net.offline[absent] = true;
         net.run(1600);
-        assert!(net.decisions[0].is_none());
-        assert!(net.nodes[1].engine.view().unwrap().round > 0);
+        assert!(net.decisions[absent].is_none());
+        assert!(net.nodes[(absent + 1) % 4].engine.view().unwrap().round > 0);
         let healed = net.now;
-        net.offline[0] = false;
+        net.offline[absent] = false;
         net.run(800);
         println!(
             "TENDERLINK_RECEIVER_CATCHUP mode={mode:?} healed={healed} catchup_ticks={}",
-            net.decisions[0].unwrap() - healed
+            net.decisions[absent].unwrap() - healed
         );
         net.report("weighted_late_proposer");
     }

@@ -4,12 +4,27 @@ use tenderlink::engine::*;
 fn key(i: u8) -> SigningKey {
     SigningKey::from([i.wrapping_add(1); 32])
 }
-/// With four equal weights this domain draws seats 0, 1, 2, 3 for rounds 0 to 3 of height 0, and
-/// seat 1 for round 0 of height 1, as the scripted scenes assume.
-const DOMAIN: Id = [70; 32];
+/// The domain of every configuration here. With four equal weights it draws seats 0, 1, 2, 3 for
+/// rounds 0 to 3 of height 0, and seat 1 for round 0 of height 1, as the scripted scenes assume.
+fn domain() -> Id {
+    static DOMAIN: std::sync::OnceLock<Id> = std::sync::OnceLock::new();
+    *DOMAIN.get_or_init(|| {
+        (0..=u8::MAX)
+            .map(|byte| [byte; 32])
+            .find(|&domain| {
+                let c = config_in(domain, &[0, 1, 2, 3], &[1; 4]);
+                (0..4).all(|round| c.proposer(BftHeight64(0), round) == round as usize)
+                    && c.proposer(BftHeight64(1), 0) == 1
+            })
+            .unwrap()
+    })
+}
 fn config(ids: &[u8], weights: &[u64]) -> Config {
+    config_in(domain(), ids, weights)
+}
+fn config_in(domain: Id, ids: &[u8], weights: &[u64]) -> Config {
     Config::new(
-        DOMAIN,
+        domain,
         ids.iter()
             .zip(weights)
             .map(|(&i, &weight)| Member::single_ed25519(VerificationKeyBytes::from(&key(i)).into(), weight))
@@ -354,7 +369,8 @@ fn roster_removal_disables_signing_but_preserves_decision_adoption() {
     assert!(e.init(&new, BftHeight64(1), 0, &mut s).unwrap());
     assert_eq!(e.local_index(), None);
     let body = b"new committee";
-    let h = header(&new, 2, 1, 0, None, body);
+    let proposer = [1, 2, 3][new.proposer(BftHeight64(1), 0)];
+    let h = header(&new, proposer, 1, 0, None, body);
     let pcs: Vec<_> = (0..3)
         .map(|i| {
             vote(
@@ -435,7 +451,13 @@ fn weighted_nodes_decide_with_loss_duplicates_and_reordering() {
 }
 #[test]
 fn absent_initial_proposer_is_skipped_and_later_adopts_the_retained_decision() {
-    lossy_simulation(config(&[0, 1, 2, 3], &[1, 4, 3, 2]), true);
+    let c = config(&[0, 1, 2, 3], &[1, 4, 3, 2]);
+    // The scene holds back seat 0, so seat 0 has to be the first proposer.
+    let c = (0..=u8::MAX)
+        .map(|byte| Config::new([byte; 32], c.members().to_vec(), c.max_body(), c.rho(), c.timeouts()).unwrap())
+        .find(|c| c.proposer(BftHeight64(0), 0) == 0)
+        .unwrap();
+    lossy_simulation(c, true);
 }
 fn lossy_simulation(c: Config, delayed_proposer: bool) {
     let mut nodes: Vec<_> = (0..4).map(|i| engine(&c, i, 0)).collect();
@@ -1108,10 +1130,12 @@ fn deterministic_mixed_evidence_trace() {
     // again when that hash became BLAKE3's, and again when the single-key
     // identity took a context of its own (`single_key_identity`), and again
     // when the Rule 6 deadlines met those changes, and again when the signing
-    // strings took the prefix BFT/.
+    // strings took the prefix BFT/, and again when `Config::proposer` became a
+    // weighted draw, which changes who proposes in this trace, and `domain`
+    // changed with it.
     assert_eq!(
         digest.finalize().to_hex().as_str(),
-        "79d5f7df7a354ec80688b593c381668bd08c5ffda86a31a83b1374828bbc5d50"
+        "d6233142aa01dd365d48c6ce29117bab8ba4bd1018507fa8d0819d2c7e413135"
     );
 }
 
@@ -1121,7 +1145,7 @@ fn deterministic_mixed_evidence_trace() {
 #[test]
 fn continuing_control_delivery_does_not_replace_proposal_service() {
     let c = Config::new(
-        DOMAIN,
+        domain(),
         (0..4)
             .map(|i| Member::single_ed25519(VerificationKeyBytes::from(&key(i)).into(), 1))
             .collect(),

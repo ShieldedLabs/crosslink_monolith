@@ -4,11 +4,27 @@ use tenderlink::engine::*;
 fn key(i: u8) -> SigningKey {
     SigningKey::from([i.wrapping_add(1); 32])
 }
+/// The domain of every configuration here. With four equal weights it draws seats 0, 1, 2, 3 for
+/// rounds 0 to 3 of height 0, and seat 1 for round 0 of height 1, as the scripted scenes assume.
+fn domain() -> Id {
+    static DOMAIN: std::sync::OnceLock<Id> = std::sync::OnceLock::new();
+    *DOMAIN.get_or_init(|| {
+        (0..=u8::MAX)
+            .map(|byte| [byte; 32])
+            .find(|&domain| {
+                let c = config_in(domain, &[0, 1, 2, 3], &[1; 4]);
+                (0..4).all(|round| c.proposer(BftHeight64(0), round) == round as usize)
+                    && c.proposer(BftHeight64(1), 0) == 1
+            })
+            .unwrap()
+    })
+}
 fn config(ids: &[u8], weights: &[u64]) -> Config {
+    config_in(domain(), ids, weights)
+}
+fn config_in(domain: Id, ids: &[u8], weights: &[u64]) -> Config {
     Config::new(
-        // With four equal weights this domain draws seats 0, 1, 2, 3 for rounds 0 to 3 of height 0,
-        // as the scripted scenes assume.
-        [70; 32],
+        domain,
         ids.iter()
             .zip(weights)
             .map(|(&i, &weight)| Member::single_ed25519(VerificationKeyBytes::from(&key(i)).into(), weight))

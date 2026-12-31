@@ -603,12 +603,14 @@ fn late_joiner_recovers_from_periodic_offers_under_total_live_loss() {
     let (c, ids) = uniform(4);
     let mut net = Net::new(&c, &ids, Emission::CompactLive, 4096);
     net.loss = Loss::AllLive;
-    net.offline[3] = true; // weight 1 of 4: the other three are a quorum
-    net.periodic_until_decided_subset(0, 12, 3);
-    assert!(net.nodes[3].as_ref().unwrap().1.decisions.is_empty());
-    net.offline[3] = false;
+    // Weight 1 of 4: the other three are a quorum, and one of them proposes round 0.
+    let late = (c.proposer(BftHeight64(0), 0) + 1) % 4;
+    net.offline[late] = true;
+    net.periodic_until_decided_except(0, 12, late);
+    assert!(net.nodes[late].as_ref().unwrap().1.decisions.is_empty());
+    net.offline[late] = false;
     let mut periods = 0;
-    while net.nodes[3].as_ref().unwrap().1.decisions.is_empty() {
+    while net.nodes[late].as_ref().unwrap().1.decisions.is_empty() {
         assert!(periods < 12);
         net.tick_all(RHO);
         net.settle();
@@ -617,12 +619,12 @@ fn late_joiner_recovers_from_periodic_offers_under_total_live_loss() {
     assert_eq!(net.all_decided(0), Some(body_id(&net.body)));
 }
 impl Net {
-    fn periodic_until_decided_subset(&mut self, h: u64, max: u64, upto: usize) {
+    fn periodic_until_decided_except(&mut self, h: u64, max: u64, late: usize) {
         self.tick_all(1);
         self.settle();
         let mut step = RHO - 1;
         let mut periods = 0;
-        while !self.decided(h)[..upto].iter().all(|d| d.is_some()) {
+        while !self.decided(h).iter().enumerate().all(|(i, d)| i == late || d.is_some()) {
             assert!(periods < max);
             self.tick_all(step);
             step = RHO;
@@ -683,6 +685,10 @@ fn weighted_offline_proposer_node0_silent_until_tick_120() {
     // is a quorum, so 1..3 decide without it; after healing it adopts the DEC.
     let ids = [0usize, 1, 2, 3];
     let c = config(&ids, &[1, 4, 3, 2]);
+    let c = (0..=u8::MAX)
+        .map(|byte| Config::new([byte; 32], c.members().to_vec(), c.max_body(), c.rho(), c.timeouts()).unwrap())
+        .find(|c| c.proposer(BftHeight64(0), 0) == 0)
+        .unwrap();
     for em in [Emission::Reference, Emission::CompactLive] {
         let mut net = Net::new(&c, &ids, em, 4096);
         net.offline[0] = true;
@@ -722,10 +728,11 @@ fn directed_late_catchup_sends_one_decision_only_to_the_information_gap() {
     for n in [4usize, 8, 16] {
         let (c, ids) = uniform(n);
         let mut net = Net::new(&c, &ids, Emission::CompactLive, 4096);
-        let late = n - 1;
+        // Node 0 serves the late one, and round 0 decides only with its proposer online.
+        let late = (1..n).rev().find(|&i| i != c.proposer(BftHeight64(0), 0)).unwrap();
         net.offline[late] = true;
         net.healthy();
-        assert!(net.decided(0)[..late].iter().all(Option::is_some));
+        assert!(net.decided(0).iter().enumerate().all(|(i, d)| i == late || d.is_some()));
         assert!(net.decided(0)[late].is_none());
         net.offline[late] = false;
 

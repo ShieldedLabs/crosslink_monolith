@@ -960,11 +960,16 @@ fn co_signature_is_kept_only_under_the_published_key_and_never_decides_validity(
 fn rotating_roster() -> (Vec<HotKeys>, Config) {
     use zcash_primitives::bft::scheme::Scheme;
     let keys: Vec<_> = (0..4u8).map(|i| HotKeys::derived([0x40 + i; 32], Scheme::Blincs, [0x50 + i; 32], 0)).collect();
-    let members = keys
+    let members: Vec<_> = keys
         .iter()
         .map(|k| Member { identity: k.identity(), hot_key: k.public_key(0).unwrap(), key_version: 0, weight: 1 })
         .collect();
-    let c = Config::crosslink([5; 32], members, 4096, u64::MAX / 2, config([0; 32], &[1]).timeouts()).unwrap();
+    let timeouts = config([0; 32], &[1]).timeouts();
+    // The scenes run member 0 at heights 3 and 7, where another member proposes round 0.
+    let c = (0..=u8::MAX)
+        .map(|byte| Config::crosslink([byte; 32], members.clone(), 4096, u64::MAX / 2, timeouts).unwrap())
+        .find(|c| [3, 7].iter().all(|&height| c.proposer(BftHeight64(height), 0) != 0))
+        .unwrap();
     (keys, c)
 }
 
