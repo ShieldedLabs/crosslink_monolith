@@ -52,10 +52,10 @@ pub(crate) fn step(old: &List, st: &Statement, new: &List, children: Vec<Child>)
     h.cells("line_bitmap", hash_to_scalars(&root.bitmap).to_vec());
     h.cells("line_width", vec![cells::count(root.width)]);
     h.cells("line_end", vec![cells::count(root.claim.end)]);
-    let mut cells = vec![F192::new(old.len.into(), 0, 0)];
-    cells.extend(old.roots.iter().flat_map(hash_to_scalars));
+    let mut cells = vec![F192::new(old.len().into(), 0, 0)];
+    cells.extend(old.roots().iter().flat_map(hash_to_scalars));
     h.cells("list", cells);
-    h.push("list_bits", (0..32).map(|i| u64::from(old.len >> i & 1)));
+    h.push("list_bits", (0..32).map(|i| u64::from(old.len() >> i & 1)));
     Ok(Job {
         claim: claim(new.commitment()),
         hints: h,
