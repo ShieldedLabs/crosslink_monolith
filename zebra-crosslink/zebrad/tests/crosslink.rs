@@ -4125,6 +4125,16 @@ fn matured_coinbases(
     }
 }
 
+/// Loads blocks until the next block is in a staking day, so that it may carry a staking action.
+/// Spending mined funds first waits out coinbase maturity, which lasts longer than the first
+/// staking day, so a scene that does bonds in the second.
+fn load_until_staking_day(tf: &mut TF, gen: &mut BlockGen, miner: &Address) {
+    let staking = HARNESS_PARAMETERS.staking;
+    while (gen.tip.coinbase_height().unwrap().0 + 1) % staking.period >= staking.day_window {
+        tf.push_instr_load_pow(&gen.next_block(miner), 0);
+    }
+}
+
 /// Loads blocks until `count` Ironwood notes can each fund a bond of 1 ZEC in the next block, and
 /// returns those, oldest first.
 fn bond_coins(tf: &mut TF, gen: &mut BlockGen, count: usize) -> Vec<IronwoodCoin> {
@@ -4373,6 +4383,7 @@ fn crosslink_mempool_and_staking_state_instructions() {
     let target = fixture_finalizer(b"staking-target");
     let target_pub_key = target.identity(&test_chain_id()).0;
     let coin = bond_coins(&mut tf, &mut gen, 1)[0];
+    load_until_staking_day(&mut tf, &mut gen, &miner);
     tf.push_instr_expect_pool_totals(0, 0, TEST_STAKE_IGNORED, 0);
     tf.push_instr_expect_finalizer_bank(target_pub_key, 0, 0);
     let bond = staking_tx_create_bond_funded(&gen, b"funded-bond", target, 100_000_000, &coin);
@@ -7536,11 +7547,7 @@ fn crosslink_spend_matured_coinbase_with_a_fee() {
     tf.push_instr_expect_mempool_absent(&spend, 0);
 
     let coin = bond_coins(&mut tf, &mut gen, 1)[0];
-    // Maturity takes longer than the first staking day lasts, so the bond waits for the second.
-    let staking = HARNESS_PARAMETERS.staking;
-    while (gen.tip.coinbase_height().unwrap().0 + 1) % staking.period >= staking.day_window {
-        tf.push_instr_load_pow(&gen.next_block(&miner), 0);
-    }
+    load_until_staking_day(&mut tf, &mut gen, &miner);
     let target = fixture_finalizer(b"staking-target");
     let bond_seed = b"funded-bond";
     let bond = staking_tx_create_bond_funded(
