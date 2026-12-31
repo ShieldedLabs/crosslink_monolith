@@ -57,7 +57,7 @@ fn node(limits: TransportLimits) -> (NetworkThreadHandle, Pump, STPAddress) {
     let key = new_keypair_from_connect_magic1(MAGIC).unwrap();
     let port = tests::free_port();
     let address = STPAddress::from(Ipv6Addr::LOCALHOST, port, &key);
-    let (handle, pump) = NetworkThreadHandle::new_unstarted_on(
+    let (handle, mut pump) = NetworkThreadHandle::new_unstarted_on(
         vec![key],
         port,
         None,
@@ -65,6 +65,7 @@ fn node(limits: TransportLimits) -> (NetworkThreadHandle, Pump, STPAddress) {
         limits,
         Some(Ipv6Addr::LOCALHOST.into()),
     );
+    pump.run_for(Duration::from_millis(1)); // Consume the startup Listen command.
     (handle, pump, address)
 }
 
@@ -209,8 +210,9 @@ fn capacity_release_grant_and_fresh_dispatch_match_loopback() {
             let mut datagram = [0; 2048];
             let length = socket
                 .recv(&mut datagram)
-                .expect("fresh hello at target socket");
-            assert!(datagram[..length].starts_with(&MAGIC.to_le_bytes()[..6]));
+                .expect("fresh dial at target socket");
+            // A dial starts by asking for the peer's key. STP marks that request with `MAGIC + 60`.
+            assert!(datagram[..length].starts_with(&(MAGIC + 60).to_le_bytes()[..6]));
         } else {
             assert_eq!(actual[5], (Released, Queued));
             assert_ne!(actual, expected, "grant alone cannot satisfy dispatch");
@@ -384,7 +386,7 @@ fn capacity_release_reaches_authenticated_request_and_reply() {
     }
 }
 
-/// Dial a peer over loopback, after its unanswered first handshake packet if `hello`. STP then holds
+/// Dial a peer over loopback, after its hello whose answer it never gets if `hello`. STP then holds
 /// the endpoint for the incoming handshake and ignores the dial. The transport's clock moves past
 /// its deadline by hand, and STP's 15 s for the unfinished handshake pass in real time, with 5 s to
 /// spare.
@@ -395,7 +397,7 @@ fn dial_after_an_incoming_hello(hello: bool) {
     let port = tests::free_port();
     let peer_address = STPAddress::from(Ipv6Addr::LOCALHOST, port, &key);
     let peer = peer_address.connection_key();
-    let start_peer = || {
+    let start_peer = |port| {
         NetworkThreadHandle::new_unstarted_on(
             vec![key.clone()],
             port,
@@ -406,36 +408,53 @@ fn dial_after_an_incoming_hello(hello: bool) {
         )
     };
     if hello {
-        // Plain sockets carry the packet, so its answer shows that the caller holds the handshake.
-        // A pump's first pass can take longer than any short fixed time, and then sends nothing.
-        let receive = |socket: &UdpSocket, pump: &mut Pump| {
+        // The peer's identity dials from another port through two plain sockets, `tap` on its side
+        // and `socket` on the peer's own port. They pass on its key request, the key and its hello,
+        // and stop at the first packet of the answer, which shows that the caller holds the
+        // handshake.
+        let bind = |port: u16| {
+            let socket = UdpSocket::bind((Ipv6Addr::LOCALHOST, port)).unwrap();
             socket.set_nonblocking(true).unwrap();
-            let until = Instant::now() + Duration::from_secs(5);
+            socket
+        };
+        let receive = |socket: &UdpSocket| {
             let mut packet = [0; 2048];
-            loop {
-                pump.run_for(Duration::from_millis(2));
-                match socket.recv(&mut packet) {
-                    Ok(size) => return packet[..size].to_vec(),
-                    Err(error) => assert_eq!(error.kind(), ErrorKind::WouldBlock),
+            match socket.recv(&mut packet) {
+                Ok(size) => Some(packet[..size].to_vec()),
+                Err(error) => {
+                    assert_eq!(error.kind(), ErrorKind::WouldBlock);
+                    None
                 }
-                assert!(Instant::now() < until, "no handshake packet");
             }
         };
-        let tap = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
+        let (tap, socket) = (bind(0), bind(port));
+        let half_port = tests::free_port();
+        let (mut half, mut half_pump) = start_peer(half_port);
         let mut tap_address = caller_address.clone();
         tap_address.port = tap.local_addr().unwrap().port();
-        let (mut half, mut half_pump) = start_peer();
         half.service(NetworkThreadPush {
             initiate_connections: vec![tap_address],
             ..Default::default()
         });
-        let packet = receive(&tap, &mut half_pump);
-        drop((half, half_pump));
-        let socket = UdpSocket::bind((Ipv6Addr::LOCALHOST, port)).unwrap();
-        socket.send_to(&packet, (Ipv6Addr::LOCALHOST, caller_address.port)).unwrap();
-        receive(&socket, &mut caller_pump);
+        let until = Instant::now() + Duration::from_secs(5);
+        'answered: loop {
+            assert!(Instant::now() < until, "the hello was not answered");
+            half_pump.run_for(Duration::from_millis(2));
+            while let Some(packet) = receive(&tap) {
+                socket.send_to(&packet, (Ipv6Addr::LOCALHOST, caller_address.port)).unwrap();
+            }
+            caller_pump.run_for(Duration::from_millis(2));
+            while let Some(packet) = receive(&socket) {
+                // Replies carry a code in byte 5: from 0x40 for the key, below it for the answer.
+                assert_eq!(packet[2..5], [0xff; 3]);
+                if packet[5] < 0x40 {
+                    break 'answered;
+                }
+                tap.send_to(&packet, (Ipv6Addr::LOCALHOST, half_port)).unwrap();
+            }
+        }
     }
-    let (_peer, mut peer_pump) = start_peer();
+    let (_peer, mut peer_pump) = start_peer(port);
     let mut dial = |caller: &mut NetworkThreadHandle, now: Instant| {
         caller.service_sessions(
             NetworkThreadPush {

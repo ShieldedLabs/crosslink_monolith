@@ -25,7 +25,7 @@ fn fixture() -> (NetworkThreadHandle, Pump, STPAddress, TraceProbe) {
         },
         ..Default::default()
     };
-    let (mut handle, pump) = NetworkThreadHandle::new_unstarted_on(
+    let (mut handle, mut pump) = NetworkThreadHandle::new_unstarted_on(
         vec![key(1)],
         0,
         None,
@@ -33,6 +33,7 @@ fn fixture() -> (NetworkThreadHandle, Pump, STPAddress, TraceProbe) {
         limits,
         Some(Ipv6Addr::LOCALHOST.into()),
     );
+    pump.run_for(Duration::from_millis(1)); // Consume the startup Listen command.
     handle.seed_trace = Some(probe.observer());
     (handle, pump, seed, probe)
 }
