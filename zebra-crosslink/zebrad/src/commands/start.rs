@@ -942,16 +942,10 @@ impl StartCmd {
                 keys: finalizer_keys.clone(),
                 chain_id: config.network.network.genesis_hash().0,
             });
-            let public_address = config.state.bft_public_address.clone().unwrap_or_else(|| {
-                use rand::Rng;
-                format!("127.0.0.1:{}", rand::rng().next_u32() % 45869 + 2000)
-            });
-            info!("public IP: {}", public_address);
             let bft_launch = zebra_state::new_network::bft::BftLaunch {
                 max_bft_addresses: config.state.network_max_bft_addresses,
                 payload_mode: bft_payload_mode,
                 hot_keys: finalizer_keys.hot_keys.clone(),
-                public_address,
                 // new_network::sync fills this in with the node's shared transport.
                 network: None,
                 image_path: zebra_state::new_network::signing_image::image_path_for_seed(&crate::seed::path(&config)?),

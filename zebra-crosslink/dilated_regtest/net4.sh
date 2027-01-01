@@ -98,7 +98,7 @@ start_node() {
     peers="$peers${peers:+, }\"[::ffff:127.0.0.1]:$((13001 + m)):ibsdmsFQ:${KEYS[$m]}\""
   done
   sed "s|@OUT@|$OUT|g; s|@N@|$n|g; s|@START@|$START|g; s|@MULT@|$MULT|; s|@MINE@|${MINE[$n]}|; s|@MINER@|${MINER[$n]}|;
-       s|@P2P@|$(p2p_port $n)|; s|@RPC@|$(rpc_port $n)|; s|@BFT@|$((13301 + n))|; s|@NET@|$((13001 + n))|;
+       s|@P2P@|$(p2p_port $n)|; s|@RPC@|$(rpc_port $n)|; s|@NET@|$((13001 + n))|;
        s|@SEED@|${SEEDS[$n]}|; s|@PEERS@|$peers|" "$HERE/net4.toml.in" > "$OUT/node$n.toml"
   hook node_config "$OUT/node$n.toml" "$n"
   # detach execs, so the recorded pid is the node itself.

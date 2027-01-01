@@ -869,7 +869,7 @@ fn with_parent_certificate(mut block: TFC) -> TFC {
     block
 }
 
-/// Everything BFT needs from outside the state: the node's finalizer identity, where it listens,
+/// Everything BFT needs from outside the state: the node's finalizer identity, its transport,
 /// and who to connect to. The decided chain is persisted in the finalized database.
 pub struct BftLaunch {
     pub max_bft_addresses: usize,
@@ -878,13 +878,8 @@ pub struct BftLaunch {
     /// The node's hot keys, which name its identity: tenderlink signs with the version its roster seat
     /// names and co-signs with the newest.
     pub hot_keys: tenderlink::engine::HotKeys,
-    /// `ip:port`. Once `network` is set, tenderlink speaks with the node's key on the node's
-    /// port, and this matters only in that it must parse: tenderlink uses its endpoint's port
-    /// alone.
-    pub public_address: String,
     /// The node's own transport, key, port and initial peers, which tenderlink shares with the
-    /// base protocol. Filled in by `new_network::sync`; `None` gives tenderlink a transport of
-    /// its own, keyed by `public_address` as before.
+    /// base protocol. Filled in by `new_network::sync`; BFT does not start while it is `None`.
     pub network: Option<BftNetwork>,
     /// This node's signing image, in its seed's directory (`signing_image::image_path_for_seed`),
     /// so the record of what the key signed stays with it.
@@ -4825,7 +4820,6 @@ mod tests {
             max_bft_addresses: 0,
             payload_mode: Default::default(),
             hot_keys: tenderlink::engine::HotKeys::single(test_signing_key()),
-            public_address: "127.0.0.1:0".to_owned(),
             network: None,
             image_path,
             evidence_log: None,

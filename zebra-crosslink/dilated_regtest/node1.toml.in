@@ -47,7 +47,6 @@ delete_old_database = true
 ephemeral = false
 # Own seed per node (required with a custom cache_dir); created on first start.
 seed_file = "@ROOT@/dilated_regtest/out/key1/state.seed"
-bft_public_address = "127.0.0.1:12302"
 disable_shipped_slashforks = true
 network_identity_seed_string = "This is node two."
 network_local_port = 12002

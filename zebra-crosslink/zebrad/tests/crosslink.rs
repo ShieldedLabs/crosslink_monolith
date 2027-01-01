@@ -7787,7 +7787,8 @@ const BFT_PRECOMMIT_TIMEOUT_MILLIS: (u64, u64) = (BFT_TIMEOUTS.precommit, BFT_TI
 
 /// One of the BFT_*_TIMEOUT_MILLIS in `round`.
 fn bft_timeout_millis((base, per_round): (u64, u64), round: u32) -> u64 {
-    base + per_round * u64::from(round)
+    let timeouts = tenderlink::engine::Timeouts { propose: base, inc_propose: per_round, ..BFT_TIMEOUTS };
+    timeouts.at(0, round.into()).expect("a test round's timeout fits in a u64")
 }
 
 /// Bonds the node and three synthetic finalizers and loads blocks up to BFT activation, so the

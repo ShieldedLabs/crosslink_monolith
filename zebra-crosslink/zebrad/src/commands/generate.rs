@@ -60,11 +60,11 @@ impl Runnable for GenerateCmd {
 # The user's preference directory and the default path to the `zebrad` config are platform dependent,
 # based on `dirs::preference_dir`, see https://docs.rs/dirs/latest/dirs/fn.preference_dir.html :
 #
-# | Platform | Value                                 | Example                                        |
-# | -------- | ------------------------------------- | ---------------------------------------------- |
+# | Platform | Value                                 | Example                                                        |
+# | -------- | ------------------------------------- | -------------------------------------------------------------- |
 # | Linux    | `$XDG_CONFIG_HOME` or `$HOME/.config` | `/home/alice/.config/crosslink_s1_v2_zebrad.toml`              |
 # | macOS    | `$HOME/Library/Preferences`           | `/Users/Alice/Library/Preferences/crosslink_s1_v2_zebrad.toml` |
-# | Windows  | `{FOLDERID_RoamingAppData}`           | `C:\Users\Alice\AppData\Local\crosslink_s1_v2_zebrad.toml`     |
+# | Windows  | `{FOLDERID_LocalAppData}`             | `C:\Users\Alice\AppData\Local\crosslink_s1_v2_zebrad.toml`     |
 
 "
         .to_owned();

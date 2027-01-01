@@ -141,15 +141,18 @@ impl Runnable for ZebradCmd {
     }
 }
 
+/// Where the config file is looked for when no `-c` is given.
+pub(crate) fn default_config_path() -> Option<PathBuf> {
+    dirs::preference_dir().map(|path| path.join(CONFIG_FILE))
+}
+
 /// This trait allows you to define how application configuration is loaded.
 impl Configurable<ZebradConfig> for ZebradCmd {
     /// Location of the configuration file
     fn config_path(&self) -> Option<PathBuf> {
         let if_exists = |f: PathBuf| if f.exists() { Some(f) } else { None };
 
-        dirs::preference_dir()
-            .map(|path| path.join(CONFIG_FILE))
-            .and_then(if_exists)
+        default_config_path().and_then(if_exists)
 
         // Note: Changes in how configuration is loaded may need usage
         // edits in generate.rs

@@ -622,7 +622,8 @@ impl Application for ZebradApp {
             if let Some(path) = command.config_path() {
                 info!(name: "config.loaded", path = %path.display(), "Using config file");
             } else {
-                info!(name: "config.default", "No config file provided, using default configuration");
+                let path = crate::commands::default_config_path().unwrap_or_default();
+                info!(name: "config.default", path = %path.display(), "No config file found, using default configuration");
             }
 
             // Explicitly log the configured miner address so CI can assert env override

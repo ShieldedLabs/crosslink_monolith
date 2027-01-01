@@ -220,7 +220,6 @@ def render(template, root, index, args, peers):
         "state": {"cache_dir": str(node / "state"), "ephemeral": False,
                   "delete_old_database": False,
                   "seed_file": str(node / "node.seed"),
-                  "bft_public_address": f"127.0.0.1:{p['stp']}",
                   "disable_shipped_slashforks": True,
                   "network_identity_seed_string": TRANSPORT_SEEDS[index],
                   "network_local_port": p["stp"], "network_initial_peers": peers,

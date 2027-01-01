@@ -210,9 +210,8 @@ pub struct Config {
     /// `cache_dir`. Unset: `secret.seed` in the chain's directory under the local data directory.
     pub seed_file: Option<PathBuf>,
 
-    /// BFT's public address, e.g. "/ip4/127.0.0.1/udp/24834/quic-v1" if testing internally, or
-    /// the public IP address if using externally. BFT runs over the node's own connections and
-    /// port; only the IP of this address is used. Unset: the node's public IP, looked up.
+    /// The node accepts this key and does not use it.
+    /// @Cleanup: Remove this key together with Deploylink's use of it in deploy.go and init.sh.
     pub bft_public_address: Option<String>,
 
     /// Development only: the intent counter an earlier grind found for this node's seed on this

@@ -195,7 +195,6 @@ def render_config(ports, start):
             print(f"setup error: node0.toml.in changed, no unique match for {pattern!r}", file=sys.stderr)
             sys.exit(2)
 
-    sub(r'^bft_public_address = .*$', f'bft_public_address = "127.0.0.1:{ports["public"]}"')
     sub(r'^listen_addr = "\[::\]:8233"$', f'listen_addr = "127.0.0.1:{ports["p2p"]}"')
     sub(r'^listen_addr = "127\.0\.0\.1:8232"$', f'listen_addr = "127.0.0.1:{ports["rpc"]}"')
     sub(r'^network_local_port = .*$', f'network_local_port = {ports["local"]}')
@@ -296,7 +295,7 @@ def main():
         signal.signal(sig, lambda *_: sys.exit(2))
 
     ports = {k: free_port((0, 10000, 10001, 10002) if k == "p2p" else (0,))
-             for k in ("rpc", "p2p", "public", "local", "wallet_rpc")}
+             for k in ("rpc", "p2p", "local","wallet_rpc")}
     RPC_URL = f"http://127.0.0.1:{ports['rpc']}"
     WALLET_URL = f"http://127.0.0.1:{ports['wallet_rpc']}"
     cfg = os.path.join(OUT, "node0.toml")

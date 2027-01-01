@@ -156,7 +156,7 @@ def config(root, n, started):
         "network": {"cache_dir": False, "listen_addr": f"127.0.0.1:{port(n, 1)}"},
         "rpc": {"listen_addr": f"127.0.0.1:{port(n, 0)}", "cookie_dir": (home / "state").as_posix()},
         "state": {"cache_dir": (home / "state").as_posix(), "seed_file": (home / "node.seed").as_posix(),
-                  "bft_public_address": f"127.0.0.1:{port(n, 2)}", "network_identity_seed_string": SEEDS[n],
+                  "network_identity_seed_string": SEEDS[n],
                   "network_local_port": port(n, 2), "network_connect_only": True,
                   "network_initial_peers": [f"[::ffff:127.0.0.1]:{port(m, 2)}:ibsdmsFQ:{KEYS[m]}" for m in NODES if m != n]},
         "mining": {"internal_miner": False},

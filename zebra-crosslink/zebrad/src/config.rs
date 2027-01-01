@@ -91,11 +91,11 @@ fn ignore_old_network_table(raw_config: &mut config::Config) -> Option<String> {
 /// The default path to the `zebrad` config is platform dependent, based on
 /// [`dirs::preference_dir`](https://docs.rs/dirs/latest/dirs/fn.preference_dir.html):
 ///
-/// | Platform | Value                                 | Example                                        |
-/// | -------- | ------------------------------------- | ---------------------------------------------- |
-/// | Linux    | `$XDG_CONFIG_HOME` or `$HOME/.config` | `/home/alice/.config/zebrad.toml`              |
-/// | macOS    | `$HOME/Library/Preferences`           | `/Users/Alice/Library/Preferences/zebrad.toml` |
-/// | Windows  | `{FOLDERID_RoamingAppData}`           | `C:\Users\Alice\AppData\Local\zebrad.toml`     |
+/// | Platform | Value                                 | Example                                                        |
+/// | -------- | ------------------------------------- | -------------------------------------------------------------- |
+/// | Linux    | `$XDG_CONFIG_HOME` or `$HOME/.config` | `/home/alice/.config/crosslink_s1_v2_zebrad.toml`              |
+/// | macOS    | `$HOME/Library/Preferences`           | `/Users/Alice/Library/Preferences/crosslink_s1_v2_zebrad.toml` |
+/// | Windows  | `{FOLDERID_LocalAppData}`             | `C:\Users\Alice\AppData\Local\crosslink_s1_v2_zebrad.toml`     |
 #[derive(Clone, Default, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ZebradConfig {
