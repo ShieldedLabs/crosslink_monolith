@@ -453,7 +453,9 @@ pub struct RuntimeConfig {
 /// The timeouts [`RuntimeConfig::new`] gives the engine, in milliseconds: round 0's, and what each
 /// later round up to round 40 adds.
 pub const DEFAULT_TIMEOUTS: Timeouts = Timeouts {
-    propose: 2_000,
+    // At the default packet rate a proposer alone needs about 4.5 s to send 99 others a 540 KB body,
+    // the largest 100 finalizers make.
+    propose: 5_000,
     prevote: 1_000,
     precommit: 1_500,
     inc_propose: 900,

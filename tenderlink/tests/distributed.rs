@@ -264,7 +264,7 @@ fn cohort(nodes: usize, headers: usize, solution: usize, body_bytes: usize,
         }
         let (propose, prevote, precommit, request, ttl) = if timing_profile == "wan" {
             (10000, 5000, 7000, 10000, 15000)
-        } else { (2000, 1000, 1500, 2000, 5000) };
+        } else { (5000, 1000, 1500, 2000, 5000) };
         for (key, value) in [("timeouts.propose_ms", propose), ("timeouts.prevote_ms", prevote),
             ("timeouts.precommit_ms", precommit), ("request_timeout", request), ("status_ttl", ttl)] {
             assert_eq!(settings[key], value);
