@@ -333,7 +333,11 @@ fn prove_next(program: &mut ProofProgram, shared: &Shared, chain: Chain, db: &Ze
     let (before, list, line, height) = {
         let state = shared.chain(chain);
         let len = state.proof_len();
-        (state.proof.clone(), state.own.list_at(len), state.own.lines[len as usize], state.own.heights[len as usize])
+        // The verifier may have kept a peer's proof of every entry since the caller looked.
+        if len >= state.own.len() {
+            return Ok(Attempt::Longer);
+        }
+        (state.proof.clone(),state.own.list_at(len), state.own.lines[len as usize], state.own.heights[len as usize])
     };
     let certificate = match chain {
         Chain::Tfc => tfc_certificate(height),
