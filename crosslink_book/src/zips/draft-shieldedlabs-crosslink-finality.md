@@ -1143,11 +1143,12 @@ reaches $h_2$. Since $h_2 - h_1 = P/2 - D$, it requires $P/2 - D$ to exceed that
 
 | Stage | Height | Mainnet | Crosslink test network |
 |---|---|---|---|
-| $h_0$ | The activation height | TODO | 48,384 |
-| $h_1$ | $h_0 + P + D$ | TODO | 76,032 |
-| $h_2$ | $h_0 + 3P / 2$ | TODO | 84,672 |
+| $h_0$ | The activation height | TODO | 17,280 |
+| $h_1$ | $h_0 + P + D$ | TODO | 38,016 |
+| $h_2$ | $h_0 + 3P / 2$ | TODO | 43,200 |
 
-The staking calendar is $P = 24{,}192$ and $D = 3{,}456$ on both networks.
+The staking calendar is $P = 24{,}192$ and $D = 3{,}456$ on Mainnet. The Crosslink test network has the
+same $D$ and a shorter period, $P = 17{,}280$.
 
 Local finality is set at $h_2$. The first time a node's best chain contains a block at height
 $h_2$, the node sets $\mathsf{fin}$ to the ancestor of that block at height $h_1$, stores it, and
@@ -1192,12 +1193,12 @@ TODO: Encoding of the bootstrap configuration, which depends on the post-quantum
 | Parameter | Mainnet | Crosslink test network |
 |---|---|---|
 | $\sigma$ | TODO | 30 |
-| $P$ | 24,192 | 24,192 |
+| $P$ | 24,192 | 17,280 |
 | $D$ | 3,456 | 3,456 |
 | Roster size | TODO | 100 |
-| $h_0$, $h_1$, $h_2$ | See Activation stages. | 48,384, 76,032, 84,672 |
+| $h_0$, $h_1$, $h_2$ | See Activation stages. | 17,280, 38,016, 43,200 |
 
-TODO: What are the Mainnet values of $\sigma$ and the roster size, and how large is the gap $h_2 - h_1$, given that the test network's gap is two and a half staking days?
+TODO: What are the Mainnet values of $\sigma$ and the roster size, and how large is the gap $h_2 - h_1$, given that the test network's gap is one and a half staking days?
 
 ## Changes to ZIP 244 [^zip-0244]
 

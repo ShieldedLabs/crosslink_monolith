@@ -14,9 +14,11 @@ two at offsets from it, built on the staking period $P$ and the staking day wind
 
 | Stage | Height | Crosslink test network |
 |---|---|---|
-| $h_0$ | The activation height | 48,384 |
-| $h_1$ | $h_0 + P + D$ | 76,032 |
-| $h_2$ | $h_0 + 3P / 2$ | 84,672 |
+| $h_0$ | The activation height | 17,280 |
+| $h_1$ | $h_0 + P + D$ | 38,016 |
+| $h_2$ | $h_0 + 3P / 2$ | 43,200 |
+
+The test network's $P$ is 17,280 blocks, five days, and its $D$ is 3,456.
 
 - **$h_0$** is the first block under Crosslink's rules, so the first that may carry a staking action.
   Below it every rule is Zcash's. It is a multiple of $P$, so it opens a staking day.

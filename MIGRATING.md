@@ -92,7 +92,7 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
     ```
 
     A reply with a `txid` means that it was sent. `Insufficient funds` right after making the bond means that the wallet's change is not spendable yet: send it again when the bond has three confirmations. In the Windows command prompt, put the body in double quotes and write each quote inside it as `\"`.
-7. To be on the roster of BFT height 1, have both the bond and the hot key on chain at or below height `h1`, which is 76,032. Later, a finalizer votes from the first BFT height whose roster snapshot has both, usually minutes after the hot key is mined.
+7. To be on the roster of BFT height 1, have both the bond and the hot key on chain at or below height `h1`, which is 38,016. Later, a finalizer votes from the first BFT height whose roster snapshot has both, usually minutes after the hot key is mined.
 8. Check that your votes count. The node logs `bft.pq_stats` when it completes a certificate: `signed_as_version` is the hot key version you published, and your `identity` appears in `signer_ids`. A certificate needs only a quorum, so some leave you out.
 9. Back up `secret.seed`, `tenderlink.img` and `tenderlink.journal` together. Never run one seed on two machines. Read `FINALIZER_RECOVERY.md`.
 10. Expect every start to take a few seconds more than on `main`: the node makes its signing keys again from the seed, on every core. See [Keys that a node derives from `secret.seed`](#keys-that-a-node-derives-from-secretseed).
@@ -120,7 +120,7 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 4. Show every action kind: Create, Redelegate, Unbond, Withdraw, ConvertFinalizerReward and PublishHotKey.
 5. Remove any limit of 12 finalizers. The voting roster holds up to 100. Draw all of them, and design tables, charts and signer lists for 100 rows. The roster RPCs return every finalizer with stake, past 100 as well.
 6. Read `finalizer_address` as an optional `zfin…` string. Key your finalizer table by identity (`pub_key`).
-7. Use consensus branch ID `0xc9c6a952` for a transaction in a block from the Crosslink activation height (48,384), and `0x42e13092` below it.
+7. Use consensus branch ID `0xc9c6a952` for a transaction in a block from the Crosslink activation height (17,280), and `0x42e13092` below it.
 8. Raise your block size limit from 100,000 to 2,000,000 bytes.
 9. Reset the index. Every height, hash, bond, finalizer and address belongs to a new chain.
 10. Index every PublishHotKey action if you verify signatures. No RPC returns a finalizer's hot key.
@@ -132,7 +132,7 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 2. Rename the staking request variants and the reply's `kind` values. See [Staking requests](#staking-requests).
 3. Accept `zfin1…`, `zfintest1…` and `zfinregtest1…` finalizer addresses. Refuse `zfinv1…`.
 4. Connect to the light wallet server over TLS, with the node's self-signed certificate trusted or pinned, or put the server in `plaintext` mode on loopback.
-5. Sign with the consensus branch ID of the next block: `0xc9c6a952` from the Crosslink activation height (48,384), `0x42e13092` below it. Transaction version 7 stays, with version group `0x8787A320` and the ZIP 248 format.
+5. Sign with the consensus branch ID of the next block: `0xc9c6a952` from the Crosslink activation height (17,280), `0x42e13092` below it. Transaction version 7 stays, with version group `0x8787A320` and the ZIP 248 format.
 6. If you derive bond keys yourself, make BLINCS keys from the new derivation strings, and put the detection tag in each Create and ConvertFinalizerReward. See [Bond keys](#bond-keys).
 7. Treat every balance, address history and transaction ID from the old chain as gone.
 8. Replace every stored address of a Crosslink wallet. The same seed or phrase gives new ones. See [Wallet addresses](#wallet-addresses).
@@ -174,7 +174,7 @@ What the config's `[network]` table does to the network the node joins (`load_wi
 | `network = "Testnet"` and a `[network.testnet_parameters]` table whose `network_magic` is `CNi` or `ClT` and any last byte | The one built into the program. The line and the whole table are ignored, with the warning `ignored these config keys`. The same holds for a `[network.network]` table, which is how `zebrad generate` writes them. |
 | `network = "Testnet"` and a `[network.testnet_parameters]` table with another magic | The one the table describes. Every key the table leaves out takes a default that can differ from the built-in network's. |
 | `network = "Testnet"` alone, or `ZEBRA_NETWORK__NETWORK=Testnet` with no table | None: the node refuses to start, and the error names the line to delete and the network the program was built for. |
-| `network = "Regtest"`, with or without a table | Regtest, with the table's parameters. With no upgrade heights in the config, every upgrade through Canopy activates at block 1 and no later one does, Crosslink included, and the node gives no error. For a Crosslink Regtest put `NU8 = 1` and `Crosslink = 48384` under `[network.testnet_parameters.activation_heights]`. That height is the built-in one, and without a `[network.testnet_parameters.crosslink]` table the node accepts no other. For a shorter calendar, copy that table from `zebra-crosslink/dilated_regtest/node0.toml.in`. If the config sets `bootstrap_activation_height` under `[network.testnet_parameters.crosslink]`, leave the `Crosslink` line out: it takes that height. |
+| `network = "Regtest"`, with or without a table | Regtest, with the table's parameters. With no upgrade heights in the config, every upgrade through Canopy activates at block 1 and no later one does, Crosslink included, and the node gives no error. For a Crosslink Regtest put `NU8 = 1` and `Crosslink = 17280` under `[network.testnet_parameters.activation_heights]`. That height is the built-in one, and without a `[network.testnet_parameters.crosslink]` table the node accepts no other. For a shorter calendar, copy that table from `zebra-crosslink/dilated_regtest/node0.toml.in`. If the config sets `bootstrap_activation_height` under `[network.testnet_parameters.crosslink]`, leave the `Crosslink` line out: it takes that height. |
 
 Write the table only for a private network of your own. It has to state all of the following to have the same rules as the built-in network. Replace `network_magic` with four numbers of your own that do not begin with 67, 78, 105 or 67, 108, 84, and list your network's nodes in `state.network_initial_peers`.
 
@@ -227,8 +227,8 @@ The old and new chains share a genesis hash. Tell them apart by the network magi
 
 | Item | Old | New | What to do |
 |---|---|---|---|
-| Upgrades on the test chain | Nu6_3 from height 1, then `FeaturenetUpgrade1` at 55,296, `FeaturenetUpgrade2` at 165,000, `FeaturenetUpgrade3` at 189,000, `FeaturenetUpgrade4` at 213,000, `FeaturenetUpgrade5` unscheduled | Genesis at 0, every upgrade through Nu8 at 1, `Crosslink` at 48,384 | Replace every height test for the five upgrades with one for `Crosslink`. Every Crosslink rule holds from its height, and below it the rules are Zcash's. |
-| Consensus branch IDs | `0x46545531`, `0x46545532`, `0x464e5533`, `0x464e5534`, `0x464e5535` for the five upgrades | `0x42e13092` (Nu8) from 1, `0xc9c6a952` (Crosslink) from 48,384 | Delete the five IDs. Pick the ID by block height. |
+| Upgrades on the test chain | Nu6_3 from height 1, then `FeaturenetUpgrade1` at 55,296, `FeaturenetUpgrade2` at 165,000, `FeaturenetUpgrade3` at 189,000, `FeaturenetUpgrade4` at 213,000, `FeaturenetUpgrade5` unscheduled | Genesis at 0, every upgrade through Nu8 at 1, `Crosslink` at 17,280 | Replace every height test for the five upgrades with one for `Crosslink`. Every Crosslink rule holds from its height, and below it the rules are Zcash's. |
+| Consensus branch IDs | `0x46545531`, `0x46545532`, `0x464e5533`, `0x464e5534`, `0x464e5535` for the five upgrades | `0x42e13092` (Nu8) from 1, `0xc9c6a952` (Crosslink) from 17,280 | Delete the five IDs. Pick the ID by block height. |
 
 Where: `librustzcash/components/zcash_protocol/src/consensus.rs`, `zebra-crosslink/zebra-chain/src/parameters/network_upgrade.rs`.
 
@@ -236,19 +236,19 @@ Where: `librustzcash/components/zcash_protocol/src/consensus.rs`, `zebra-crossli
 
 | Constant | Meaning | Old featurenet | New featurenet | Nightly |
 |---|---|---|---|---|
-| `activation_height` (h0) | The `Crosslink` upgrade activates: the first block under Crosslink's rules, and the first that may carry a staking action | 20,736 | 48,384, which is 2 × period | 150 |
-| `roster_offset` (h1 − h0) | The stake at h1 picks the first voting roster | 13,824 | 27,648, which is period + window, so h1 is 76,032 | 150, so h1 is 300 |
-| `finality_offset` (h2 − h0) | The BFT chain and the staking subsidy start at h2. Blocks at or below it carry a null fat pointer. | 15,552 | 36,288, which is 3 × period / 2, so h2 is 84,672 | 251, so h2 is 401 |
+| `activation_height` (h0) | The `Crosslink` upgrade activates: the first block under Crosslink's rules, and the first that may carry a staking action | 20,736 | 17,280, which is one period | 150 |
+| `roster_offset` (h1 − h0) | The stake at h1 picks the first voting roster | 13,824 | 20,736, which is period + window, so h1 is 38,016 | 150, so h1 is 300 |
+| `finality_offset` (h2 − h0) | The BFT chain and the staking subsidy start at h2. Blocks at or below it carry a null fat pointer. | 15,552 | 25,920, which is 3 × period / 2, so h2 is 43,200 | 251, so h2 is 401 |
 | `finality_wait` | h2 − h1 must be more than this many blocks | the reorganization limit | 1,000, the reorganization limit | 100 |
-| `STAKING_PERIOD` | Blocks from the start of one staking day to the next | 10,368 | 24,192, seven days at 25 seconds a block | 150 |
+| `STAKING_PERIOD` | Blocks from the start of one staking day to the next | 10,368 | 17,280, five days at 25 seconds a block | 150 |
 | `STAKING_DAY_WINDOW` | Blocks in a staking day | 3,456 | 3,456, one day | 70 |
 | `STAKING_ACTION_DELAY` | Least number of blocks from create to unbond, and from unbond to withdraw | 3,457 | 3,457 | 71 |
-| `SLASH_ANALYSIS_WINDOW` | 2 × period − window | 17,280 | 44,928 | 230 |
+| `SLASH_ANALYSIS_WINDOW` | 2 × period − window | 17,280 | 31,104 | 230 |
 | `active_roster_max_n` | Most finalizers that vote at a height | 12 | 100 | 100 |
 
 Where: `CROSSLINK_ACTIVATION_HEIGHT` in `librustzcash/components/zcash_protocol/src/consensus.rs`; `PROTOTYPE_PARAMETERS` in `librustzcash/zcash_primitives/src/bft.rs`; the staking constants in `librustzcash/zcash_primitives/src/transaction/staking.rs`.
 
-What to do: read these from the file for the build you run. Do not hard-code one set for both networks. A block is in a staking day when `height % STAKING_PERIOD < STAKING_DAY_WINDOW`. Staking opens at h0, so the staking days that the calendar gives at heights 0 and 24,192 take no staking actions. The first two that do are heights 48,384 to 51,839 and 72,576 to 76,031. Both come before h1.
+What to do: read these from the file for the build you run. Do not hard-code one set for both networks. A block is in a staking day when `height % STAKING_PERIOD < STAKING_DAY_WINDOW`. Staking opens at h0, so the staking day that the calendar gives at height 0 takes no staking actions. The first two that do are heights 17,280 to 20,735 and 34,560 to 38,015. Both come before h1.
 
 ### Other consensus limits
 
@@ -267,7 +267,7 @@ What to do: read these from the file for the build you run. Do not hard-code one
 | Blocks that the difficulty is averaged over | 17 | 102 at every height (`POST_NU7_POW_AVERAGING_WINDOW`). Blocks up to height 102 have the network's easiest difficulty. | `zebra-crosslink/zebra-chain/src/parameters/network_upgrade.rs` | Change any code that computes the next difficulty. |
 | Quorum of a certificate | strict rule from `FeaturenetUpgrade2` | always `3 × signed stake > 2 × roster stake` | `zebra-crosslink/zebra-state/src/new_network/bft.rs` | Use the strict test at every height. |
 
-If you start a chain of your own, someone has to stake before h1. Create a bond in a staking day at or after h0 and at or below h1 (heights 48,384 to 51,839 or 72,576 to 76,031), and have the finalizer's hot key on chain by h1. With no stake at h1 the BFT chain does not run, and the log says `has an empty roster`. From h2 on, a node stops with `owes a staking share of` … `and nothing is at stake to receive it` when a block has nobody to pay the staking half to. Where: `zebra-crosslink/zebra-state/src/service/non_finalized_state/chain.rs`.
+If you start a chain of your own, someone has to stake before h1. Create a bond in a staking day at or after h0 and at or below h1 (heights 17,280 to 20,735 or 34,560 to 38,015), and have the finalizer's hot key on chain by h1. With no stake at h1 the BFT chain does not run, and the log says `has an empty roster`. From h2 on, a node stops with `owes a staking share of` … `and nothing is at stake to receive it` when a block has nobody to pay the staking half to. Where: `zebra-crosslink/zebra-state/src/service/non_finalized_state/chain.rs`.
 
 ### End of support
 
@@ -366,12 +366,12 @@ The node then ignores every built-in slash fork and applies only the ones in `st
 
 **Risk:** operators who choose differently end up on different chains. From a slash fork's BFT height, the two sides reject each other's votes. From its activation height, they disagree about which bonds are burned. Choose before either height. To change the setting after your node has passed the activation height, stop it, delete its chain database and sync again. Keep `secret.seed` and every `tenderlink.*` file beside it.
 
-A rule belongs to one chain. Delete the rule that `v23` operators added for the old chain, with `pow_activation_height` 311,040: the new chain starts from genesis with new finalizer identities. If the rule is moved to `[[state.slashforks]]`, the node refuses to start, because 311,040 is not a multiple of 24,192. A rule made for the new chain goes in `[[state.slashforks]]`:
+A rule belongs to one chain. Delete the rule that `v23` operators added for the old chain, with `pow_activation_height` 311,040: the new chain starts from genesis with new finalizer identities. Never move it to `[[state.slashforks]]`: the node accepts a rule at that height, and from the rule's BFT height it and the other nodes reject each other's votes. A rule made for the new chain goes in `[[state.slashforks]]`:
 
 | Field | Old | New |
 |---|---|---|
 | Table | `[[crosslink.slashforks]]` | `[[state.slashforks]]` |
-| `pow_activation_height` | above 0 and a multiple of `STAKING_PERIOD`, 10,368 | above 0 and a multiple of `STAKING_PERIOD`, 24,192 |
+| `pow_activation_height` | above 0 and a multiple of `STAKING_PERIOD`, 10,368 | above 0 and a multiple of `STAKING_PERIOD`, 17,280 |
 | `bft_certificate_height` | BFT height from which it takes effect | same |
 | `terminated_finalizers` | 64 hex characters (key, byte-reversed) or a 134-character `zfinv1` address | 64 hex characters (identity, byte-reversed). At least 1, at most 4,096, no repeats. |
 
