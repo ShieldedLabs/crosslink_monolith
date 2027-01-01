@@ -239,7 +239,7 @@ included rule that are equal are one rule.
 
 | Constant | Value |
 |---|---|
-| $\mathsf{SLASH\_WINDOW} ⦂ \mathbb{N}$ | $2P - D$, which is 44,928 blocks (13 days at 25-second blocks). |
+| $\mathsf{SLASH\_WINDOW} ⦂ \mathbb{N}$ | $2P - D$. Mainnet: 44,928 blocks (13 days at 25-second blocks). Crosslink test network: 31,104 blocks (nine days). |
 | $\mathsf{MAX\_TERMINATED} ⦂ \mathbb{N}$ | Crosslink test network: 4,096. Mainnet: no more than a TFC of the maximum size can carry. |
 
 Below, $W = \mathsf{SLASH\_WINDOW}$.
@@ -427,7 +427,7 @@ persists. A reorganization above $A$ does not change $S(r)$.
 
 ### Worked example
 
-The calendar gives $P = 24{,}192$, $D = 3{,}456$, $\delta = 3{,}457$ and $W = 44{,}928$. Let $T$ be
+Mainnet's calendar gives $P = 24{,}192$, $D = 3{,}456$, $\delta = 3{,}457$ and $W = 44{,}928$. Let $T$ be
 terminated and $A = 5P = 120{,}960$. The window is $[76{,}032, 120{,}960)$ and its interior is 76,033
 to 120,959. Staking day 3 is 72,576 to 76,031, day 4 is 96,768 to 100,223, and day 5 begins at $A$.
 
@@ -462,9 +462,10 @@ default, and every slash fork is a hard fork.
 - **AD1.** A node MUST be configured with every rule in force on the chain it follows, including
   rules that took effect in the past, because votes are signed under a namespace that covers all of
   them.
-- **AD2.** A rule with a BFT height MUST name a BFT height above the highest BFT height already
-  decided on the chain it forks from. A TFC decided below it was signed under a namespace that does
-  not include the rule.
+- **AD2.** A rule with a BFT height MUST name a BFT height above that of every TFC that a
+  proof-of-work block of the chain it forks from names. A TFC at the rule's BFT height or above that
+  was decided without the rule is invalid under it, and a node that holds one discards the BFT chain
+  from that height and decides it again.
 - **AD3.** A rule's activation height SHOULD exceed the height of the newest proof-of-work block
   that the chain it forks from has finalized, and SHOULD lie far enough ahead that users, miners and
   finalizers can adopt it first.
@@ -497,12 +498,12 @@ $\mathcal{S}_1 = \mathcal{S}_0 \cup \{r\}$ with $r = (A, \beta, F)$.
 $N_0$ reconverges with $N_1$ when its operator adopts $r$. This loses nothing if $N_0$ decided no
 TFC at a height of $\beta$ or above, which is what the stall that a slash fork answers gives. If it
 did, those TFCs are invalid under $\mathcal{S}_1$ and the node discards the BFT chain from $\beta$;
-AD2 is there to prevent this.
+AD2 keeps every proof-of-work block of the chain from naming one of them.
 
 In a flaky stall, where BFT stalls, resumes and stalls again, TFCs can be decided between the choice
-of $\beta$ and the adoption of the rule. Those TFCs at $\beta$ or above are invalid under the rule,
-so the operators choose a rule with a higher BFT height and adopt that one; the protocol does not
-choose for them.
+of $\beta$ and the adoption of the rule. Those TFCs at $\beta$ or above are invalid under the rule.
+If proof-of-work blocks name any of them, the operators choose a rule with a higher BFT height and
+adopt that one; the protocol does not choose for them.
 
 On the proof-of-work side the node's blocks from $A$ are judged again after the burn, and
 one that is invalid is dropped with its descendants. A node never moves its local finality back, so

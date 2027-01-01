@@ -136,11 +136,7 @@ the record of everything the key signed, not only this height's lock.
    TFC exists.
 2. The partition heals and every node moves to the heavier chain.
 3. The 40% are locked on V. The other 60% vote only for a snapshot on their own best chain, and
-   V's is not on it. Nothing reaches 2/3.
-
-Finalizers do not hold back that vote today: they vote for any valid proposal, so V is decided
-off the best chain, and no later proposal is valid until proof of work returns to V's branch
-(issue #315). Voting only for a snapshot on your own best chain is the rule proposed there.
+   V's is not on it. Nothing reaches 2/3, so V is not decided off the best chain.
 
 Waiting does not end this stall. The height moves again only if proof of work returns to V's
 branch, and miners have no reason to mine there.

@@ -63,7 +63,7 @@ Votes are signed together with a namespace, a hash of every slash fork rule in f
 
 Operators adopt a rule by adding it to their configuration, and a node must carry every rule in force on the chain it follows, including past ones, because the votes it checks are signed under a namespace that covers them all. Three choices keep adoption safe. See [Adopting a slash fork](../zips/draft-shieldedlabs-crosslink-slash-forks.md#adopting-a-slash-fork).
 
-- The BFT height lies above every height already decided, since a certificate decided below it was signed under a namespace that does not include the rule.
+- The BFT height lies above that of every certificate that a proof-of-work block names, since a certificate decided without the rule is invalid from the rule's BFT height up.
 - The activation height lies beyond the newest block the chain has finalized, and far enough ahead that users, miners and finalizers can adopt the rule first.
 - The rule does not terminate every finalizer on the roster at its BFT height, because no certificate can be decided with an empty roster.
 
@@ -72,7 +72,7 @@ If adoption is incomplete the chain splits. Below the BFT height both sides agre
 ## Scenarios
 
 - **Outright stall.** BFT stops, and the offline participants are identifiable. The information every node has stays consistent, so this is the easy case, though an operator may be in the next case without knowing it.
-- **Flaky stall.** BFT stalls, resumes and stalls again; this is a gradient, not a category. Certificates can be decided between the choice of a BFT height and the adoption of the rule. Those at or above the BFT height are invalid under the rule, so operators choose a rule with a higher BFT height and adopt that one.
+- **Flaky stall.** BFT stalls, resumes and stalls again; this is a gradient, not a category. Certificates can be decided between the choice of a BFT height and the adoption of the rule. Those at or above the BFT height are invalid under the rule, and if proof-of-work blocks name any of them, operators choose a rule with a higher BFT height and adopt that one.
 - **Spring cleaning.** Nothing stalls, but the stake-weighted share of finalizers that actually vote drifts toward two thirds because some are permanently gone. The fork then acts as a deadline by which stakers must move, more than as a punishment.
 
 ## Open questions
