@@ -619,7 +619,12 @@ where
         let mut cancel_receiver = template_receiver.clone();
         let old_header = zebra_chain::block::Header::clone(&template.header);
         let solve_session = session.clone();
-        let cancel_fn = move || match cancel_receiver.has_changed() {
+        // The solver asks twice around each nonce, and only the first answer sees the change,
+        // because answering marks it as seen. A solver told to stop in the middle of a nonce that
+        // had no solution would then be told to carry on, and would mine on a taken height until
+        // the next block. So the first refusal is kept.
+        let mut cancelled = false;
+        let mut cancel_fn = move || match cancel_receiver.has_changed() {
             _ if !solve_session.is_current() => Err(SolverCancelled),
             // Guard against get_block_template() providing an identical header. This could happen
             // if something irrelevant to the block data changes, the time was within 1 second, or
@@ -642,6 +647,14 @@ where
             }
             // If the sender was dropped, we're likely shutting down, so cancel the solver.
             Err(_sender_dropped) => Err(SolverCancelled),
+        };
+        let cancel_fn = move || {
+            cancelled = cancelled || cancel_fn().is_err();
+            if cancelled {
+                Err(SolverCancelled)
+            } else {
+                Ok(())
+            }
         };
 
         // Mine at least one block using the equihash solver.
@@ -817,6 +830,11 @@ where
             .try_into()
             .expect("a one-element vec is an AtLeastOne"));
     }
+
+    // Two nodes that mine to one address get the same template and would search the same
+    // nonces, so each search starts at a random place. The first byte still names the thread.
+    let nonce: &mut [u8; 32] = &mut header.nonce;
+    rand::Rng::fill_bytes(&mut rand::rng(), &mut nonce[1..]);
 
     // Mine one or more blocks using the solver, in a blocking thread. That thread runs at
     // the lowest OS priority unless the operator turned that off: on a busy node the
