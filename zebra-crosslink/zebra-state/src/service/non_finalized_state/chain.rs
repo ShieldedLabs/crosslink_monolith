@@ -3889,6 +3889,43 @@ mod staking_pool_fuzz {
             Made { hash: transaction.hash(), transaction, action, spent, taken_before: false }
         }
 
+        /// A conversion of `amount_zats` of `finalizer`'s bank into a bond with the key `bond_key`,
+        /// signed by the finalizer's hot key at the chain's tip, or its first if it has none.
+        fn conversion(
+            chain: &Chain,
+            db: &crate::service::finalized_state::ZebraDb,
+            finalizer: &Finalizer,
+            bond_key: BondKey,
+            amount_zats: u64,
+            in_block_conversions: &HashMap<PubKeyID, TxId>,
+        ) -> StakingAction {
+            let chain_id = chain.network().genesis_hash().0;
+            let last_conversion = in_block_conversions
+                .get(&finalizer.identity)
+                .copied()
+                .unwrap_or_else(|| check::bond::last_reward_conversion(&finalizer.identity, Some(chain), db));
+            let version = check::bond::published_hot_key(&finalizer.identity, Some(chain), db).map_or(0, |published| published.key_version);
+            let finalizer_signature = sign_finalizer_reward_conversion(
+                &finalizer.hot_keys[version as usize],
+                &chain_id,
+                finalizer.identity,
+                &bond_key,
+                amount_zats,
+                last_conversion,
+            )
+            .expect("a hot key signs");
+            StakingAction::ConvertFinalizerReward {
+                unique_pubkey: bond_key,
+                signature: None,
+                bond_salt: BondSalt([0; 32]),
+                tag: zcash_primitives::bft::BondTag([0; 32]),
+                this_finalizer: finalizer.identity,
+                amount_zats,
+                last_conversion,
+                finalizer_signature,
+            }
+        }
+
         /// A staking action made for the chain's tip, which it mostly fits.
         fn fresh(
             rng: &mut ChaCha20Rng,
@@ -3899,7 +3936,6 @@ mod staking_pool_fuzz {
             in_block: &HashMap<BondKey, (TxId, PubKeyID)>,
             in_block_conversions: &HashMap<PubKeyID, TxId>,
         ) -> StakingAction {
-            let chain_id = chain.network().genesis_hash().0;
             let signature = None;
             let bond_salt = BondSalt([0; 32]);
             let finalizer = &finalizers[rng.random_range(0..finalizers.len())];
@@ -3942,30 +3978,7 @@ mod staking_pool_fuzz {
                 4 => {
                     let bank = chain.staking_pool.bank(finalizer.identity).max(1);
                     let amount_zats = if rng.random_bool(0.5) { bank } else { rng.random_range(1..=bank) };
-                    let last_conversion = in_block_conversions
-                        .get(&finalizer.identity)
-                        .copied()
-                        .unwrap_or_else(|| check::bond::last_reward_conversion(&finalizer.identity, Some(chain), db));
-                    let version = check::bond::published_hot_key(&finalizer.identity, Some(chain), db).map_or(0, |published| published.key_version);
-                    let finalizer_signature = sign_finalizer_reward_conversion(
-                        &finalizer.hot_keys[version as usize],
-                        &chain_id,
-                        finalizer.identity,
-                        &any_key,
-                        amount_zats,
-                        last_conversion,
-                    )
-                    .expect("a hot key signs");
-                    StakingAction::ConvertFinalizerReward {
-                        unique_pubkey: any_key,
-                        signature,
-                        bond_salt,
-                        tag: zcash_primitives::bft::BondTag([0; 32]),
-                        this_finalizer: finalizer.identity,
-                        amount_zats,
-                        last_conversion,
-                        finalizer_signature,
-                    }
+                    conversion(chain, db, finalizer, any_key, amount_zats, in_block_conversions)
                 }
                 _ => {
                     let next = check::bond::published_hot_key(&finalizer.identity, Some(chain), db).map_or(0, |published| published.key_version + 1);
@@ -4329,8 +4342,9 @@ mod staking_pool_fuzz {
         /// and one that left for a fork at a random block and came back. Each tip's row also names
         /// the hot key that validation reads for each staked finalizer.
         ///
-        /// Most bonds are of 1 to 100 zats beside a large one, so finalizers are often left with a
-        /// bank of less than a zat, which later rewards grow to one.
+        /// Finalizers often lose every bond and convert their whole bank, which leaves them a part of
+        /// a zat that later rewards grow to one. A node that begins its chain in between must still
+        /// name their hot keys.
         ///
         /// Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay one).
         #[test]
@@ -4375,7 +4389,9 @@ mod staking_pool_fuzz {
             let finalizers = make_finalizers(&chain_id, FINALIZERS, 12);
             let mut counts = Counts::default();
 
-            // More runs than `RUNS` only until one has met the case the small bonds are for.
+            // About four runs in five wake a finalizer. More than `RUNS` runs happen only until one
+            // has, so the last assertion fails by chance less than once in a million even if only
+            // one run in 17 does.
             let mut run = 0;
             while run < RUNS || (counts.woken == 0 && run < 10 * RUNS) {
                 let day_window = rng.random_range(1..=3);
@@ -4384,7 +4400,12 @@ mod staking_pool_fuzz {
                     day_window,
                     action_delay: day_window + rng.random_range(1..=4),
                 };
-                let active_roster_max_n: usize = rng.random_range(2..=10);
+                // A part of a zat grows only in a seat of the roster, so most runs seat every finalizer.
+                let active_roster_max_n = if rng.random_ratio(2, 3) {
+                    usize::from(FINALIZERS) + rng.random_range(0..=8)
+                } else {
+                    rng.random_range(2..=5)
+                };
                 let network = network_with(staking, active_roster_max_n);
                 assert_eq!(network.genesis_hash().0, chain_id);
                 // The database has no genesis block, which the format checks at shutdown would refuse.
@@ -4507,11 +4528,13 @@ mod staking_pool_fuzz {
                         let mut candidates = Vec::new();
                         let mut transactions = Vec::new();
 
+                        let mut planned = Vec::new();
                         // A large stake keeps the share price's growth slow, so a part of a zat
-                        // lasts for some blocks. No other action picks its key.
-                        let mut large = None;
-                        if parent.staking_pool.pool_values().delegated < LARGE_STAKE {
-                            large = Some(StakingAction::Create {
+                        // lasts for some blocks. When its holder leaves, the next blocks' growth is
+                        // fast. No random action picks its key.
+                        let holder_leaves = rng.random_ratio(1, 10);
+                        if holder_leaves || parent.staking_pool.pool_values().delegated < LARGE_STAKE {
+                            planned.push(StakingAction::Create {
                                 amount_zats: 10u64.pow(rng.random_range(8..=10)),
                                 unique_pubkey: random_key(&mut rng),
                                 bond_salt: BondSalt([0; 32]),
@@ -4520,24 +4543,74 @@ mod staking_pool_fuzz {
                                 signature: None,
                             });
                         }
-                        let mut actions_left = rng.random_range(0..=4);
-                        while large.is_some() || actions_left > 0 {
-                            let action = match large.take() {
-                                Some(action) => action,
-                                None => {
-                                    actions_left -= 1;
-                                    let mut action = fresh(&mut rng, &parent, db, &finalizers, SMALL_BOND_KEYS, &in_block, &in_block_conversions);
-                                    match &mut action {
-                                        StakingAction::Create { amount_zats, .. } => {
-                                            let power = if rng.random_ratio(1, 10) { rng.random_range(3..=9) } else { rng.random_range(0..=2) };
-                                            *amount_zats = 10u64.pow(power);
-                                        }
-                                        // They would name most finalizers every few blocks.
-                                        StakingAction::Redelegate { .. } if rng.random_ratio(3, 4) => continue,
-                                        _ => {}
-                                    }
-                                    action
+                        // In key order, so that a seed replays.
+                        let active_bonds_of = |finalizer: &Finalizer| -> BTreeMap<BondKey, TxId> {
+                            let bonds = parent.bonds.iter();
+                            bonds
+                                .filter(|(_key, (bond, status))| bond.target_finalizer == finalizer.identity && matches!(status, BondStatusInChain::Active))
+                                .map(|(key, (bond, _status))| (*key, bond.bond_txid))
+                                .collect()
+                        };
+                        if holder_leaves {
+                            for (unique_pubkey, spends) in active_bonds_of(&finalizers[0]) {
+                                planned.push(StakingAction::Unbond { unique_pubkey, signature: None, spends });
+                            }
+                        }
+
+                        // A finalizer converts its whole bank and loses every bond, that one too.
+                        let mut moved: Vec<(BondKey, &Finalizer)> = Vec::new();
+                        if rng.random_ratio(3, 10) {
+                            let stakes = parent.staking_pool.stakes();
+                            let staked: Vec<&Finalizer> =
+                                finalizers[1..].iter().filter(|f| stakes.iter().any(|(identity, stake)| *identity == f.identity && *stake > 0)).collect();
+                            if let Some(finalizer) = staked.choose(&mut rng).copied() {
+                                moved.extend(active_bonds_of(finalizer).into_keys().map(|key| (key, finalizer)));
+                                if check::bond::published_hot_key(&finalizer.identity, Some(&parent), db).is_none() {
+                                    planned.push(StakingAction::PublishHotKey(finalizer.certificates[0].clone()));
                                 }
+                                let bank = parent.staking_pool.bank(finalizer.identity);
+                                if bank > 0 {
+                                    let key = random_key(&mut rng);
+                                    planned.push(conversion(&parent, db, finalizer, key, bank, &in_block_conversions));
+                                    moved.push((key, finalizer));
+                                }
+                            }
+                        }
+
+                        let mut planned = planned.into_iter();
+                        let mut moved = moved.into_iter();
+                        let mut actions_left = rng.random_range(0..=4);
+                        loop {
+                            let action = if let Some(action) = planned.next() {
+                                action
+                            } else if let Some((unique_pubkey, from)) = moved.next() {
+                                let in_parent = || parent.bonds.get(&unique_pubkey).map(|(bond, _status)| bond.bond_txid);
+                                // A refused conversion made no bond to move.
+                                let Some(spends) = in_block.get(&unique_pubkey).map(|(txid, _target)| *txid).or_else(in_parent) else {
+                                    continue;
+                                };
+                                StakingAction::Redelegate {
+                                    unique_pubkey,
+                                    signature: None,
+                                    from_finalizer: from.address,
+                                    to_finalizer: finalizers[0].address,
+                                    spends,
+                                }
+                            } else if actions_left > 0 {
+                                actions_left -= 1;
+                                let mut action = fresh(&mut rng, &parent, db, &finalizers, SMALL_BOND_KEYS, &in_block, &in_block_conversions);
+                                match &mut action {
+                                    StakingAction::Create { amount_zats, .. } => {
+                                        let power = if rng.random_ratio(1, 10) { rng.random_range(3..=9) } else { rng.random_range(0..=4) };
+                                        *amount_zats = 10u64.pow(power);
+                                    }
+                                    // They would name most finalizers every few blocks.
+                                    StakingAction::Redelegate { .. } if rng.random_ratio(3, 4) => continue,
+                                    _ => {}
+                                }
+                                action
+                            } else {
+                                break;
                             };
                             let mut coin = None;
                             if let StakingAction::Create { amount_zats, .. } = &action {
