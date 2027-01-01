@@ -318,6 +318,31 @@ impl Receiver {
         if local.step == Step::Decided {
             return Ok(started);
         }
+        // Requests made before anyone had news, as at the start of a round, would hold every slot
+        // until they time out, and the proposer would go unasked. One of them gives way to a peer
+        // that reports news; the others stay, because a peer may hold more than it reports.
+        let has_news = |p: &Source| source_hint(local, p.update.status).is_some();
+        if self.cfg.max_requests > 1
+            && self.active_requests() == self.cfg.max_requests
+            && !self.sources.iter().any(|p| p.selection.is_some() && has_news(p))
+            && self.sources.iter().any(|p| {
+                p.selection.is_none()
+                    && now >= p.retry_at
+                    && now.saturating_sub(p.received) <= self.cfg.status_ttl
+                    && compatible(local, p.update.status)
+                    && has_news(p)
+            })
+        {
+            let oldest = self
+                .sources
+                .iter_mut()
+                .filter(|p| p.selection.is_some())
+                .min_by_key(|p| p.last_attempt);
+            if let Some(p) = oldest {
+                p.selection = None;
+                self.fair_next = false;
+            }
+        }
         while self.active_requests() < self.cfg.max_requests {
             let next = self
                 .sources
