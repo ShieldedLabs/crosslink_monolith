@@ -682,7 +682,7 @@ fn random_changed_proofs() -> Result<()> {
             }
         }
     })?;
-    let failed = |what: &str| -> ! {
+    let failed = |what: &str| {
         let path = std::env::temp_dir().join("changed_proof.bin");
         let proof = trying.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let saved = std::fs::write(&path, proof);
