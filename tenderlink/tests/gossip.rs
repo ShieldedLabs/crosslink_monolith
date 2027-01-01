@@ -1079,7 +1079,8 @@ fn fuzz_a_roster_decides_over_a_random_partial_mesh() {
     let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(seed);
     let mut sparse_rosters = 0;
     for case in 0..20 {
-        let n = rng.random_range(4..=24usize);
+        // Every fourth roster is large: 100 is the most finalizers a roster seats.
+        let n = if case % 4 == 0 { rng.random_range(67..=100usize) } else { rng.random_range(4..=24) };
         let ids: Vec<u8> = (0..n as u8).collect();
         let c = config(&ids, &vec![1; n]);
         let mut links = vec![std::collections::BTreeSet::new(); n];
