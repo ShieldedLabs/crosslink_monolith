@@ -492,7 +492,8 @@ impl RuntimeConfig {
             max_requests: 2,
             max_outgoing: 2,
             max_incoming: 1,
-            max_receive_per_tick: 32,
+            // More than `max_connections` for a roster of 100, so a pass can hear every session.
+            max_receive_per_tick: 128,
             fair_receive_admission: true,
             max_bft_addresses: crate::DEFAULT_MAX_BFT_ADDRESSES,
             metrics: None,
