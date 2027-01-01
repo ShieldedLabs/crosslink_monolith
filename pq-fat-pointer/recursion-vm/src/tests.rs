@@ -589,7 +589,8 @@ fn changed(rng: &mut Rng, proof: &[u8], other: &[u8]) -> Vec<u8> {
     let mut proof = proof.to_vec();
     for _ in 0..1 + rng.below(3) {
         let at = rng.below(proof.len() + 1);
-        let len = 1 + rng.below(1 << rng.below(12));
+        let bits = rng.below(12);
+        let len = 1 + rng.below(1 << bits);
         let end = (at + len).min(proof.len());
         match rng.below(10) {
             0 | 1 if at < proof.len() => proof[at] ^= 1 << rng.below(8),
