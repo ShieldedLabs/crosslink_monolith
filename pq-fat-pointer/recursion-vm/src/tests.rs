@@ -6,8 +6,11 @@ use pq_statement::compact::{Batch, Seat};
 use pq_statement::{Context as Certificate, PRECOMMIT, Statement, Vote, quorum as is_quorum};
 use quorum::{LEAF_SEATS, Tree};
 use rayon::prelude::*;
+use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
-use std::sync::OnceLock;
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 struct Rng(u64);
 
@@ -577,6 +580,128 @@ fn random_ledgers() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+/// `proof` with a few random changes, some of them parts of `other`.
+fn changed(rng: &mut Rng, proof: &[u8], other: &[u8]) -> Vec<u8> {
+    let sizes_at = (bytecode_vars() + 1) * 24;
+    let mut proof = proof.to_vec();
+    for _ in 0..1 + rng.below(3) {
+        let at = rng.below(proof.len() + 1);
+        let len = 1 + rng.below(1 << rng.below(12));
+        let end = (at + len).min(proof.len());
+        match rng.below(10) {
+            0 | 1 if at < proof.len() => proof[at] ^= 1 << rng.below(8),
+            // The sizes the proof announces: of the memory, of each table, and the code's rate.
+            2 | 3 => {
+                let at = sizes_at + 24 * rng.below(2 + verifier::layout::N_TABLES);
+                let size = match rng.below(4) {
+                    0 => rng.below(40) as u64,
+                    1 => 1 << rng.below(64),
+                    2 => (1 << rng.below(64)) - 1,
+                    _ => rng.next(),
+                };
+                if let Some(limb) = proof.get_mut(at..at + 8) {
+                    limb.copy_from_slice(&size.to_le_bytes());
+                }
+            }
+            4 => proof.truncate(at),
+            // The openings are read from the end.
+            5 => proof.truncate(proof.len().saturating_sub(len)),
+            6 => drop(proof.drain(at..end)),
+            7 => {
+                let new: Vec<u8> = match rng.below(3) {
+                    0 => proof[at..end].to_vec(),
+                    1 => vec![[0, 1, 255][rng.below(3)]; len],
+                    _ => (0..len).map(|_| rng.next() as u8).collect(),
+                };
+                proof.splice(at..at, new);
+            }
+            8 => {
+                let end = end.min(other.len());
+                if at < end {
+                    proof[at..end].copy_from_slice(&other[at..end]);
+                }
+            }
+            _ => proof[at..end].fill([0, 255, rng.next() as u8][rng.below(3)]),
+        }
+    }
+    proof
+}
+
+/// A changed proof is refused, without a panic and about as fast as a true one is checked. The walk that
+/// leaves the checks out ends too, and gets further into what a changed proof says.
+#[test]
+fn random_changed_proofs() -> Result<()> {
+    init();
+    let mut rng = Rng::new();
+    let (mut proofs, mut chain): (Vec<(Claim, Vec<u8>)>, Option<Chain>) = (vec![], None);
+    for _ in 0..3 {
+        let seats = 1 + rng.below(LEAF_SEATS);
+        let finalizers = roster(&mut rng, seats);
+        let batch = certificate(&mut rng, &finalizers, true);
+        let st = batch.statement().map_err(anyhow::Error::msg)?;
+        let quorum = prove_quorum(&batch)?;
+        let next = Chain::extend(chain.as_ref(), &st, &quorum)?;
+        proofs.push((quorum::root(&st)?.claim, quorum));
+        proofs.push((chain::claim(next.list.commitment()), next.proof.clone()));
+        chain = Some(next);
+    }
+    let mut slowest = Duration::ZERO;
+    for (claim, proof) in &proofs {
+        let now = Instant::now();
+        claim.verify(proof)?;
+        slowest = slowest.max(now.elapsed());
+    }
+    let limit = slowest * 20 + Duration::from_secs(10);
+
+    let rounds = setting("ROUNDS").unwrap_or(3000);
+    // The proof being checked, kept in a file if the check goes wrong: proving is not the same each time.
+    let trying = Arc::new(std::sync::Mutex::new(vec![]));
+    let (tried, results) = channel();
+    let worker = std::thread::Builder::new().stack_size(8 << 20).spawn({
+        let trying = trying.clone();
+        move || {
+            for _ in 0..rounds {
+                let (claim, proof) = &proofs[rng.below(proofs.len())];
+                let other = &proofs[rng.below(proofs.len())].1;
+                let changed = changed(&mut rng, proof, other);
+                if changed == *proof {
+                    continue;
+                }
+                trying.lock().unwrap().clone_from(&changed);
+                let refusal = claim.verify(&changed).err().map(|e| format!("{e:#}"));
+                if let Some((carried, rest)) = proof::decode(&changed, bytecode_vars()) {
+                    let public = public_input_bytes(&claim.public(&carried));
+                    let _ = verifier::replay_unchecked(unified_guest().bytecode(), &public, rest);
+                }
+                if tried.send(refusal).is_err() {
+                    return;
+                }
+            }
+        }
+    })?;
+    let failed = |what: &str| -> ! {
+        let path = std::env::temp_dir().join("changed_proof.bin");
+        let proof = trying.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let saved = std::fs::write(&path, proof);
+        panic!("{what}; the proof is in {}: {saved:?}", path.display());
+    };
+    let mut refusals: BTreeMap<String, usize> = BTreeMap::new();
+    loop {
+        match results.recv_timeout(limit) {
+            Ok(Some(why)) => *refusals.entry(why).or_default() += 1,
+            Ok(None) => failed("accepted a changed proof"),
+            Err(RecvTimeoutError::Timeout) => failed("a check did not end"),
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    if worker.join().is_err() {
+        failed("a check panicked");
+    }
+    eprintln!("a true proof is checked in {slowest:?} at most; refusals: {refusals:#?}");
+    assert!(refusals.len() >= 5, "too few kinds of refusal");
     Ok(())
 }
 
