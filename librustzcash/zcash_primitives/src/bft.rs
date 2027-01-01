@@ -1942,8 +1942,12 @@ pub struct WalletSpendableFunds {
     /// or broadcast but not yet seen in a block. Counted here rather than in `spendable_zats`
     /// or `pending_zats`, because spending those notes again is rejected as a double spend.
     pub committed_zats: u64,
-    /// Transparent value, which `wallet_basic_send` does not spend from.
+    /// Transparent value, which `wallet_basic_send` does not spend from, without `maturing_zats`.
     pub unshielded_zats: u64,
+    /// Mined coins too young for consensus to let anything spend them, shielding included.
+    pub maturing_zats: u64,
+    /// Blocks until the next of `maturing_zats` can be spent, 0 if there are none.
+    pub maturing_blocks: u32,
     /// The wallet's view of the chain tip, so a caller can tell a stale answer from a real one.
     pub tip_height: u32,
 }

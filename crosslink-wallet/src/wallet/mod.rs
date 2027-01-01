@@ -350,6 +350,9 @@ pub enum Unfunded {
     /// Merging the most notes one transaction may spend into one note would fund it.
     NeedsMerge { max_amount: u64 },
     Short { eligible_balance: u64, eligible_notes: usize, max_amount: u64 },
+    /// Only mined coins that are still maturing are missing; enough of them mature in `blocks`.
+    /// An `amount` of 0 is an action that pays only its fee.
+    Maturing { amount: u64, eligible_balance: u64, maturing: u64, blocks: u32 },
 }
 impl std::fmt::Display for Unfunded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -357,6 +360,11 @@ impl std::fmt::Display for Unfunded {
             Unfunded::NoAmount => write!(f, "Amount must be greater than zero."),
             Unfunded::NeedsMerge { max_amount } => write!(f, "This transaction can use at most {MAX_IRONWOOD_SPENDS} notes (capacity {max_amount} zats after fees). Merge notes explicitly, then wait {SPENDABLE_CONFIRMATIONS} confirmations before trying again."),
             Unfunded::Short { eligible_balance, eligible_notes, max_amount } => write!(f, "Insufficient eligible funds: {eligible_balance} zats in {eligible_notes} confirmed, positioned, unreserved non-dust notes; at most {max_amount} zats can be sent in one transaction after fees. Pending and unshielded funds cannot be used yet."),
+            Unfunded::Maturing { amount, eligible_balance, maturing, blocks } => {
+                let what = if *amount > 0 { format!("{} cTAZ and its fee", str_from_ctaz(*amount)) } else { "the network fee".to_string() };
+                write!(f, "Not enough yet for {what}: {} cTAZ can be spent now, and {} cTAZ of mined coins are still maturing. Enough of them mature in {}; the wallet then shields them.",
+                    str_from_ctaz(*eligible_balance), str_from_ctaz(*maturing), blocks_str(*blocks))
+            }
         }
     }
 }
@@ -416,6 +424,29 @@ fn spendable_utxo_values(utxos: &[Txo], in_flight: &[OutPoint], spend_h: BlockHe
     }).collect()
 }
 
+/// The mined coins among `utxos` too young to be spent by a transaction mined at `spend_h`: the
+/// blocks each has left and its zats, soonest first.
+fn maturing_coins(utxos: &[Txo], spend_h: BlockHeight) -> Vec<(u32, u64)> {
+    let mut coins: Vec<(u32, u64)> = utxos.iter().filter(|utxo| !utxo_is_mature(utxo, spend_h))
+        .map(|utxo| (utxo.recv_h.0.saturating_add(COINBASE_MATURITY).saturating_sub(spend_h.0), utxo.value.into_u64())).collect();
+    coins.sort_unstable();
+    coins
+}
+
+/// `Unfunded::Maturing` if `maturing` coins are all that `eligible` funds, and `arriving` ones that
+/// are only confirming or being shielded, lack of `needed`, which is `amount` and its fee.
+fn waits_for_maturing(amount: u64, needed: u64, eligible: u64, arriving: u64, maturing: &[(u32, u64)]) -> Option<Unfunded> {
+    let mut have = eligible.saturating_add(arriving);
+    if have >= needed { return None; }
+    for &(blocks, zats) in maturing {
+        have = have.saturating_add(zats);
+        if have >= needed {
+            return Some(Unfunded::Maturing { amount, eligible_balance: eligible, maturing: maturing.iter().map(|coin| coin.1).sum(), blocks });
+        }
+    }
+    None
+}
+
 /// The user wallet shields its transparent coins once they are worth this much. A won block pays
 /// its miner 2.5 cTAZ, so one block is enough.
 pub const USER_SHIELD_MIN_ZATS: u64 = 10_000_000;
@@ -469,6 +500,16 @@ impl ManualWallet {
 
     pub fn funding(&self, amount: u64, staking: bool) -> Result<u64, Unfunded> {
         ironwood_funding(&self.ironwood_values(), amount, staking)
+    }
+
+    /// What becomes spendable without mined coins maturing: notes still confirming, and coins that
+    /// a transaction mined at `spend_h` could shield.
+    fn arriving_zats(&self, spend_h: BlockHeight) -> u64 {
+        let account = &self.accounts[0];
+        let coins: u64 = spendable_utxo_values(&account.utxos, &self.t_spends_in_flight(), spend_h).iter().sum();
+        let notes: u64 = account.unspent_orchard_notes.iter().filter(|note| note.recv_h.confirmations(self.confirmations_tip()) < SPENDABLE_CONFIRMATIONS)
+            .map(|note| note.note.value().inner()).sum();
+        coins + notes
     }
 
     /// The transparent coins spent by transactions this wallet has sent and not yet seen expire.
@@ -1372,12 +1413,16 @@ pub struct WalletState {
     pub miner_seen_h: u32,
     /// This wallet runs the built-in faucet (--faucet); the miner figures stay zero otherwise.
     pub is_faucet: bool,
-    pub miner_unshielded_funds: u64,
+    pub miner_unshielded_funds: u64, // without miner_maturing
+    /// Mined coins that can't be spent yet: the blocks each has left and its zats, soonest first.
+    /// No other figure here counts them.
+    pub miner_maturing: Vec<(u32, u64)>,
     pub miner_shielded_pending_funds: u64,
     pub miner_shielded_spendable_funds: u64,
     // pub faucet_funds_available: u64,
 
-    pub user_unshielded_funds: u64,
+    pub user_unshielded_funds: u64, // without user_maturing
+    pub user_maturing: Vec<(u32, u64)>, // as miner_maturing
     pub user_shielded_pending_funds: u64,
     pub user_shielded_spendable_funds: u64,
 
@@ -1455,9 +1500,22 @@ impl WalletState {
     pub fn user_pending_balance(&self)  -> u64 { self.user_shielded_pending_funds }
     pub fn miner_balance(&self)         -> u64 { self.miner_unshielded_funds + self.miner_shielded_spendable_funds + self.miner_shielded_pending_funds }
     pub fn miner_pending_balance(&self) -> u64 { self.miner_shielded_pending_funds }
+    pub fn user_maturing_balance(&self)  -> u64 { self.user_maturing.iter().map(|coin| coin.1).sum() }
+    pub fn miner_maturing_balance(&self) -> u64 { self.miner_maturing.iter().map(|coin| coin.1).sum() }
 
-    pub fn stake_funding(&self, amount: u64) -> Result<u64, Unfunded> { ironwood_funding(&self.funding_values, amount, true) }
-    pub fn send_funding(&self, amount: u64) -> Result<u64, Unfunded> { ironwood_funding(&self.funding_values, amount, false) }
+    fn funding(&self, amount: u64, staking: bool) -> Result<u64, Unfunded> {
+        match ironwood_funding(&self.funding_values, amount, staking) {
+            Err(Unfunded::Short { eligible_balance, eligible_notes, max_amount }) => {
+                let needed = amount.saturating_add(ironwood_fee(eligible_notes.min(MAX_IRONWOOD_SPENDS), staking));
+                let arriving = self.user_unshielded_funds + self.user_shielded_pending_funds;
+                Err(waits_for_maturing(amount, needed, eligible_balance, arriving, &self.user_maturing)
+                    .unwrap_or(Unfunded::Short { eligible_balance, eligible_notes, max_amount }))
+            }
+            quote => quote,
+        }
+    }
+    pub fn stake_funding(&self, amount: u64) -> Result<u64, Unfunded> { self.funding(amount, true) }
+    pub fn send_funding(&self, amount: u64) -> Result<u64, Unfunded> { self.funding(amount, false) }
     /// The notes a send or stake may spend. A merge has something to combine when there are two.
     pub fn eligible_notes(&self) -> usize { spend_order(&self.funding_values).len() }
 
@@ -1608,6 +1666,10 @@ pub fn decode_send_address(address: &str) -> Result<UnifiedAddress, String> {
         Err(ConversionError::Unsupported(_)) => Err("This address type is not supported, use a unified address".to_string()),
         Err(ConversionError::User(err)) => Err(format!("Invalid unified address: {err}")),
     }
+}
+
+pub fn blocks_str(n: u32) -> String {
+    format!("{n} block{}", if n == 1 { "" } else { "s" })
 }
 
 pub fn str_from_ctaz(val: u64) -> String {
@@ -2536,13 +2598,20 @@ impl ManualWallet {
         let change = match total_spend.cmp(&min_spend) {
             _ if total_spend == no_change_spend => Zatoshis::ZERO,
             std::cmp::Ordering::Less => {
-                if prep.o_inputs.len() >= MAX_IRONWOOD_SPENDS || txb.transparent_inputs().len() >= MAX_TRANSPARENT_SPENDS {
+                let eligible = b.spent_zats.into_u64() + pools.iter()
+                    .map(|&(values, _)| spend_order(values).iter().map(|&i| values[i]).sum::<u64>()).sum::<u64>();
+                let arriving = if has_transparent_src { 0 } else { self.arriving_zats(BlockHeight(block_h)) };
+                let maturing = if opts.src_pools.is_empty() { Vec::new() } else { maturing_coins(&account.utxos, BlockHeight(block_h)) };
+                let waits = waits_for_maturing(target_send, min_spend, eligible, arriving, &maturing);
+                if let Some(waits) = &waits {
+                    tracing::warn!(name: "wallet.funds_maturing", "tx build error: {waits}");
+                } else if prep.o_inputs.len() >= MAX_IRONWOOD_SPENDS || txb.transparent_inputs().len() >= MAX_TRANSPARENT_SPENDS {
                     tracing::warn!(name: "wallet.insufficient_funds", "tx build error: can't afford {min_spend} within {MAX_IRONWOOD_SPENDS} Ironwood and {MAX_TRANSPARENT_SPENDS} transparent inputs; only {total_spend} available from the largest; send a smaller amount to yourself first to merge notes");
                 } else {
                     tracing::warn!(name: "wallet.insufficient_funds", "tx build error: can't afford {min_spend}; only {total_spend} available from given sources");
                 }
                 // The quote refuses an amount of zero, which is what an action that only pays its fee sends.
-                let why = if target_send > 0 { self.funding(target_send, opts.staking_action.is_some()).err() } else { None };
+                let why = waits.or_else(|| if target_send > 0 { self.funding(target_send, opts.staking_action.is_some()).err() } else { None });
                 return Err(why.map(|why| why.to_string()).unwrap_or_else(|| format!("Insufficient funds: need {min_spend} zats including fee; only {total_spend} available.")))
             }, // can't afford
             std::cmp::Ordering::Equal | std::cmp::Ordering::Greater => {
@@ -5572,8 +5641,10 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             let mut miner_unshielded_funds = 0;
             let mut miner_shielded_pending_funds = 0;
             let mut miner_shielded_spendable_funds = 0;
+            let miner_spend_h = BlockHeight(miner_wallet.chain_tip_h.0 + 1);
+            let miner_maturing = maturing_coins(&miner_wallet.accounts[0].utxos, miner_spend_h);
             for txo in &miner_wallet.accounts[0].utxos {
-                miner_unshielded_funds += txo.value.into_u64();
+                if utxo_is_mature(txo, miner_spend_h) { miner_unshielded_funds += txo.value.into_u64(); }
             }
             for note in &miner_wallet.accounts[0].unspent_orchard_notes {
                 let val = note.note.value().inner();
@@ -5588,8 +5659,10 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             let mut user_shielded_pending_funds = 0;
             let mut user_shielded_spendable_funds = 0;
             let mut user_shielded_committed_funds = 0;
+            let user_spend_h = BlockHeight(user_wallet.chain_tip_h.0 + 1);
+            let user_maturing = maturing_coins(&user_wallet.accounts[0].utxos, user_spend_h);
             for txo in &user_wallet.accounts[0].utxos {
-                user_unshielded_funds += txo.value.into_u64();
+                if utxo_is_mature(txo, user_spend_h) { user_unshielded_funds += txo.value.into_u64(); }
             }
 
             let committed_nfs: Vec<_> = user_wallet.reserved_orchard_nfs.iter().copied()
@@ -5707,6 +5780,8 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                 pending_zats: user_shielded_pending_funds,
                 committed_zats: user_shielded_committed_funds,
                 unshielded_zats: user_unshielded_funds,
+                maturing_zats: user_maturing.iter().map(|coin| coin.1).sum(),
+                maturing_blocks: user_maturing.first().map_or(0, |coin| coin.0),
                 tip_height: user_wallet.chain_tip_h.0,
             });
 
@@ -5729,11 +5804,13 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             lock.user_txs = user_txs;
             lock.miner_txs = miner_txs;
             lock.miner_unshielded_funds = miner_unshielded_funds;
+            lock.miner_maturing = miner_maturing;
             lock.miner_shielded_pending_funds = miner_shielded_pending_funds;
             lock.miner_shielded_spendable_funds = miner_shielded_spendable_funds;
             lock.miner_seen_h = miner_wallet.chain_tip_h.0;
 
             lock.user_unshielded_funds = user_unshielded_funds;
+            lock.user_maturing = user_maturing;
             lock.user_shielded_pending_funds = user_shielded_pending_funds;
             lock.user_shielded_spendable_funds = user_shielded_spendable_funds;
 
@@ -6629,6 +6706,25 @@ mod tests {
                 assert!(next >= value, "a coin stopped being spendable as the chain grew: {utxo:?}");
                 immature += (free && !mature) as usize;
                 came_of_age += (free && !mature && next > 0) as usize;
+            }
+
+            // Every coin is mature or maturing, and one with n blocks left matures in exactly n.
+            let maturing = maturing_coins(&utxos, spend_h);
+            let zats_in = |blocks: std::ops::Range<u32>| maturing.iter().filter(|coin| blocks.contains(&coin.0)).map(|coin| coin.1).sum::<u64>();
+            let later = rng.random_range(0..=COINBASE_MATURITY);
+            assert_eq!(maturing_coins(&utxos, BlockHeight(spend_h.0 + later)).iter().map(|coin| coin.1).sum::<u64>(), zats_in(later + 1..u32::MAX));
+            let all_zats: u64 = utxos.iter().map(|utxo| utxo.value.into_u64()).sum();
+            let mature_zats: u64 = utxos.iter().filter(|utxo| utxo_is_mature(utxo, spend_h)).map(|utxo| utxo.value.into_u64()).sum();
+            assert_eq!(zats_in(0..u32::MAX) + mature_zats, all_zats);
+            // The wait named is the shortest that is long enough, and is named only if there is one.
+            let eligible: u64 = rng.random_range(0..1_000_000_000);
+            let arriving: u64 = rng.random_range(0..1_000_000_000);
+            let needed: u64 = rng.random_range(0..=all_zats + 2_000_000_000);
+            match waits_for_maturing(needed, needed, eligible, arriving, &maturing) {
+                Some(Unfunded::Maturing { blocks, .. }) => assert!(blocks > 0
+                    && eligible + arriving + zats_in(0..blocks + 1) >= needed && eligible + arriving + zats_in(0..blocks) < needed),
+                Some(other) => panic!("{other:?}"),
+                None => assert!(eligible + arriving >= needed || eligible + arriving + zats_in(0..u32::MAX) < needed),
             }
 
             let order = spend_order(&values);
@@ -7593,6 +7689,37 @@ mod tests {
             assert_eq!(prep.fee_required().unwrap().into_u64(), fee(k));
             let output_total: u64 = prep.o_outputs.iter().map(|output| output.zats.into_u64()).sum();
             assert_eq!(best(k), output_total + fee(k));
+        }
+    }
+
+    /// A send, a stake and a shield that only maturing mined coins could pay say so, with the
+    /// blocks left, and the GUI's preview says the same. Once mature, the coin is just unshielded.
+    #[tokio::test]
+    async fn unfunded_spends_say_how_long_mined_coins_mature() {
+        for (age, left) in [(0, 99), (59, 40), (98, 1), (99, 0)] {
+            let (mut wallet, usk, tree, addr) = funding_fixture(&[50_000_000]);
+            let (t_addr, _, _) = addrs_from_account(&wallet.accounts[0], 0).unwrap();
+            wallet.accounts[0].utxos = vec![Txo { recv_h: BlockHeight(FUNDED_TIP - age), spent_h: BlockHeight(0),
+                id: OutPoint::new([1; 32], 0), value: Zatoshis::const_from_u64(250_000_000), t_addr, is_coinbase: true }];
+            let mut client = CompactTxStreamerClient::new(Endpoint::from_static("http://127.0.0.1:1").connect_lazy());
+            let send = wallet.send_ironwood_to_ironwood_zats(TEST_NETWORK, &mut ProposedTx::EMPTY, &mut client, &usk, 100_000_000, &tree, addr, MemoBytes::empty()).unwrap_err();
+            let stake = wallet.stake_ironwood_to_finalizer(TEST_NETWORK, &mut ProposedTx::EMPTY, &mut client, &usk, 100_000_000, &tree, test_finalizer_address(1)).unwrap_err();
+            let shield = wallet.shield_transparent_zats(TEST_NETWORK, &mut ProposedTx::EMPTY, &mut client, &usk, 100_000_000, &tree, MemoBytes::empty());
+            let state = WalletState {
+                funding_values: wallet.ironwood_values(),
+                user_maturing: maturing_coins(&wallet.accounts[0].utxos, BlockHeight(FUNDED_TIP + 1)),
+                user_unshielded_funds: if left == 0 { 250_000_000 } else { 0 },
+                ..WalletState::new()
+            };
+            assert_eq!(send, state.send_funding(100_000_000).unwrap_err().to_string());
+            assert_eq!(stake, state.stake_funding(100_000_000).unwrap_err().to_string());
+            if left == 0 {
+                assert!(send.contains("Insufficient eligible funds") && stake.contains("Insufficient eligible funds"), "{send} {stake}");
+                shield.unwrap();
+            } else {
+                let wait = format!("mature in {};", blocks_str(left));
+                for error in [send, stake, shield.unwrap_err()] { assert!(error.contains(&wait), "{error}"); }
+            }
         }
     }
 
