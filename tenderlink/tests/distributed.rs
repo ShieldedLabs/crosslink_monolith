@@ -85,6 +85,8 @@ impl Trial {
         loop {
             match self.listener.accept() {
                 Ok((s, _)) => {
+                    // On Windows it inherits the listener's mode.
+                    s.set_nonblocking(false).unwrap();
                     s.set_read_timeout(Some(Duration::from_secs(timeout)))
                         .unwrap();
                     s.set_write_timeout(Some(Duration::from_secs(timeout)))
