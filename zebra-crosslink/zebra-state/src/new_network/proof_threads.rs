@@ -53,8 +53,9 @@ const REQUEST_KEPT: Duration = Duration::from_secs(60);
 const LINES_WAIT: Duration = Duration::from_secs(60);
 /// How long a proof this node has reached the end of says where proofs end.
 const COVER_KEPT: Duration = Duration::from_secs(60);
-/// How many entries, or final PoW blocks, a peer must be ahead to be asked for a proof, and how far
-/// this node's own proof may be behind its entries before it asks for a longer one.
+/// How many entries, or final PoW blocks, a peer must be ahead to be asked for a proof, how far
+/// this node's own proof may be behind its entries before it asks for a longer one, and how far a
+/// peer's proof must go past them for the prover to wait for it.
 const LEAD: u32 = 16;
 /// Messages queued to the verifier at most. Past it they are dropped.
 const VERIFIER_QUEUE: usize = 8;
@@ -389,7 +390,10 @@ fn prove_all(program: PathBuf, shared: &Shared, db: &ZebraDb) {
         for chain in CHAINS {
             let state = shared.chain(chain);
             let len = state.proof_len();
-            if state.is_loaded && state.coming <= len && state.own.len() > len && refused[chain as usize] != Some(len) {
+            // A proof far ahead will save this node the work once it has those entries. One a little
+            // ahead may be of entries that never come.
+            let is_covered_soon = state.coming > state.own.len().saturating_add(LEAD);
+            if state.is_loaded && !is_covered_soon && state.own.len() > len && refused[chain as usize] != Some(len) {
                 ready.push((state.own.len() - len, len, chain));
             }
         }
@@ -679,10 +683,11 @@ impl ChainWork {
         };
         let keys: Vec<ConnectionKey> = peers.iter().map(|peer| peer.key).collect();
         let ahead: Vec<ConnectionKey> = peers.iter().filter(is_ahead).map(|peer| peer.key).collect();
-        let longer = if !ahead.is_empty() {
-            Some((have, &ahead[..]))
-        } else if lacking.is_some_and(|entry| have <= entry) || own_len > have.saturating_add(LEAD) {
+        // Every peer may have a proof of the entries this node has, whether it says it is ahead or not.
+        let longer = if lacking.is_some_and(|entry| have <= entry) || own_len > have.saturating_add(LEAD) {
             Some((have, &keys[..]))
+        } else if !ahead.is_empty() {
+            Some((have, &ahead[..]))
         } else {
             None
         };
