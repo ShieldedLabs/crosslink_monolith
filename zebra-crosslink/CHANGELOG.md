@@ -188,7 +188,7 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   live, but they count against the caps. The caps count message bytes; STP's packet overhead is
   extra.
 
-- Nodes default to 64 inbound and 32 outbound STP sessions and 10,000 DATA
+- Nodes default to 128 inbound and 128 outbound STP sessions and 10,000 DATA
   packets per second in each direction. Pending dials count toward the outbound
   limit. The receive rate is a feedback target. Override the settings in
   `[state]` or with `zebrad start --max-stp-inbound-connections`,

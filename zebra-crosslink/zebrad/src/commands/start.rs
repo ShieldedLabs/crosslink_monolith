@@ -1853,8 +1853,8 @@ mod tests {
         let mut config = ZebradConfig::default();
         assert_eq!(config.state.network_max_bft_addresses, 4096);
         config.state.network_max_bft_addresses = 512;
-        assert_eq!(config.state.network_max_stp_inbound_connections, 64);
-        assert_eq!(config.state.network_max_stp_outbound_connections, 32);
+        assert_eq!(config.state.network_max_stp_inbound_connections, 128);
+        assert_eq!(config.state.network_max_stp_outbound_connections, 128);
         assert_eq!(config.state.network_stp_upload_pps, Some(10_000));
         assert_eq!(config.state.network_stp_download_pps, Some(10_000));
         config.state.network_max_stp_inbound_connections = 20;
@@ -1864,7 +1864,7 @@ mod tests {
         let cmd = StartCmd::try_parse_from(["start", "--stp-upload-pps", "450"]).unwrap();
         let config = cmd.override_config(config).unwrap();
         assert_eq!(config.state.network_max_stp_inbound_connections, 20);
-        assert_eq!(config.state.network_max_stp_outbound_connections, 32);
+        assert_eq!(config.state.network_max_stp_outbound_connections, 128);
         assert_eq!(config.state.network_stp_upload_pps, Some(450));
         assert_eq!(config.state.network_stp_download_pps, Some(600));
         assert_eq!(config.state.network_max_bft_addresses, 512);

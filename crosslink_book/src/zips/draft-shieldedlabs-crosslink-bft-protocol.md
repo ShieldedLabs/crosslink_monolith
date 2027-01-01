@@ -646,7 +646,7 @@ TODO: The context string of the hello signature.
 | Constant | Crosslink test network | Mainnet |
 |---|---|---|
 | $\mathsf{MAX\_PROPOSAL\_SIZE} ⦂ \mathbb{N}$ | 1,048,576 bytes | TODO |
-| $\mathsf{PROPOSE\_TIMEOUT} ⦂ \mathbb{N}$, $\mathsf{PROPOSE\_INCREMENT} ⦂ \mathbb{N}$ | 2,000 ms, 900 ms | TODO |
+| $\mathsf{PROPOSE\_TIMEOUT} ⦂ \mathbb{N}$, $\mathsf{PROPOSE\_INCREMENT} ⦂ \mathbb{N}$ | 5,000 ms, 900 ms | TODO |
 | $\mathsf{PREVOTE\_TIMEOUT} ⦂ \mathbb{N}$, $\mathsf{PREVOTE\_INCREMENT} ⦂ \mathbb{N}$ | 1,000 ms, 300 ms | TODO |
 | $\mathsf{PRECOMMIT\_TIMEOUT} ⦂ \mathbb{N}$, $\mathsf{PRECOMMIT\_INCREMENT} ⦂ \mathbb{N}$ | 1,500 ms, 600 ms | TODO |
 | Retransmission period | 500 ms | TODO |
