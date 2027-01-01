@@ -16,12 +16,14 @@
 //! A reply is a u32 LE length, then a status (u8, 0 for done and 1 for refused) and its body, which
 //! for a refusal is the reason as text.
 //!
-//! Every call blocks until the program answers, and making a proof takes seconds, so calls belong
+//! Every call blocks until the program answers, or is killed for taking too long, and making a proof takes seconds, so calls belong
 //! on a thread of their own.
 
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::time::Duration;
 
 use certificate_list::List;
 use zcash_primitives::bft::proof_input::STATEMENT_BYTES;
@@ -40,6 +42,11 @@ const REFUSED: u8 = 1;
 
 /// Larger than any request or reply.
 const MAX_MESSAGE: usize = 32 << 20;
+
+/// How long the program may take to make a proof, and to check one, before it is stopped. Far more than
+/// either takes on a slow machine that is busy with other work.
+const PROVE_LIMIT: Duration = Duration::from_secs(30 * 60);
+const VERIFY_LIMIT: Duration = Duration::from_secs(2 * 60);
 
 /// Makes and checks proofs of certificates. An error is the reason for a refusal.
 pub trait ProofEngine {
@@ -123,8 +130,8 @@ pub fn serve(mut input: impl Read, mut output: impl Write, engine: &mut impl Pro
 pub enum Error {
     /// The program answered that it cannot do this: the proof is false, or the input is wrong.
     Refused(String),
-    /// The program was running when it got the request and stopped, or answered with nonsense. The
-    /// request may be what did it.
+    /// The program was running when it got the request and stopped, was stopped for taking too long, or
+    /// answered with nonsense. The request may be what did it.
     Stopped(io::Error),
     /// The program could not be started, or its proof could not be stored. It says nothing about the
     /// request.
@@ -151,26 +158,44 @@ impl Drop for Running {
 }
 
 impl Running {
+    /// [`Self::exchange`], with the program killed after `limit`, which ends the exchange with an error.
+    /// The outer error is that no thread started to watch the time.
+    fn exchange_within(&mut self, limit: Duration, request: &[&[u8]]) -> io::Result<io::Result<(u8, Vec<u8>)>> {
+        let Self { child, stdin, stdout } = self;
+        std::thread::scope(|scope| {
+            let (done, is_done) = channel::<()>();
+            std::thread::Builder::new().name("proof time limit".to_owned()).spawn_scoped(scope, move || {
+                if is_done.recv_timeout(limit) == Err(RecvTimeoutError::Timeout) {
+                    tracing::warn!(name: "proofs.program_too_slow", ?limit, "stopping the proof program");
+                    let _ = child.kill();
+                }
+            })?;
+            let reply = Self::exchange(stdin, stdout, request);
+            drop(done);
+            Ok(reply)
+        })
+    }
+
     /// Sends one request and reads its reply: the status and the body.
-    fn exchange(&mut self, request: &[&[u8]]) -> io::Result<(u8, Vec<u8>)> {
+    fn exchange(stdin: &mut ChildStdin, stdout: &mut ChildStdout, request: &[&[u8]]) -> io::Result<(u8, Vec<u8>)> {
         let len: usize = request.iter().map(|part| part.len()).sum();
         if len > MAX_MESSAGE {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "the request is too large"));
         }
-        self.stdin.write_all(&(len as u32).to_le_bytes())?;
+        stdin.write_all(&(len as u32).to_le_bytes())?;
         for part in request {
-            self.stdin.write_all(part)?;
+            stdin.write_all(part)?;
         }
-        self.stdin.flush()?;
+        stdin.flush()?;
 
         let mut head = [0; 5];
-        self.stdout.read_exact(&mut head)?;
+        stdout.read_exact(&mut head)?;
         let len = u32::from_le_bytes(head[..4].try_into().unwrap()) as usize;
         if len == 0 || len > MAX_MESSAGE || !matches!(head[4], DONE | REFUSED) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "a reply is malformed"));
         }
         let mut body = vec![0; len - 1];
-        self.stdout.read_exact(&mut body)?;
+        stdout.read_exact(&mut body)?;
         Ok((head[4], body))
     }
 }
@@ -189,7 +214,7 @@ impl ProofProgram {
     /// Proves the certificate in `prover_input`
     /// ([`prover_input`](zcash_primitives::bft::proof_input::prover_input)).
     pub fn prove(&mut self, prover_input: &[u8]) -> Result<(Statement, Vec<u8>), Error> {
-        let mut statement = self.call(&[&[PROVE], prover_input])?;
+        let mut statement = self.call(PROVE_LIMIT, &[&[PROVE], prover_input])?;
         if statement.len() <= STATEMENT_BYTES {
             return Err(self.misbehaved("a proof reply is too short"));
         }
@@ -200,20 +225,23 @@ impl ProofProgram {
     /// Proves `list` with the line of one more certificate. `proof` is of `list`, and empty if it is,
     /// and `certificate` is [`Self::prove`]'s proof of `statement`.
     pub fn extend(&mut self, list: &List, proof: &[u8], statement: &Statement, certificate: &[u8]) -> Result<Vec<u8>, Error> {
-        self.call(&[
-            &[EXTEND],
-            statement,
-            &list.len().to_le_bytes(),
-            list.roots().as_flattened(),
-            &(proof.len() as u32).to_le_bytes(),
-            proof,
-            certificate,
-        ])
+        self.call(
+            PROVE_LIMIT,
+            &[
+                &[EXTEND],
+                statement,
+                &list.len().to_le_bytes(),
+                list.roots().as_flattened(),
+                &(proof.len() as u32).to_le_bytes(),
+                proof,
+                certificate,
+            ],
+        )
     }
 
     /// Checks that `proof` proves the list with this commitment.
     pub fn verify(&mut self, commitment: &Line, proof: &[u8]) -> Result<(), Error> {
-        let body = self.call(&[&[VERIFY], commitment, proof])?;
+        let body = self.call(VERIFY_LIMIT, &[&[VERIFY], commitment, proof])?;
         // A verdict must be exactly the reply it is defined to be, since it stands for signatures.
         if !body.is_empty() {
             return Err(self.misbehaved("a verify reply has a body"));
@@ -233,7 +261,7 @@ impl ProofProgram {
         Error::Stopped(io::Error::new(io::ErrorKind::InvalidData, what))
     }
 
-    fn call(&mut self, request: &[&[u8]]) -> Result<Vec<u8>, Error> {
+    fn call(&mut self, limit: Duration, request: &[&[u8]]) -> Result<Vec<u8>, Error> {
         // One that stopped while idle, as the system may stop it for memory, is no fault of this
         // request.
         let idle = self.running.take().and_then(|mut running| matches!(running.child.try_wait(), Ok(None)).then_some(running));
@@ -242,7 +270,7 @@ impl ProofProgram {
             None => self.start()?,
         };
         // Dropped on an error, so that the next call starts a fresh copy.
-        let (status, body) = running.exchange(request).map_err(Error::Stopped)?;
+        let (status, body) = running.exchange_within(limit, request)?.map_err(Error::Stopped)?;
         self.running = Some(running);
         match status {
             DONE => Ok(body),
