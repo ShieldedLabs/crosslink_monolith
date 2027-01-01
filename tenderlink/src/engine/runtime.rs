@@ -2020,9 +2020,11 @@ impl Network {
                         let public = self.peers.iter().find(|p| p.member == Some(member)).and_then(|p| p.public);
                         public.map(|id| hex::encode(&id.0[..4])).unwrap_or_default()
                     };
-                    // The first doubling is routine: it follows any request left without an answer.
+                    // The first doubling is routine, and so is every one before the round starts, when
+                    // peers have nothing to send.
                     let routine = config.request_timeout.saturating_mul(2);
-                    if let Some((member, delay)) = retries.doubled.filter(|(_, delay)| *delay > routine) {
+                    let waiting = snapshot.step == Step::PreRound;
+                    if let Some((member, delay)) = retries.doubled.filter(|(_, delay)| !waiting && *delay > routine) {
                         tracing::info!(
                             name: "bft.request_delay_doubled",
                             height = snapshot.height.0,
