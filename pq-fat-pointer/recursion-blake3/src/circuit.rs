@@ -500,7 +500,7 @@ mod tests {
         let mut carries = [0u64; 32];
         let mut expected_sum = 0;
         let mut rejected = 0;
-        let lines = include_str!("../../formal/blake3.tsv").lines();
+        let lines = include_str!("blake3.tsv").lines();
         assert_eq!(lines.clone().count(), 16);
         for (i, line) in lines.enumerate() {
             let [a, b, cin, cout, sum, ok]: [u64; 6] = line

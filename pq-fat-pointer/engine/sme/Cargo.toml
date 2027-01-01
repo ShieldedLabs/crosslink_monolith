@@ -1,7 +1,0 @@
-[package]
-name = "crosslink-sme"
-version = "0.1.0"
-edition = "2024"
-description = "Bit-matrix sums for the BLAKE3 call sumcheck on the Arm Scalable Matrix Extension"
-
-[dependencies]

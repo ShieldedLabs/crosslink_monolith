@@ -207,8 +207,8 @@ fn fuzz_a_certificate_reads_in_the_prover_as_what_this_crate_says_it_is() {
         eprintln!("{count} cases: {fault}");
     }
 
-    // `compact_v5 prove` of pq-fat-pointer/engine takes this file, so that a proof can be made of a
-    // certificate as large as a network's.
+    // The `certificate` example of pq-fat-pointer/recursion-vm takes this file, so that a proof can be
+    // made of a certificate as large as a network's.
     if let Some(path) = std::env::var_os("CROSSLINK_PROVER_INPUT") {
         let secrets: Vec<Key> = (0..100).map(|_| Key::new(rng.random())).collect();
         let case = Case {

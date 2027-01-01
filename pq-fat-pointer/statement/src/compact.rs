@@ -1,5 +1,4 @@
-//! V5 public statements and private batches. Keep historical u32 artifacts
-//! out of this API. All public lengths and integers have fixed little-endian
+//! Public statements and private batches. All public lengths and integers have fixed little-endian
 //! encodings. A roster row and a signer's BLINCS message both name the
 //! finalizer, so two finalizers may hold the same hot key and stay apart.
 
@@ -11,7 +10,6 @@ use std::collections::BTreeSet;
 
 pub const STATEMENT: usize = 238;
 pub const ROW: usize = PK_BYTES + 8 + 32;
-pub const HINT: usize = 144;
 pub const BATCH_LIMIT: usize = 214 + (MAX as usize) * (8 + ROW + 1 + 8 + SIG_BYTES);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +67,7 @@ pub fn roster_digest(members: &[Member]) -> Check<Hash> {
     Ok(level[0])
 }
 
-/// Canonical public wire, shared with the historical flat statement.
+/// Canonical public wire.
 pub fn encode(st: &Statement) -> [u8; STATEMENT] {
     let mut out = [0u8; STATEMENT];
     let c = &st.context;
@@ -127,43 +125,6 @@ impl Seat {
 pub struct Batch {
     pub context: Context,
     pub rows: Vec<Seat>,
-}
-
-/// One seat with a deterministic, public test key. Never use these keys for
-/// validator signing.
-#[cfg(feature = "fixtures")]
-pub fn fixture_seat(vote: &super::Vote, seat: u16, stake: u64, signs: bool) -> Seat {
-    let seed = |context| blake3::derive_key(context, &seat.to_le_bytes());
-    let secret = pq_blincs::FixtureKey::new(seed("crosslink TEST ONLY fixture seat"));
-    let finalizer = seed("crosslink TEST ONLY fixture finalizer");
-    Seat {
-        key: secret.public().to_vec(),
-        stake,
-        finalizer,
-        signature: signs.then(|| secret.sign(&vote.finalizer_message(&finalizer)).to_vec()),
-    }
-}
-
-/// Two finalizers with a strict quorum only if both sign, as they do.
-#[cfg(feature = "fixtures")]
-pub fn fixture_pair() -> Batch {
-    let vote = super::Vote {
-        namespace: [9; 32],
-        tfc_hash: [42; 32],
-        height: 10,
-        round: super::PRECOMMIT | 2,
-    };
-    let mut bitmap = [0; 32];
-    bitmap[0] = 3;
-    let seat = |i: u16| fixture_seat(&vote, i, u64::from(2 - i) * 0x1_0000_0001, true);
-    Batch {
-        context: Context {
-            vote,
-            seats: 2,
-            bitmap,
-        },
-        rows: vec![seat(0), seat(1)],
-    }
 }
 
 impl Batch {
