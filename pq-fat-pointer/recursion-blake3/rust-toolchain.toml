@@ -1,0 +1,3 @@
+[toolchain]
+# The one in zebra-crosslink/rust-toolchain.toml.
+channel = "1.94.0"
