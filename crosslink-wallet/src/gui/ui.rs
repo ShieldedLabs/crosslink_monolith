@@ -23,7 +23,7 @@ use std::cell::RefCell;
 //use clay::*; // @Temporary
 use FontKind::Normal;
 use zcash_protocol::consensus::NetworkType;
-use wallet::{ BlockHeight, SPENDABLE_CONFIRMATIONS, TxParts, TxStatus, Unfunded, WalletState, WalletTxKind, WalletTxPart, WalletRosterMember, FinalizerFilters, FinalizerRecencyStatus, PubKeyID, str_from_ctaz };
+use wallet::{ BlockHeight, SPENDABLE_CONFIRMATIONS, TxParts, TxStatus, Unfunded, WalletState, WalletTxKind, WalletTxPart, WalletRosterMember, FinalizerFilters, FinalizerRecencyStatus, PubKeyID, blocks_str, str_from_ctaz };
 
 use super::*;
 
@@ -2213,9 +2213,9 @@ pub fn ui_left_pane(ui: &mut Context,
             ..Decl
         }) {
 
-            let balance = {
+            let (balance, maturing) = {
                 let state = wallet_state.lock().unwrap();
-                if *tab_id == tab_id_user_wallet { state.user_balance() } else { state.miner_balance() }
+                if *tab_id == tab_id_user_wallet { (state.user_balance(), state.user_maturing_balance()) } else { (state.miner_balance(), state.miner_maturing_balance()) }
             };
 
             let contents_id = _elem.decl.id;
@@ -2500,7 +2500,7 @@ pub fn ui_left_pane(ui: &mut Context,
                         // spacer
                         if let _ = elem().decl(Decl { width: grow!(), height: fixed!(ui.scale(16.0)), ..Default::default() }) {}
 
-                        if (balance as u64) < ONE_cTAZ / 100 {
+                        if (balance as u64) < ONE_cTAZ / 100 && maturing == 0 {
                             let colour = (0xff, 0xaf, 0x0e, 0xff);
                             ui.text("Insufficient funds. Try the faucet!", TextDecl { h: ui.scale(TEXT_BODY), colour, align: AlignX::Center, ..TextDecl });
                         }
@@ -2510,11 +2510,11 @@ pub fn ui_left_pane(ui: &mut Context,
                             let (quote, mergeable, waiting_for_merge, merge_status, merge_error, op_error) = {
                                 let ws = wallet_state.lock().unwrap();
                                 ({
-            // Any fixed amount the total balance covers but the planner cannot fund from one
+            // Any fixed amount the balance and maturing coins cover but the planner cannot fund from one
             // spendable set of notes makes merging relevant; the largest such amount's reason is shown.
             let mut found = None;
             for amt in [ONE_cTAZ / 100, ONE_cTAZ / 10, ONE_cTAZ, 5 * ONE_cTAZ, 10 * ONE_cTAZ, 31 * ONE_cTAZ, 100 * ONE_cTAZ, 141 * ONE_cTAZ, 1000 * ONE_cTAZ, 10000 * ONE_cTAZ] {
-                if (balance as u64) < amt { break; }
+                if balance + maturing < amt { break; }
                 let quote = ws.send_funding(amt);
                 // Prefer a merge-fixable shortfall; otherwise keep the first unfundable one (pending funds etc).
                 if matches!(quote, Err(Unfunded::NeedsMerge { .. })) || (found.is_none() && quote.is_err()) { found = Some(quote); }
@@ -2783,7 +2783,7 @@ pub fn ui_left_pane(ui: &mut Context,
                         None
                     };
 
-                    if (balance as u64) < ONE_cTAZ / 100 {
+                    if (balance as u64) < ONE_cTAZ / 100 && maturing == 0 {
                         let colour = (0xff, 0xaf, 0x0e, 0xff);
                         ui.text("Insufficient funds. Try the faucet!", TextDecl { h: ui.scale(TEXT_BODY), colour, align: AlignX::Center, ..TextDecl });
                     }
@@ -2793,11 +2793,11 @@ pub fn ui_left_pane(ui: &mut Context,
                         let (quote, mergeable, waiting_for_merge, merge_status, merge_error, op_error) = {
                             let ws = wallet_state.lock().unwrap();
                             ({
-            // Any fixed amount the total balance covers but the planner cannot fund from one
+            // Any fixed amount the balance and maturing coins cover but the planner cannot fund from one
             // spendable set of notes makes merging relevant; the largest such amount's reason is shown.
             let mut found = None;
             for amt in [ONE_cTAZ / 100, ONE_cTAZ / 10, ONE_cTAZ, 10 * ONE_cTAZ, 100 * ONE_cTAZ, 1000 * ONE_cTAZ, 10000 * ONE_cTAZ] {
-                if (balance as u64) < amt { break; }
+                if balance + maturing < amt { break; }
                 let quote = ws.stake_funding(amt);
                 // Prefer a merge-fixable shortfall; otherwise keep the first unfundable one (pending funds etc).
                 if matches!(quote, Err(Unfunded::NeedsMerge { .. })) || (found.is_none() && quote.is_err()) { found = Some(quote); }
@@ -2936,7 +2936,12 @@ pub fn ui_left_pane(ui: &mut Context,
 
                     if (balance as u64) < 10_000 {
                         let colour = (0xff, 0xaf, 0x0e, 0xff);
-                        ui.text("Insufficient funds. Try the faucet!", TextDecl { h: ui.scale(TEXT_BODY), colour, align: AlignX::Center, ..TextDecl });
+                        let next = wallet_state.lock().unwrap().user_maturing.first().map(|coin| coin.0);
+                        if let Some(blocks) = next {
+                            ui.text(frame_strf!(data, "Not enough yet for the network fee. Mined coins are still maturing; the next matures in {}.", blocks_str(blocks)), TextDecl { h: ui.scale(TEXT_BODY), colour, align: AlignX::Center, ..TextDecl });
+                        } else {
+                            ui.text("Insufficient funds. Try the faucet!", TextDecl { h: ui.scale(TEXT_BODY), colour, align: AlignX::Center, ..TextDecl });
+                        }
                     }
 
                     let hex_dest = redelegate_to;
@@ -3494,6 +3499,8 @@ pub fn ui_left_pane(ui: &mut Context,
         let (
             balance,
             pending_balance,
+            maturing_balance,
+            maturing_blocks,
             staked_balance,
             withdrawable_balance,
         ) = {
@@ -3501,11 +3508,15 @@ pub fn ui_left_pane(ui: &mut Context,
             if *tab_id == tab_id_user_wallet {(
                 wallet_state.user_balance(),
                 wallet_state.user_pending_balance(),
+                wallet_state.user_maturing_balance(),
+                wallet_state.user_maturing.first().map(|coin| coin.0),
                 wallet_state.staked_balance,
                 wallet_state.withdrawable_balance,
             )} else {(
                 wallet_state.miner_balance(),
                 wallet_state.miner_pending_balance(),
+                wallet_state.miner_maturing_balance(),
+                wallet_state.miner_maturing.first().map(|coin| coin.0),
                 0u64,
                 0u64,
             )}
@@ -3515,8 +3526,8 @@ pub fn ui_left_pane(ui: &mut Context,
             let decl = TextDecl { h: ui.scale(TEXT_HERO), wrap: Wrap::None, align: AlignX::Center, ..TextDecl };
             ui.text(&frame_strf!(data, "{} cTAZ", str_from_ctaz(balance.try_into().unwrap())), decl);
         }
-        // The three parts of the balance that cannot be spent now, side by side: each its
-        // number over its name, so a glance compares the numbers.
+        // What cannot be spent now, side by side: each its number over its name, so a glance
+        // compares the numbers. Only the pending part is in the balance above.
         if let _ = elem().decl(Decl {
             id: id("Balance Parts"),
             direction: LeftToRight,
@@ -3526,11 +3537,16 @@ pub fn ui_left_pane(ui: &mut Context,
             height: fit!(),
             ..Decl
         }) {
-            let parts = [(pending_balance, "Pending"), (staked_balance, "Staked"), (withdrawable_balance, "Withdrawable")];
-            for (zats, name) in parts {
+            let parts = [(pending_balance, "Pending"), (maturing_balance, "Maturing"), (staked_balance, "Staked"), (withdrawable_balance, "Withdrawable")];
+            for (i, (zats, name)) in parts.into_iter().enumerate() {
                 if let _ = elem().decl(Decl { direction: TopToBottom, align: Top, child_gap: ui.scale(2.0), width: grow!(), height: fit!(), ..Decl }) {
                     ui.text(&frame_strf!(data, "{}", str_from_ctaz(zats.try_into().unwrap())), TextDecl { font: Mono, h: ui.scale(TEXT_BODY), wrap: Wrap::None, align: AlignX::Center, colour: WHITE.mul(0.8), ..TextDecl });
-                    ui.text(name, TextDecl { h: ui.scale(TEXT_SMALL), wrap: Wrap::None, align: AlignX::Center, colour: (0x90, 0x90, 0x90, 0xff) /* @todo colors */, ..TextDecl });
+                    let small = TextDecl { h: ui.scale(TEXT_SMALL), wrap: Wrap::None, align: AlignX::Center, colour: (0x90, 0x90, 0x90, 0xff) /* @todo colors */, ..TextDecl };
+                    ui.text(name, small);
+                    // The line is kept when nothing matures, so a won block moves nothing below.
+                    if i == 1 && let _ = elem().decl(Decl { width: grow!(), height: fit!(ui.scale(TEXT_SMALL)), align: Top, ..Decl }) {
+                        if let Some(blocks) = maturing_blocks { ui.text(frame_strf!(data, "next: {}", blocks_str(blocks)), small); }
+                    }
                 }
             }
         }

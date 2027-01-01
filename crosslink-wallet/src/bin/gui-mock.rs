@@ -121,6 +121,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             ws.wallet_is_init = true;
             ws.user_txs = pending.iter().take(40).cloned().collect();
             ws.user_unshielded_funds = 250_000_000;
+            ws.user_maturing = vec![(37, 250_000_000), (62, 250_000_000), (90, 250_000_000)];
             ws.user_shielded_spendable_funds = 12_345_600_000;
             ws.user_shielded_pending_funds = 100_000_000;
             ws.staked_balance = 400_000_000;

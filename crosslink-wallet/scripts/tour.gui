@@ -6,6 +6,9 @@ settle 300
 shot main
 expect "Your Wallet"
 expect "126.956 cTAZ"
+# Mined coins still maturing stand beside the balance, outside it.
+expect "7.500"
+expect "next: 37 blocks"
 
 click "Send"
 shot modal_send
