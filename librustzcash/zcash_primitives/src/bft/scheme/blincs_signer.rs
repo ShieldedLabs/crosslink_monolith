@@ -144,6 +144,34 @@ fn write_path(tile: &[Node], upper: &[Node], leaf: usize, out: &mut [u8]) {
     }
 }
 
+/// Asks Windows not to run this thread at its power-saving speed, which on a processor with fast
+/// and slow cores can keep it on the slow ones while fast ones are idle.
+#[cfg(windows)]
+fn ask_for_fast_core() {
+    #[repr(C)]
+    struct PowerThrottlingState {
+        version: u32,
+        control_mask: u32,
+        state_mask: u32,
+    }
+    const THREAD_POWER_THROTTLING: i32 = 3;
+    const EXECUTION_SPEED: u32 = 1;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThread() -> *mut core::ffi::c_void;
+        fn SetThreadInformation(thread: *mut core::ffi::c_void, class: i32, information: *const PowerThrottlingState, size: u32) -> i32;
+    }
+    let state = PowerThrottlingState { version: 1, control_mask: EXECUTION_SPEED, state_mask: 0 };
+    // SAFETY: `state` is a THREAD_POWER_THROTTLING_STATE that outlives the call, and its size is given.
+    // A failure leaves the thread as it was, so the result is not read.
+    unsafe {
+        SetThreadInformation(GetCurrentThread(), THREAD_POWER_THROTTLING, &state, core::mem::size_of::<PowerThrottlingState>() as u32);
+    }
+}
+
+#[cfg(not(windows))]
+fn ask_for_fast_core() {}
+
 impl Secrets {
     fn new(seed: &[u8; 32], layers: Layers) -> Secrets {
         ensure_init();
@@ -200,6 +228,7 @@ impl Secrets {
         {
             let work = Mutex::new(heap[tiles..].iter_mut().enumerate());
             let run = || {
+                ask_for_fast_core();
                 let mut scratch = Scratch::new();
                 loop {
                     // Taken in a statement of its own, so that the lock is free while hashing.
@@ -210,10 +239,10 @@ impl Secrets {
             };
             let threads = std::thread::available_parallelism().map_or(1, |threads| threads.get());
             std::thread::scope(|scope| {
-                for _ in 1..threads.min(tiles) {
+                // The caller only waits, so that what a thread asks of Windows ends with the thread.
+                for _ in 0..threads.min(tiles) {
                     scope.spawn(&run);
                 }
-                run();
             });
         }
         self.write_upper_levels(layer, height, tree, &mut heap);
