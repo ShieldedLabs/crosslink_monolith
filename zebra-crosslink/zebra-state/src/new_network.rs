@@ -3522,7 +3522,8 @@ pub fn sync(
             'send_to_peers: for connection_key in peer_random_keys {
                 let Peer { origin: _, their_tree, their_queue, ref mut block_downloads, has_checkpoint_block, is_unreliable, .. } = peers.get_mut(&connection_key).unwrap();
                 let without_signatures_up_to = if blocks_by_proof {
-                    blocks_covered.unwrap_or(their_tree.finalized_height.saturating_sub(ASKED_IN_FULL_BEFORE_A_PROOF))
+                    let their_final = their_tree.finalized_height;
+                    blocks_covered.map_or(their_final.saturating_sub(ASKED_IN_FULL_BEFORE_A_PROOF), |covered| covered.min(their_final))
                 } else {
                     0
                 };

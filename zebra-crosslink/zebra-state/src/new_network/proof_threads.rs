@@ -124,7 +124,9 @@ impl Own {
 
     /// Whether `proof` is of this node's own entries, as far as it has them.
     fn agrees(&self, proof: &ListProof) -> bool {
-        self.blocks.iter().zip(&proof.blocks).all(|(own, root)| own == root) && self.agrees_from(proof.blocks.len() * BLOCK, &proof.tail)
+        // The height is the sender's word until this node has the entry.
+        let is_height_ours = self.heights.get(proof.len as usize - 1).is_none_or(|own| *own == proof.height);
+        is_height_ours && self.blocks.iter().zip(&proof.blocks).all(|(own, root)| own == root) && self.agrees_from(proof.blocks.len() * BLOCK, &proof.tail)
     }
 }
 
@@ -924,6 +926,8 @@ mod tests {
                 lines[at] = was;
                 let some = own_of(&lines[..any_len(&mut rng, 1, own.len()) as usize]);
                 assert!(some.agrees(&proof));
+                let other_height = ListProof { height: len ^ 1 << rng.random_range(0..32), ..proof.clone() };
+                assert_eq!(some.agrees(&other_height), some.len() < len);
                 let in_tail = at >= other.blocks.len() * BLOCK;
                 let is_seen = if in_tail { at < some.lines.len() } else { at / BLOCK < some.blocks.len() };
                 assert_eq!(some.agrees(&other), !is_seen);
@@ -968,6 +972,8 @@ mod tests {
         Silent,
         /// Proves a list that leaves the chain's at some entry.
         Liar,
+        /// Proves the chain's own list and says it ends at another height.
+        WrongHeight,
     }
 
     /// A node that joins among random peers. It never blames an honest peer, blames a liar once its own
@@ -989,7 +995,7 @@ mod tests {
             let kinds: Vec<(ConnectionKey, Kind)> = (0..rng.random_range(1..6))
                 .map(|port| {
                     let key = ConnectionKey { ip: std::net::Ipv6Addr::LOCALHOST, port, key_15_bits: 0 };
-                    (key, if all_honest { Kind::Honest } else { *[Kind::Honest, Kind::Silent, Kind::Liar].choose(&mut rng).unwrap() })
+                    (key, if all_honest { Kind::Honest } else { *[Kind::Honest, Kind::Silent, Kind::Liar, Kind::WrongHeight].choose(&mut rng).unwrap() })
                 })
                 .collect();
             let kind_of = |peer: ConnectionKey| kinds.iter().find(|(key, _)| *key == peer).unwrap().1;
@@ -998,7 +1004,7 @@ mod tests {
             let mut own = Own::default();
             let mut kept: Option<Arc<ListProof>> = None;
             let blame = |blamed: &mut Vec<ConnectionKey>, peer: ConnectionKey| {
-                assert!(kind_of(peer) == Kind::Liar, "an honest peer was blamed");
+                assert!(matches!(kind_of(peer), Kind::Liar | Kind::WrongHeight), "an honest peer was blamed");
                 assert!(!blamed.contains(&peer), "a liar was heard again");
                 blamed.push(peer);
             };
@@ -1027,7 +1033,7 @@ mod tests {
                         return true;
                     }
                     let theirs = match kind_of(from) {
-                        Kind::Honest => &true_own,
+                        Kind::Honest | Kind::WrongHeight => &true_own,
                         Kind::Liar => &lie_own,
                         Kind::Silent => {
                             silences += 1;
@@ -1040,7 +1046,10 @@ mod tests {
                     match ask {
                         Ask::Proof { have } => {
                             if proven > have {
-                                let proof = theirs.proof_of(Chain::Tfc, proven, vec![1]);
+                                let mut proof = theirs.proof_of(Chain::Tfc, proven, vec![1]);
+                                if kind_of(from) == Kind::WrongHeight {
+                                    proof.height ^= 1 << rng.random_range(0..32);
+                                }
                                 let stranger = ConnectionKey { port: 999, ..from };
                                 let kept_len = kept.as_ref().map_or(0, |proof| proof.len);
                                 assert_eq!(joiner.on_proof(stranger, &proof, &own, kept_len), None);
