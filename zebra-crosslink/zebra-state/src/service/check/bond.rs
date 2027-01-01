@@ -195,7 +195,7 @@ pub fn check_hot_key_staked(identity: PubKeyID, staked: bool) -> Result<(), Vali
 /// Whether `identity` has stake on `chain`, which carries every bond and bank the finalized state
 /// holds as well as its own: an active bond targets it or its bank reads at least one zat. An
 /// active bond counts whatever it reads, since a fresh bond of one zat can read 0; such an
-/// identity is in no snapshot row (`Chain::staked_identities`) until its stake reads a zat.
+/// identity is in no snapshot row until its stake reads a zat.
 pub fn has_stake(identity: &PubKeyID, chain: &Chain, finalized_state: &ZebraDb) -> bool {
     InBlockBonds::default().has_stake(identity, chain, finalized_state)
 }
