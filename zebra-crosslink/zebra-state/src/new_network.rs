@@ -1003,6 +1003,7 @@ fn feed_ready_decisions(
     block_writer: &mut crate::service::write::WriteBlockWorkerTask,
     peers_to_kill: &mut Vec<(ConnectionKey, String)>,
     bft_peer_rejections: &mut HashMap<ConnectionKey, Rejection>,
+    signatures_from: &mut std::collections::BTreeMap<zcash_primitives::bft::BftHeight64, ConnectionKey>,
 ) -> u64 {
     if bft::bft_is_dropped() {
         fetched.clear();
@@ -1019,11 +1020,12 @@ fn feed_ready_decisions(
         // Heights decided meanwhile, by tenderlink or an earlier feed, are not stored again: each
         // is the decided block or a conflicting quorum.
         while fetched.first_key_value().is_some_and(|(&height, _)| height < next) {
-            let Some((_, (from, decision))) = fetched.pop_first() else { break };
+            let Some((height, (from, decision))) = fetched.pop_first() else { break };
             if let bft::DecidedCheck::Invalid { .. } = bft_runner.check_decided_height(&decision.block, &decision.fat_pointer, "a peer served") {
-                note_rejection(bft_peer_rejections, from);
+                note_rejection(bft_peer_rejections, signatures_from.remove(&height).unwrap_or(from));
             }
         }
+        signatures_from.retain(|&height, _| height >= next);
         let Some((from, decision)) = fetched.remove(&next) else { return fed; };
         match bft_runner.feed_fetched(decision, read_state, block_writer) {
             bft::FeedOutcome::Fed => fed += 1,
@@ -1040,8 +1042,9 @@ fn feed_ready_decisions(
                     peers_to_kill.push((from, format!("served a malformed BFT decision for height {next}: {why}")));
                 } else {
                     // Possibly our own state disagreeing (decided chain, roster, slashforks): ask
-                    // others for a while rather than drop a peer that may be honest.
-                    note_rejection(bft_peer_rejections, from);
+                    // others for a while rather than drop a peer that may be honest. Where its
+                    // signatures came from another peer, they are what the sender did not vouch for.
+                    note_rejection(bft_peer_rejections, signatures_from.remove(&next).unwrap_or(from));
                 }
                 return fed;
             }
@@ -2873,6 +2876,10 @@ pub fn sync(
     let mut decision_overdue = certificate_sync::Overdue::default();
     let mut block_overdue = certificate_sync::Overdue::default();
     let mut signature_request_cursor = 0usize;
+    // The peers last asked for signatures, oldest first. Each may answer once.
+    let mut signatures_asked_of: std::collections::VecDeque<ConnectionKey> = std::collections::VecDeque::new();
+    // Who sent the signatures of a fetched decision's own certificate, where they came apart from it.
+    let mut signatures_from: std::collections::BTreeMap<zcash_primitives::bft::BftHeight64, ConnectionKey> = std::collections::BTreeMap::new();
     let mut bft_request_cursor = 0usize;
     let mut bft_peer_rejections: HashMap<ConnectionKey, Rejection> = HashMap::new();
     // BFT_REQs received, served under the block-response backpressure: at most one per peer.
@@ -2894,7 +2901,7 @@ pub fn sync(
         bft_runner.catching_up = catching_up;
         bft_runner.tick(&read_state, &mut block_writer);
         sync_wakes.drain(&mut bft_runner, &read_state, &mut block_writer);
-        feed_ready_decisions(&mut bft_fetched, &mut bft_runner, &read_state, &mut block_writer, &mut peers_to_kill, &mut bft_peer_rejections);
+        feed_ready_decisions(&mut bft_fetched, &mut bft_runner, &read_state, &mut block_writer, &mut peers_to_kill, &mut bft_peer_rejections, &mut signatures_from);
 
         // Publish the blocks peers claim that we don't have ourselves (see
         // PEER_ATTESTED_BLOCKS). Display-facing housekeeping on its own timer, kept
@@ -3871,6 +3878,10 @@ pub fn sync(
                 if !holders.is_empty() && !wanted.is_empty() {
                     let key = holders[signature_request_cursor % holders.len()];
                     signature_request_cursor = signature_request_cursor.wrapping_add(1);
+                    if signatures_asked_of.len() == 8 {
+                        signatures_asked_of.pop_front();
+                    }
+                    signatures_asked_of.push_back(key);
                     tracing::info!(name: "proofs.asking_for_signatures", peer = ?key, %next_height, certificates = wanted.len());
                     packets_to_send.push((key, certificate_sync::signatures_request_packet(&wanted)));
                 }
@@ -4729,14 +4740,23 @@ pub fn sync(
 
             } else if packet_type == PACKET_TYPE_CERT_SIGNATURES {
                 // Unasked for, or too late to be wanted.
-                if !signature_fallback.is_asking() {
+                let asked = signatures_asked_of.iter().position(|key| *key == connection_key).and_then(|at| signatures_asked_of.remove(at));
+                if asked.is_none() || !signature_fallback.is_asking() {
                     continue 'process_packets;
                 }
                 let Some(certificates) = some_or_kill!(certificate_sync::read_signatures(msg), "Malformed CERT_SIGNATURES") else {
                     continue 'process_packets;
                 };
                 certificates.iter().for_each(|pointer| signatures_received.count(&pointer.certificate));
-                if certificate_sync::fill_in_signatures(bft_fetched.values_mut().map(|(_, decision)| decision), &certificates) > 0 {
+                let mut filled = 0;
+                for (&height, (_, decision)) in bft_fetched.iter_mut() {
+                    let lacked_its_own = !decision.fat_pointer.certificate.holds_signatures();
+                    filled += certificate_sync::fill_in_signatures([&mut *decision], &certificates);
+                    if lacked_its_own && decision.fat_pointer.certificate.holds_signatures() {
+                        signatures_from.insert(height, connection_key);
+                    }
+                }
+                if filled > 0 {
                     signature_fallback.on_signatures();
                 }
 
@@ -4785,6 +4805,7 @@ pub fn sync(
                             }
                         } else if height.0 < next + BFT_FETCH_AHEAD && (decision.holds_signatures() || !bft_fetched.contains_key(&height)) {
                             bft_fetched.insert(height, (connection_key, decision));
+                            signatures_from.remove(&height);
                         }
                     }
                     peer.bft_answered_at = Some(clock());
@@ -4856,7 +4877,7 @@ pub fn sync(
             // Validate and Decided answer. Serve it between blocks, not only between ticks; a
             // decision stored here can also let the next block's fat pointer resolve.
             sync_wakes.drain(&mut bft_runner, &read_state, &mut block_writer);
-            feed_ready_decisions(&mut bft_fetched, &mut bft_runner, &read_state, &mut block_writer, &mut peers_to_kill, &mut bft_peer_rejections);
+            feed_ready_decisions(&mut bft_fetched, &mut bft_runner, &read_state, &mut block_writer, &mut peers_to_kill, &mut bft_peer_rejections, &mut signatures_from);
             let hash = *hash;
             let block_arc = block_arc.clone();
 
@@ -5159,7 +5180,7 @@ pub fn sync(
             fly_lead_watch.delivered();
         }
 
-        feed_ready_decisions(&mut bft_fetched, &mut bft_runner, &read_state, &mut block_writer, &mut peers_to_kill, &mut bft_peer_rejections);
+        feed_ready_decisions(&mut bft_fetched, &mut bft_runner, &read_state, &mut block_writer, &mut peers_to_kill, &mut bft_peer_rejections, &mut signatures_from);
         if let Some(controller) = &mut public_policy {
             let interval = controller.observe(&mut peer_manager, &shared_transport, &peers, committed_this_tick != 0);
             next_peer_connect = next_peer_connect.min(clock() + interval);
