@@ -178,9 +178,6 @@ These always fail. Do nothing about them:
 - `a_lock_on_a_value_every_host_withholds_still_decides_the_height` (tenderlink,
   `lock_stall`): "deadlocked". The engine has a real stall that is still open,
   and the test passes once it is fixed.
-- `push_history_tree_chain`, `forked_equals_pushed_history_tree` and
-  `finalized_equals_pushed_history_tree` (zebra-state): "owes a staking share".
-  Upstream's generated chains hold no stake, and Crosslink's rewards need some.
 - `fdldf_block_info_layout` (zebra-state): the two byte lists differ. It expects
   eight value pools, and Crosslink's record adds three staking pools.
 - `block_read_stops_at_height_boundary` (zebra-state): usually "a block read must

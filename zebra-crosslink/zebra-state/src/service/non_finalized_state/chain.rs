@@ -2537,14 +2537,8 @@ impl Chain {
                 0
             };
             network_trace::staking::record(|| format!("Issue {hash} {reward}"));
-            // @Todo: Decide with the roster rule (#547, the empty roster) where a staking share with nobody to receive it goes; ZIP 237 counts unissued value into the NSM value balance.
-            if reward > 0
-                && !crate::service::staking_pool::anything_at_stake(&self.staking_pool)
-                && self.network.crosslink_parameters().bootstrap.activation_height().is_some()
-            {
-                tracing::error!(?height, %hash, reward, "nothing is at stake, so nobody can receive this block's staking share");
-                panic!("block {hash} at {height:?} owes a staking share of {reward} zatoshis and nothing is at stake to receive it");
-            }
+            // With nothing at stake the pool holds none of the reward, so settling the pools below
+            // moves all of it to the NSM value balance.
             self.inner.staking_pool.pay(reward);
             // The chain stores the rows its journal names (`oldest_block_rows`), so it needs no
             // record of what changed, which would otherwise grow with every key ever touched.
@@ -3339,8 +3333,6 @@ mod staking_pool_fuzz {
         eprintln!("CROSSLINK_FUZZ_SEED={seed}");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
 
-        // BFT is supplied, so a block with nothing at stake leaves its staking share unpaid; on a
-        // network that starts BFT from its chain the node stops there.
         let network = zebra_chain::parameters::testnet::Parameters::build()
             .with_slow_start_interval(Height::MIN)
             .with_crosslink_parameters(zcash_primitives::bft::ZcashCrosslinkParameters {
@@ -3732,14 +3724,18 @@ mod staking_pool_fuzz {
         }
 
         fn network_with(staking: StakingParameters, active_roster_max_n: usize) -> Network {
+            network_of(zcash_primitives::bft::ZcashCrosslinkParameters {
+                bootstrap: zcash_primitives::bft::BftBootstrap::Supplied,
+                staking,
+                active_roster_max_n,
+                ..Network::new_default_testnet().crosslink_parameters()
+            })
+        }
+
+        fn network_of(crosslink: zcash_primitives::bft::ZcashCrosslinkParameters) -> Network {
             zebra_chain::parameters::testnet::Parameters::build()
                 .with_slow_start_interval(Height::MIN)
-                .with_crosslink_parameters(zcash_primitives::bft::ZcashCrosslinkParameters {
-                    bootstrap: zcash_primitives::bft::BftBootstrap::Supplied,
-                    staking,
-                    active_roster_max_n,
-                    ..Network::new_default_testnet().crosslink_parameters()
-                })
+                .with_crosslink_parameters(crosslink)
                 .expect("the parameters are valid")
                 .to_network()
                 .expect("the network is valid")
@@ -4270,8 +4266,7 @@ mod staking_pool_fuzz {
             assert!(counts.keys_used_again > 0 && counts.reorgs_to_the_finalized_tip > 0 && counts.rebuilt_chains > 0, "{counts:?}");
         }
 
-        /// A block that every node of `snapshot_rows_do_not_depend_on_when_a_node_began_its_chain`
-        /// has taken, with the burns before it.
+        /// A block that every node of a test with several has taken, with the burns before it.
         struct Taken {
             parent: block::Hash,
             block: Arc<Block>,
@@ -4696,6 +4691,343 @@ mod staking_pool_fuzz {
             assert_eq!(counts.taken.len(), 6, "{counts:?}");
             assert!(counts.finalized_blocks > 0 && counts.reorgs > 0 && counts.restarts > 0 && counts.forks > 0, "{counts:?}");
             assert!(counts.burned_bonds > 0 && counts.burned_banks > 0 && counts.woken > 0, "{counts:?}");
+        }
+
+        /// A block whose staking share has no holder to receive it adds that share to the NSM value
+        /// balance, and the chain goes on. Each run has a stretch of blocks with nothing at stake:
+        /// one over the roster height and the finality height, one that begins between the two, or
+        /// one that begins past both. Bonds made after it earn as any others do.
+        ///
+        /// After every step three nodes on one chain hold the same staking state: one that ran
+        /// throughout, one that began its chain again from the database, and one that left for a
+        /// fork and came back.
+        ///
+        /// Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay one).
+        #[test]
+        fn a_staking_share_with_no_holder_goes_to_the_nsm_value_balance() {
+            const RUNS: u32 = 30;
+            const SMALL_BOND_KEYS: u8 = 6;
+            const NAMES: [&str; 3] = ["the node that ran throughout", "the restarted node", "the node that forked"];
+
+            #[derive(Debug, Default)]
+            struct Counts {
+                /// Runs by where the stretch with nothing at stake begins.
+                runs: [u32; 3],
+                blocks: u32,
+                shares_with_no_holder: [u32; 3],
+                shares_paid_after: [u32; 3],
+                unbonded_to_nothing: u32,
+                burned_to_nothing: u32,
+                finalized_blocks: u32,
+                reorgs: u32,
+                restarts: u32,
+                forks: u32,
+            }
+
+            let _init_guard = zebra_test::init();
+
+            let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or_else(|| rand::rng().next_u64());
+            eprintln!("CROSSLINK_FUZZ_SEED={seed}");
+            let mut rng = ChaCha20Rng::seed_from_u64(seed);
+
+            let template: Block = zebra_test::vectors::BLOCK_MAINNET_434873_BYTES
+                .zcash_deserialize_into()
+                .expect("the block vector deserializes");
+            let defaults = Network::new_default_testnet().crosslink_parameters();
+            let activation_height = defaults.bootstrap.activation_height().expect("the default Testnet starts BFT from its chain");
+            // Every network below has the default Testnet's genesis block, so one chain id.
+            let chain_id = Network::new_default_testnet().genesis_hash().0;
+            let finalizers = make_finalizers(&chain_id, 5, 12);
+            let mut counts = Counts::default();
+
+            for run in 0..RUNS {
+                let case = (run % 3) as usize;
+                // Crosslink activates at the start of a staking day.
+                let periods: Vec<u32> = (2..=8).filter(|period| activation_height % period == 0).collect();
+                let period = *periods.choose(&mut rng).expect("the activation height has a small divisor");
+                let day_window = rng.random_range(1..=period.min(3));
+                let staking = StakingParameters { period, day_window, action_delay: day_window + rng.random_range(1..=4) };
+                // A whole staking day passes up to the roster height, and after it every bond can
+                // unbond by the finality height.
+                let roster_offset = period + day_window + rng.random_range(0..=6);
+                let finality_offset = roster_offset + staking.action_delay + period + rng.random_range(1..=6);
+                let network = network_of(zcash_primitives::bft::ZcashCrosslinkParameters {
+                    bootstrap: zcash_primitives::bft::BftBootstrap::FromChain { activation_height, roster_offset, finality_offset },
+                    finality_wait: 1,
+                    staking,
+                    active_roster_max_n: rng.random_range(1..=8),
+                    ..defaults
+                });
+                assert_eq!(network.genesis_hash().0, chain_id);
+                let roster_height = activation_height + roster_offset;
+                let finality_height = activation_height + finality_offset;
+                assert_eq!(network.pos_issuance_start_height(), Some(Height(finality_height)));
+
+                // Finalizers are bonded to up to `staked_until` and from `staked_again`. In between
+                // nothing is at stake, from `empty_from` on.
+                let burns_all = case == 2 || (case == 1 && run % 2 == 0);
+                let (staked_until, empty_from) = match case {
+                    0 => (activation_height, activation_height + 1),
+                    1 if burns_all => {
+                        let until = rng.random_range(roster_height..finality_height);
+                        (until, until + 1)
+                    }
+                    1 => (roster_height, finality_height),
+                    _ => {
+                        let until = finality_height + rng.random_range(0..=20);
+                        (until, until + 1)
+                    }
+                };
+                let staked_again = empty_from.max(finality_height) + rng.random_range(3..=30);
+                let end = staked_again + period + rng.random_range(5..=25);
+                counts.runs[case] += 1;
+
+                // The database has no genesis block, which the format checks at shutdown would refuse.
+                let finalized_state = FinalizedState::new_with_debug(&Config::ephemeral(), &network, true, false)
+                    .expect("opening an ephemeral database should succeed");
+                let db = &finalized_state.db;
+
+                let mut finalized_pools = ValueBalance::<NonNegative>::zero();
+                finalized_pools.set_transparent_value_balance(ValueBalance::from_transparent_amount(zats(10u64.pow(15))));
+                let trees = NoteCommitmentTrees::default();
+                let mut finalized_tree = Arc::new(
+                    HistoryTree::from_block(
+                        &network,
+                        block_at(&template, Height(activation_height), block::Hash([0; 32]), Vec::new()),
+                        BlockCommitmentTreeRoots { sapling: &trees.sapling.root(), orchard: &trees.orchard.root(), ironwood: &trees.ironwood.root() },
+                    )
+                    .expect("a history tree starts from any block"),
+                );
+                let mut finalized_height = Height(activation_height);
+                // A chain begun at the finalized tip, as `commit_new_chain` begins one.
+                let begin = |height: Height, tree: &Arc<HistoryTree>, pools: ValueBalance<NonNegative>| {
+                    let mut chain = Chain::new(
+                        &network,
+                        height,
+                        NoteCommitmentTrees::default(),
+                        tree.clone(),
+                        pools,
+                        db.all_bonds(),
+                        db.staking_pool(),
+                        std::iter::empty(),
+                    );
+                    chain.hold_staked_hot_keys(db);
+                    chain
+                };
+
+                let mut nodes: [Chain; 3] = std::array::from_fn(|_| begin(finalized_height, &finalized_tree, finalized_pools));
+                let mut tip = activation_height;
+                let mut tip_hash = block::Hash([0; 32]);
+                let mut steps: Vec<Taken> = Vec::new();
+                let mut coins: HashMap<transparent::OutPoint, transparent::OrderedUtxo> = HashMap::new();
+                let mut unique = 0u32;
+
+                while tip < end {
+                    let context = format!("seed {seed} run {run} tip {tip}, roster height {roster_height}, finality height {finality_height}");
+                    let op = rng.random_range(0..100);
+
+                    if steps.len() >= 2 && (op < 25 || steps.len() > 12) {
+                        for node in &mut nodes[1..] {
+                            node.pop_root();
+                        }
+                        let (height, _hash) = finalize_root(&mut nodes[0], db, &coins, finalized_pools, &context);
+                        finalized_height = height;
+                        finalized_pools = db.finalized_value_pool();
+                        finalized_tree = steps.remove(0).history_tree;
+                        counts.finalized_blocks += 1;
+                    } else if !steps.is_empty() && op < 29 {
+                        // Reorganize: every node undoes blocks, and later steps build others.
+                        for _ in 0..rng.random_range(1..=steps.len()) {
+                            tip_hash = steps.pop().expect("the depth is at most the length").parent;
+                            tip -= 1;
+                            if steps.is_empty() {
+                                nodes = std::array::from_fn(|_| begin(finalized_height, &finalized_tree, finalized_pools));
+                            } else {
+                                nodes.iter_mut().for_each(Chain::pop_tip);
+                            }
+                        }
+                        counts.reorgs += 1;
+                    } else if op < 36 {
+                        let mut chain = begin(finalized_height, &finalized_tree, finalized_pools);
+                        for step in &steps {
+                            chain = follow(chain, &step.block, &step.burned_bonds, &step.burned_banks, db, &coins, &context);
+                        }
+                        nodes[1] = chain;
+                        counts.restarts += 1;
+                    } else if !steps.is_empty() && op < 43 {
+                        // The blocks above the fork point go and come back.
+                        let kept = rng.random_range(0..steps.len());
+                        let mut chain = match kept.checked_sub(1) {
+                            Some(last) => nodes[0].fork(steps[last].block.hash()).expect("the chain holds its own blocks"),
+                            None => begin(finalized_height, &finalized_tree, finalized_pools),
+                        };
+                        for step in &steps[kept..] {
+                            chain = follow(chain, &step.block, &step.burned_bonds, &step.burned_banks, db, &coins, &context);
+                        }
+                        nodes[2] = chain;
+                        counts.forks += 1;
+                    } else {
+                        let height = Height(tip + 1);
+                        let staked = height.0 <= staked_until || height.0 >= staked_again;
+                        let before = nodes[0].chain_value_pools;
+                        // The state the block's actions are validated against.
+                        let mut parent = nodes[0].clone();
+                        let (mut burned_bonds, mut burned_banks) = (BTreeSet::new(), Vec::new());
+                        if burns_all && height.0 == empty_from {
+                            let bonds = parent.bonds.iter();
+                            burned_bonds = bonds.filter(|(_key, (_bond, status))| matches!(status, BondStatusInChain::Active)).map(|(key, _)| *key).collect();
+                            burned_banks = finalizers.iter().map(|f| f.identity).collect();
+                        }
+                        burn(&mut parent, &burned_bonds, &burned_banks);
+
+                        // With no roster at the roster height, BFT never finalizes anything.
+                        let bft_final = (case != 0).then(|| Height(tip.saturating_sub(rng.random_range(0..=6))));
+                        let mut in_block: HashMap<BondKey, (TxId, PubKeyID)> = HashMap::new();
+                        let mut in_block_conversions: HashMap<PubKeyID, TxId> = HashMap::new();
+                        let mut candidates = Vec::new();
+                        let mut transactions = Vec::new();
+                        // Value the block's actions bring into the staking pools, and take out of them.
+                        let (mut deposited, mut withdrawn) = (0u64, 0u64);
+
+                        let mut planned = Vec::new();
+                        if staked && parent.staking_pool.pool_values().delegated == 0 {
+                            planned.push(StakingAction::Create {
+                                amount_zats: 10u64.pow(rng.random_range(0..=10)),
+                                unique_pubkey: random_key(&mut rng),
+                                bond_salt: BondSalt([0; 32]),
+                                tag: zcash_primitives::bft::BondTag([0; 32]),
+                                target_finalizer: finalizers[rng.random_range(0..finalizers.len())].address,
+                                signature: None,
+                            });
+                        } else if !staked {
+                            // In key order, so that a seed replays.
+                            let bonds = parent.bonds.iter();
+                            let active: BTreeMap<BondKey, TxId> = bonds
+                                .filter(|(_key, (_bond, status))| matches!(status, BondStatusInChain::Active))
+                                .map(|(key, (bond, _status))| (*key, bond.bond_txid))
+                                .collect();
+                            planned.extend(active.into_iter().map(|(unique_pubkey, spends)| StakingAction::Unbond { unique_pubkey, signature: None, spends }));
+                        }
+                        for _ in 0..rng.random_range(0..=3) {
+                            planned.push(fresh(&mut rng, &parent, db, &finalizers, SMALL_BOND_KEYS, &in_block, &in_block_conversions));
+                        }
+
+                        for action in planned {
+                            match action.kind() {
+                                StakingActionKind::Create if !staked => continue,
+                                // The stake lasts to the roster height.
+                                StakingActionKind::Unbond if height.0 <= roster_height => continue,
+                                _ => {}
+                            }
+                            let mut coin = None;
+                            if let StakingAction::Create { amount_zats, .. } = &action {
+                                let mut hash = [0u8; 32];
+                                hash[..4].copy_from_slice(&(unique + 1).to_le_bytes());
+                                let outpoint = transparent::OutPoint { hash: transaction::Hash(hash), index: 0 };
+                                let output = transparent::Output::new(zats(*amount_zats), transparent::Script::new(&[]));
+                                coins.insert(outpoint, transparent::OrderedUtxo::new(output, Height(1), 1));
+                                coin = Some(outpoint);
+                            }
+                            let Made { transaction, hash, action, .. } = make(action, coin, &mut unique);
+                            candidates.push((action.clone(), hash));
+                            let invalid = check::bond::invalid_staking_actions_when_finalized(&candidates, height, bft_final, &parent, db);
+                            if invalid.contains(&(candidates.len() - 1)) {
+                                // A refused action leaves the ones after it as if it were not there.
+                                candidates.pop();
+                                continue;
+                            }
+                            transactions.push(transaction);
+
+                            let key = action.bond_key().unwrap_or_default();
+                            match action.kind() {
+                                StakingActionKind::Create | StakingActionKind::Redelegate => {
+                                    if action.kind() == StakingActionKind::Create {
+                                        deposited += action.amount_zats();
+                                    }
+                                    in_block.insert(key, (TxId::from(hash), action.target_finalizer(&chain_id)));
+                                }
+                                StakingActionKind::ConvertFinalizerReward => {
+                                    let target = action.target_finalizer(&chain_id);
+                                    in_block.insert(key, (TxId::from(hash), target));
+                                    in_block_conversions.insert(target, TxId::from(hash));
+                                }
+                                StakingActionKind::Withdraw => {
+                                    withdrawn += action.amount_zats();
+                                    in_block.remove(&key);
+                                }
+                                StakingActionKind::Unbond | StakingActionKind::PublishHotKey | StakingActionKind::Null => {}
+                            }
+                        }
+
+                        let block = block_at(&template, height, tip_hash, transactions);
+                        // What the block's transactions put into the NSM value balance: the share of
+                        // their fees that ZIP 235 removes from circulation.
+                        let change = ContextuallyVerifiedBlock::with_block_and_spent_utxos(
+                            block.clone().prepare(),
+                            spent_coins(&block, &coins),
+                            DeferredPoolBalanceChange::zero(),
+                            &network,
+                            before,
+                        )
+                        .unwrap_or_else(|error| panic!("{context}: the block's pools have no change: {error:?}"))
+                        .chain_value_pool_change;
+                        let fees_removed = u64::try_from(i64::from(change.nsm_amount())).expect("a block only adds to the NSM value balance");
+                        let share = crate::service::pos_block_reward(height, &network, before).expect("the subsidy is valid at every height");
+                        assert_eq!(share > 0, height.0 >= finality_height, "{context}: a block pays a staking share from the finality height");
+
+                        for node in &mut nodes {
+                            *node = follow(std::mem::take(node), &block, &burned_bonds, &burned_banks, db, &coins, &context);
+                        }
+
+                        let after = nodes[0].chain_value_pools;
+                        let held = |pools: &ValueBalance<NonNegative>| {
+                            let (bonded, unbonded, banked) = tracked_pools(pools);
+                            bonded + unbonded + banked
+                        };
+                        let nsm = |pools: &ValueBalance<NonNegative>| u64::from(pools.nsm_amount());
+                        assert_eq!(
+                            held(&after) + nsm(&after),
+                            held(&before) + nsm(&before) + fees_removed + share + deposited - withdrawn,
+                            "{context}: the block created or lost value",
+                        );
+                        let (bonded, _unbonded, banked) = tracked_pools(&after);
+                        if (empty_from..staked_again).contains(&height.0) {
+                            assert_eq!((bonded, banked), (0, 0), "{context}: nothing is at stake");
+                            assert!(nsm(&after) >= nsm(&before) + fees_removed + share, "{context}: the share is not in the NSM value balance");
+                            counts.shares_with_no_holder[case] += (share > 0) as u32;
+                            counts.burned_to_nothing += !burned_bonds.is_empty() as u32;
+                            counts.unbonded_to_nothing += (case == 1 && !burns_all && height.0 == finality_height) as u32;
+                        } else if case != 0 && height.0 == roster_height {
+                            assert!(bonded > 0, "{context}: a finalizer has stake at the roster height");
+                        } else if height.0 >= staked_again && bonded > 0 {
+                            assert!(nsm(&after) < nsm(&before) + fees_removed + share, "{context}: the bonds earned nothing");
+                            counts.shares_paid_after[case] += 1;
+                        }
+
+                        tip += 1;
+                        let parent = std::mem::replace(&mut tip_hash, block.hash());
+                        let history_tree = nodes[0].history_block_commitment_tree();
+                        steps.push(Taken { parent, block, burned_bonds, burned_banks, history_tree });
+                        counts.blocks += 1;
+                    }
+
+                    let rows_of = |chain: &Chain| -> Vec<disk_format::AggregatedStakes> { chain.aggregated_stakes.iter().cloned().map(sorted).collect() };
+                    let (expected, expected_rows) = (view(&nodes[0], db, &finalizers), rows_of(&nodes[0]));
+                    for (node, name) in nodes.iter().zip(NAMES).skip(1) {
+                        assert_eq!(view(node, db, &finalizers), expected, "{context}: {name} holds another staking state than {}", NAMES[0]);
+                        assert_eq!(rows_of(node), expected_rows, "{context}: {name} holds other snapshot rows than {}", NAMES[0]);
+                    }
+                    assert_pools_cover_holders(&nodes[0], &context);
+                }
+            }
+
+            eprintln!("{counts:?}");
+            assert!(counts.shares_with_no_holder.iter().chain(&counts.shares_paid_after).all(|&n| n > 0), "{counts:?}");
+            assert!(counts.burned_to_nothing > 0 && counts.unbonded_to_nothing > 0,"{counts:?}");
+            assert!(counts.finalized_blocks > 0 && counts.reorgs > 0 && counts.restarts > 0 && counts.forks > 0, "{counts:?}");
         }
     }
 }

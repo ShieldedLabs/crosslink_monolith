@@ -938,7 +938,7 @@ finality gap enters $Y$, $B$ or $C$.
 **Rule I4.** The part of $Y(n)$ that the rules below credit to no holder is added to the NSM Value
 Balance [^zip-0237] (see [Accounting](#accounting)). It is not given to the miner.
 
-TODO: What a block from $h_2$ does with $Y(n)$ when nothing is at stake: the node stops there (GitHub issue #547, a chain whose roster is empty).
+TODO: Crosslink never activates on a chain whose roster of BFT height 1 is empty; the code still divides $R(n)$ and accepts staking actions there (GitHub issue #547, a chain whose roster is empty).
 
 TODO: The lockbox identifier 2 is provisional until the ZIP editors assign one (`LockboxId::STAKING`).
 

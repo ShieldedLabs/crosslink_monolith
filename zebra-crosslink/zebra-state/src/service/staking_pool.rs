@@ -100,12 +100,6 @@ pub fn apply_staking_action(pool: &mut StakingPool, chain_id: &[u8; 32], action:
     }
 }
 
-/// Whether anything earns a block's PoS issuance: an active bond or a non-empty bank.
-pub fn anything_at_stake(pool: &StakingPool) -> bool {
-    let values = pool.pool_values();
-    values.delegated > 0 || values.banks > 0
-}
-
 /// The chain value pools at the end of a block, from `accounted`: the pools after the block's
 /// value changes, with the block's PoS issuance added to the delegated pool.
 ///

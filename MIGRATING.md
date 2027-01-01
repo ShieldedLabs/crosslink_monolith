@@ -267,7 +267,7 @@ What to do: read these from the file for the build you run. Do not hard-code one
 | Blocks that the difficulty is averaged over | 17 | 102 at every height (`POST_NU7_POW_AVERAGING_WINDOW`). Blocks up to height 102 have the network's easiest difficulty. | `zebra-crosslink/zebra-chain/src/parameters/network_upgrade.rs` | Change any code that computes the next difficulty. |
 | Quorum of a certificate | strict rule from `FeaturenetUpgrade2` | always `3 × signed stake > 2 × roster stake` | `zebra-crosslink/zebra-state/src/new_network/bft.rs` | Use the strict test at every height. |
 
-If you start a chain of your own, someone has to stake before h1. Create a bond in a staking day at or after h0 and at or below h1 (heights 17,280 to 20,735 or 34,560 to 38,015), and have the finalizer's hot key on chain by h1. With no stake at h1 the BFT chain does not run, and the log says `has an empty roster`. From h2 on, a node stops with `owes a staking share of` … `and nothing is at stake to receive it` when a block has nobody to pay the staking half to. Where: `zebra-crosslink/zebra-state/src/service/non_finalized_state/chain.rs`.
+If you start a chain of your own, someone has to stake before h1. Create a bond in a staking day at or after h0 and at or below h1 (heights 17,280 to 20,735 or 34,560 to 38,015), and have the finalizer's hot key on chain by h1. With no stake at h1 the BFT chain does not run, and the log says `has an empty roster`. From h2 on, the staking half of a block that has nobody to pay it to moves to the balance of removed funds. Where: `zebra-crosslink/zebra-state/src/service/non_finalized_state/chain.rs`.
 
 ### End of support
 
@@ -1162,7 +1162,7 @@ Every rule of NU7 and NU8 holds from block 1. Where: `zebra-crosslink/zebra-chai
 | Transaction fees | 60% is removed from circulation (ZIP 235), as on Mainnet. The rest goes to the miner |
 | Voluntary removal of funds | Bundle type 6 (ZIP 233) |
 | Burned bonds and burned finalizer rewards | Move from the staking pools to the balance of removed funds at the slash fork's activation height |
-| Staking value that no holder owns | Moves to the balance of removed funds in the same block: the fractions of a zat that an unbond or a burn cuts off, and any part of the staking half that no bond or finalizer can receive. With nothing at stake at all, the node stops instead: see [Other consensus limits](#other-consensus-limits) |
+| Staking value that no holder owns | Moves to the balance of removed funds in the same block: the fractions of a zat that an unbond or a burn cuts off, and any part of the staking half that no bond or finalizer can receive. With nothing at stake at all, that is the whole staking half |
 | Staking pools (delegated, undelegated, finalizer rewards) | Set at the end of every block from what bonds and finalizers are owed. A block that would leave them with more than came in is invalid. The delegated and finalizer rewards pools can hold a few zats more than the sum of the values you read, because each value is rounded down |
 | Sapling | Takes no new value, and no coinbase output (ZIP 219) |
 | Transactions of version 4 | Refused |
