@@ -5,6 +5,7 @@
   python -I regtest2.py base <new base folder> <zebrad> <crosslink-wallet>
   python -I regtest2.py prove <new base folder> <zebrad> <base folder>
   python -I regtest2.py join <new output folder> <zebrad> <base folder> [seed]
+  python -I regtest2.py keep <new output folder> <zebrad> <base folder> [seed]
 
 It runs at Nightly's own heights. Each node has a wallet, which gets a faucet payment, bonds to
 its node's finalizer and publishes that finalizer's hot key.
@@ -19,7 +20,8 @@ serves any number of joins. prove makes a base from a base by proving what the p
 machine on which they are too slow for join to do so. In a join a third node with an empty database starts at a moment the
 seed draws, once both nodes are more than 16 TFCs ahead of it and their proofs of both chains reach
 nearly as far. It has to verify a proof of each chain and take it as its own, receive few
-signatures, and reach the others' tip and final height.
+signatures, and reach the others' tip and final height. keep is a join whose third node has
+state.keep_all_signatures: it has to receive every signature and hold every block whole.
 """
 import functools, json, os, random, re, shutil, signal, subprocess, sys, threading, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -185,11 +187,12 @@ def history(root, n):
     return (old.read_text(errors="replace") if old.exists() else "") + text_of(root, f"node{n}")
 
 
-def start_node(root, n, zebrad, started):
+def start_node(root, n, zebrad, started, keep=False):
     home = root / f"node{n}"
     home.mkdir(exist_ok=True)
     (home / "node.seed").write_bytes(bytes([n + 1]) * 32)
-    (home / "node.toml").write_text(config(root, n, started))
+    text = config(root, n, started)
+    (home / "node.toml").write_text(set_key(text, "state", "keep_all_signatures", True) if keep else text)
     spawn(f"node{n}", [zebrad, "-c", home / "node.toml", "start"], home, home / "log.txt")
 
 
@@ -507,7 +510,28 @@ def took_both(text):
     return {f["chain"] for name, _, f in proof_events(text) if name == "proofs.covered"} == set(CHAINS)
 
 
-def join(root, zebrad, base_root, seed):
+def check_keeper(root, tfcs, carried):
+    """What is wrong with a joiner that keeps all signatures, of `tfcs` TFCs and the blocks at `carried`."""
+    text = lambda: text_of(root, f"node{JOINER}")
+    received = lambda: max((int(f["certificates"]) for name, _, f in proof_events(text()) if name == "proofs.signatures_received"), default=0)
+    whole, wrong = tfcs + len(carried), []
+    if not any(name == "proofs.keeping_all_signatures" for name, _, _ in proof_events(text())):
+        wrong.append("no proofs.keeping_all_signatures line")
+    # The count is logged once a second at most.
+    until = time.monotonic() + 3
+    while received() < whole and time.monotonic() < until:
+        time.sleep(0.2)
+    same = sum(node(JOINER, "getblock", str(h), 0) == node(1, "getblock", str(h), 0) for h in carried)
+    say(f"node{JOINER} received signatures of {received()} certificates, where {whole} are all, and holds "
+        f"{same} of the {len(carried)} blocks with a certificate byte for byte as node1 does")
+    if received() < whole:
+        wrong.append(f"signatures of only {received()} certificates arrived, of {whole}")
+    if same != len(carried):
+        wrong.append(f"{len(carried) - same} blocks differ from node1's")
+    return wrong
+
+
+def join(root, zebrad, base_root, seed, keep=False):
     say(f"join seed {seed}")
     started = restore(root, zebrad, base_root)
     before = [decided(root, n) for n in NODES]
@@ -536,7 +560,7 @@ def join(root, zebrad, base_root, seed):
     without = {"Tfc": min(at_join["Tfc"], min(tfcs) - 1 - WITH_SIGNATURES), "Pow": min(pow_end, target_final - WITH_SIGNATURES)}
     say(f"join at tip {target_tip}, final height {target_final}, TFCs {tfcs}; "
         f"proven entries {at_join}, the PoW ones to block {pow_end}")
-    start_node(root, JOINER, zebrad, started)
+    start_node(root, JOINER, zebrad, started, keep)
     wait(f"node{JOINER}'s RPC", lambda: grow(root) or tip(JOINER) >= 0)
     say(f"node{JOINER} answers")
     wait(f"node{JOINER} at tip {target_tip}", lambda: grow(root) or tip(JOINER) >= target_tip)
@@ -552,11 +576,13 @@ def join(root, zebrad, base_root, seed):
         hashes = [node(n, "getblockhash", h) for n in everyone]
         if len(set(hashes)) != 1:
             raise Failure(f"the nodes differ at height {h}: {hashes}")
-    # A proof is its own only once it has walked its own chain to the proof's end.
-    wait(f"node{JOINER} to take both proofs as its own", lambda: took_both(text_of(root, f"node{JOINER}")))
+    if not keep:
+        # A proof is its own only once it has walked its own chain to the proof's end.
+        wait(f"node{JOINER} to take both proofs as its own", lambda: took_both(text_of(root, f"node{JOINER}")))
     carried = [h for h, _, _ in certificates_in_blocks(FINALITY, tip(1))]
-    wrong = check_joiner(text_of(root, f"node{JOINER}"), at_join, without,
-                         max(decided(root, n) for n in NODES) - 1, carried)
+    tfcs = max(decided(root, n) for n in NODES) - 1
+    wrong = check_keeper(root, tfcs, carried) if keep else \
+        check_joiner(text_of(root, f"node{JOINER}"), at_join, without, tfcs, carried)
     if wrong:
         raise Failure("; ".join(wrong))
 
@@ -579,8 +605,8 @@ def main():
     guard.start()
     status = "FAIL"
     try:
-        if command == "join":
-            join(root, zebrad, Path(sys.argv[4]), seed)
+        if command in ("join", "keep"):
+            join(root, zebrad, Path(sys.argv[4]), seed, command == "keep")
         elif command == "prove":
             started = prove(root, zebrad, Path(sys.argv[4]))
         else:
