@@ -626,7 +626,10 @@ impl ChainWork {
                     shared.chain(chain).keep(Arc::new(proof));
                     break;
                 }
-                Err(Error::Refused(_)) => shared.store.remove(chain, len),
+                Err(Error::Refused(why)) => {
+                    tracing::warn!(name: "proofs.saved_proof_refused", ?chain, entries = len, why, "a saved proof of this node's own certificates does not verify, as after a change of the proof program; removing it");
+                    shared.store.remove(chain, len);
+                }
                 // A file that stops the program would stop it at every try.
                 Err(Error::Stopped(_)) => {}
                 Err(error) => return Err(error),
@@ -748,11 +751,13 @@ fn verify_all(program: PathBuf, shared: &Shared, inbox: &Receiver<ToVerifier>, r
                         distrusted.insert(from);
                     }
                     Some(Some(Err(error))) => {
-                        tracing::warn!(name: "proofs.verifier_failed", ?error, peer = ?from, "asking for proofs stopped for a minute");
-                        retry_at = Instant::now() + PROGRAM_RETRY;
-                        // A proof that stops the verifier would stop it at every try.
+                        tracing::warn!(name: "proofs.verifier_failed", ?error, peer = ?from);
+                        // A proof that stops the verifier would stop it at every try, and another peer's may
+                        // not. Without a program no proof can be checked.
                         if matches!(error, Error::Stopped(_)) {
                             distrusted.insert(from);
+                        } else {
+                            retry_at = Instant::now() + PROGRAM_RETRY;
                         }
                     }
                 }
