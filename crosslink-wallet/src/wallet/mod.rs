@@ -448,7 +448,7 @@ fn waits_for_maturing(amount: u64, needed: u64, eligible: u64, arriving: u64, ma
 }
 
 /// The user wallet shields its transparent coins once they are worth this much. A won block pays
-/// its miner 2.5 cTAZ, so one block is enough.
+/// its miner several times that, so one block is enough.
 pub const USER_SHIELD_MIN_ZATS: u64 = 10_000_000;
 
 /// The amount a shield of coins worth `values` should send: everything the transaction can spend,
