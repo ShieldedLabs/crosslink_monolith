@@ -16,8 +16,8 @@
 //! A reply is a u32 LE length, then a status (u8, 0 for done and 1 for refused) and its body, which
 //! for a refusal is the reason as text.
 //!
-//! Every call blocks until the program answers, or is killed for taking too long, and making a proof takes seconds, so calls belong
-//! on a thread of their own.
+//! Every call blocks until the program answers, or is killed for taking too long. Making a proof takes
+//! seconds, so calls belong on a thread of their own.
 
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
