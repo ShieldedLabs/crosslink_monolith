@@ -412,6 +412,9 @@ struct Inner {
     published: AtomicU64,
     signed: AtomicU64,
     signing_nanos: AtomicU64,
+    /// Hellos are counted apart from what the protocol signs: they follow connections.
+    hellos_signed: AtomicU64,
+    hello_signing_nanos: AtomicU64,
     /// The version the last signature made as a roster member was made with, and how many
     /// co-signatures these keys have made: what a run watches a rotation by.
     signed_as_version: AtomicU64,
@@ -447,6 +450,8 @@ impl HotKeys {
             published: AtomicU64::new(0),
             signed: AtomicU64::new(0),
             signing_nanos: AtomicU64::new(0),
+            hellos_signed: AtomicU64::new(0),
+            hello_signing_nanos: AtomicU64::new(0),
             signed_as_version: AtomicU64::new(0),
             cosigned: AtomicU64::new(0),
             unheld_warned: AtomicU64::new(0),
@@ -468,6 +473,8 @@ impl HotKeys {
             published: AtomicU64::new(0),
             signed: AtomicU64::new(0),
             signing_nanos: AtomicU64::new(0),
+            hellos_signed: AtomicU64::new(0),
+            hello_signing_nanos: AtomicU64::new(0),
             signed_as_version: AtomicU64::new(0),
             cosigned: AtomicU64::new(0),
             unheld_warned: AtomicU64::new(0),
@@ -527,7 +534,7 @@ impl HotKeys {
         self.0.published.load(Ordering::Acquire).checked_sub(1)
     }
 
-    /// How many signatures these keys have made.
+    /// How many signatures these keys have made, hellos aside.
     pub fn signatures(&self) -> u64 {
         self.0.signed.load(Ordering::Relaxed)
     }
@@ -542,9 +549,19 @@ impl HotKeys {
         self.0.cosigned.load(Ordering::Relaxed)
     }
 
-    /// The wall time these keys have spent signing, deriving keys included.
+    /// The wall time these keys have spent signing, deriving keys included and hellos aside.
     pub fn signing_time(&self) -> std::time::Duration {
         std::time::Duration::from_nanos(self.0.signing_nanos.load(Ordering::Relaxed))
+    }
+
+    /// How many hellos these keys have signed.
+    pub fn hello_signatures(&self) -> u64 {
+        self.0.hellos_signed.load(Ordering::Relaxed)
+    }
+
+    /// The wall time these keys have spent signing hellos, deriving keys included.
+    pub fn hello_signing_time(&self) -> std::time::Duration {
+        std::time::Duration::from_nanos(self.0.hello_signing_nanos.load(Ordering::Relaxed))
     }
 
     /// Holds `key` as the key of `key_version`, in place of deriving it. The caller answers for its
@@ -610,9 +627,14 @@ impl HotKeys {
         let started = std::time::Instant::now();
         let (key, _) = self.key(version).ok_or(Error::Invalid)?;
         let signature = blocking_safe(|| key.sign(context, message)).map_err(|_| Error::Invalid)?;
-        self.0.signed.fetch_add(1, Ordering::Relaxed);
+        let (signed, signing_nanos) = if context == context::HELLO {
+            (&self.0.hellos_signed, &self.0.hello_signing_nanos)
+        } else {
+            (&self.0.signed, &self.0.signing_nanos)
+        };
+        signed.fetch_add(1, Ordering::Relaxed);
         let nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
-        self.0.signing_nanos.fetch_add(nanos, Ordering::Relaxed);
+        signing_nanos.fetch_add(nanos, Ordering::Relaxed);
         Sig::from_tagged(&signature.to_bytes()).ok_or(Error::Invalid)
     }
 

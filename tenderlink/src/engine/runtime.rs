@@ -1218,8 +1218,6 @@ struct Peer {
     member: Option<u32>,
     public: Option<PubKeyID>,
     last_hello: Option<u64>,
-    /// This session's hello and the key version it was signed with, signed once and resent.
-    hello: Option<(u64, Vec<u8>)>,
     last_sequence: Option<u64>,
     /// The peer's newest status and when it came. A finalizer sends its status only to peers whose
     /// hello it took.
@@ -1257,6 +1255,10 @@ struct Finalizer {
 }
 const FINALIZER_REDIAL_MIN: u64 = 5_000;
 const FINALIZER_REDIAL_MAX: u64 = 300_000;
+/// Once signing hellos has taken this long in one exchange, the other sessions wait for the next:
+/// a BLINCS signature takes tens of milliseconds, and a hundred new sessions would hold up votes
+/// for seconds.
+const HELLO_SIGNING_BUDGET: Duration = Duration::from_millis(50);
 
 struct Outgoing {
     key: RequestKey,
@@ -1348,6 +1350,9 @@ struct Network {
     #[cfg(test)]
     replay: Option<Arc<std::sync::Mutex<PassReplay>>>,
     peers: Vec<Peer>,
+    /// Each live session's hello and the key version it was signed with, signed once and resent.
+    /// It outlives the session's `Peer`, which every rotation drops unless it proved a finalizer.
+    hellos: HashMap<[u8; 64], (u64, Vec<u8>)>,
     generation: u64,
     candidate_cursor: Option<ConnectionKey>,
     rotate_at: u64,
@@ -1457,6 +1462,7 @@ impl Network {
             #[cfg(test)]
             replay: config.replay.clone(),
             peers: Vec::new(),
+            hellos: HashMap::new(),
             generation: 0,
             candidate_cursor: None,
             rotate_at: 0,
@@ -1604,6 +1610,8 @@ impl Network {
             self.rotate_at = now
                 .checked_add(2_000)
                 .ok_or_else(|| core_error(Error::Exhausted))?;
+            let connections = &self.pull.current_connections;
+            self.hellos.retain(|session, _| connections.iter().any(|(_, hash)| hash == session));
         }
         self.pull
             .current_connections
@@ -1632,7 +1640,6 @@ impl Network {
                 member: None,
                 public: None,
                 last_hello: None,
-                hello: None,
                 last_sequence: None,
                 status: None,
                 last_height: BftHeight64(0),
@@ -1975,19 +1982,26 @@ impl Network {
         request_missing_seeds(&config.seeds, &mut push, &mut self.dial_at, now)?;
         let (proved, addresses) = self.keep_finalizers(config, &mut push, now);
         self.handle.set_finalizers(&proved, addresses);
+        let mut signing_hellos = Duration::ZERO;
         for peer in &mut self.peers {
             // A hello carries a key and a signature, so repeating it to a whole roster is dear. A
             // peer whose statuses still arrive has ours.
-            let taken = peer.status.is_some_and(|(at, _)| now.saturating_sub(at) < 1_000)
-                && peer.hello.as_ref().is_some_and(|(version, _)| *version == hello_version);
+            let signed = self.hellos.get(&peer.handshake).is_some_and(|(version, _)| *version == hello_version);
+            let taken = signed && peer.status.is_some_and(|(at, _)| now.saturating_sub(at) < 1_000);
             if peer
                 .last_hello
                 .is_none_or(|old| now.saturating_sub(old) >= 1_000 && !taken)
             {
-                if peer.hello.as_ref().is_none_or(|(version, _)| *version != hello_version) {
-                    peer.hello = Some((hello_version, hello_packet_at(key, hello_version, &peer.handshake)?));
+                if !signed {
+                    if signing_hellos >= HELLO_SIGNING_BUDGET {
+                        continue;
+                    }
+                    let started = Instant::now();
+                    let hello = hello_packet_at(key, hello_version, &peer.handshake)?;
+                    self.hellos.insert(peer.handshake, (hello_version, hello));
+                    signing_hellos += started.elapsed();
                 }
-                let bytes = peer.hello.as_ref().expect("signed above").1.clone();
+                let bytes = self.hellos[&peer.handshake].1.clone();
                 if let Some(counts) = &mut offered {
                     counts.hello.record(bytes.len());
                 }
@@ -2941,6 +2955,67 @@ mod tests {
             proved_current > 1_500 && proved_next > 750 && crossed > 200 && redialled > 700 && backed_off > 10 && forged > 500 && impostors > 50,
             "seed {seed}",
         );
+    }
+
+    /// Random sessions come, go and outnumber the slots while the hot key rotates: each session is
+    /// signed for once under each key version, however often its slot is given away and taken
+    /// back, every hello proves its own session, and ended sessions are forgotten.
+    #[test]
+    fn fuzz_each_session_is_greeted_with_one_signature() {
+        use rand::{Rng, SeedableRng};
+        let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::rng().random());
+        eprintln!("CROSSLINK_FUZZ_SEED={seed}");
+        let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(seed);
+        let (mut signed, mut rotations, mut repeats) = (0, 0, 0);
+        for _ in 0..10 {
+            let (mut config, _) = fixture();
+            config.transport.dial_only(Default::default());
+            config.max_connections = rng.random_range(2..8);
+            let mut network = Network::new(&config).unwrap();
+            let mut events = Events::default();
+            let keys = HotKeys::derived([7; 32], Scheme::Ed25519, rng.random(), 0);
+            let mut version = 0;
+            let mut live: std::collections::BTreeMap<u16, [u8; 64]> = Default::default();
+            let mut greeted = std::collections::HashSet::new();
+            let mut now = 0;
+            for _ in 0..100 {
+                now += rng.random_range(1..1_500);
+                for port in 41_001..41_013 {
+                    if rng.random_bool(0.03) {
+                        live.remove(&port);
+                    } else if rng.random_bool(0.05) {
+                        let mut session = [0; 64];
+                        rng.fill(&mut session[..]);
+                        live.insert(port, session);
+                    }
+                }
+                if rng.random_bool(0.05) {
+                    version += 1;
+                    let public = keys.public_key(version).unwrap();
+                    assert_eq!(keys.follow_published(Some((version, &public))), Some(version - 1));
+                }
+                network.pull.current_connections = live.iter().map(|(port, session)| (address(*port), *session)).collect();
+                let rotates = now >= network.rotate_at;
+                network.sessions(&config, now).unwrap();
+                if rotates {
+                    rotations += 1;
+                    assert!(network.hellos.keys().all(|session| live.values().any(|l| l == session)), "seed {seed}");
+                }
+                network.exchange::<super::super::MemoryStore>(None, &config, &keys, &mut events, now).unwrap();
+                for peer in network.peers.iter().filter(|peer| peer.last_hello == Some(now)) {
+                    let (signed_with, hello) = &network.hellos[&peer.handshake];
+                    assert_eq!(*signed_with, version, "seed {seed}");
+                    let proved = verify_hello(hello, &peer.handshake, PubKeyID([8; 32]));
+                    assert!(proved == Some((PubKeyID([7; 32]), keys.public_key(version).unwrap())), "seed {seed}");
+                    repeats += usize::from(!greeted.insert((peer.handshake, version)));
+                }
+                assert_eq!(keys.hello_signatures(), greeted.len() as u64, "seed {seed}");
+                assert_eq!(keys.signatures(), 0, "seed {seed}");
+            }
+            signed += greeted.len();
+        }
+        eprintln!("{signed} signed, {repeats} sent again, {rotations} rotations");
+        assert!(signed > 100 && repeats > 300 && rotations > 100, "seed {seed}");
     }
 
     #[test]
