@@ -690,7 +690,6 @@ fn four_nodes_route_outline_requests_bodies_and_acks_with_bounded_leases() {
                     member: Some(u32::from(remote)),
                     public: Some(config.initial_roster[remote as usize].pub_key),
                     last_hello: None,
-                    hello: None,
                     last_sequence: None,
                     status: None,
                     last_height: BftHeight64(1),
