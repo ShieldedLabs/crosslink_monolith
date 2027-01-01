@@ -219,10 +219,12 @@ impl Default for TransportLimits {
             // An eighth of the inbox: eight peers at their cap fill it.
             consumer_inbox_peer_messages: 1024,
             consumer_inbox_peer_bytes: 8 << 20,
-            max_inbound_connections: 64,
+            max_inbound_connections: 128,
             max_upload_bytes_per_second: 0,
             max_download_bytes_per_second: 0,
-            max_outbound_connections: 32,
+            // Half may go to finalizers. A roster of 100 has 4,950 pairs to connect, so each of its
+            // members must be able to dial 50.
+            max_outbound_connections: 128,
             rate_limits: RateLimits {
                 out_total: Some(10_000),
                 in_total: Some(10_000),
