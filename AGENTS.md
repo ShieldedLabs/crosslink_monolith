@@ -178,6 +178,10 @@ These always fail. Do nothing about them:
 - `a_lock_on_a_value_every_host_withholds_still_decides_the_height` (tenderlink,
   `lock_stall`): "deadlocked". The engine has a real stall that is still open,
   and the test passes once it is fixed.
+- `finalized_equals_pushed_history_tree` (zebra-state): the full and partial
+  chains differ at `prop.rs:491`, in the staking pool only. Upstream's test
+  starts the partial chain with an empty pool, and the full chain's pool has
+  already seen the finalized blocks.
 - `fdldf_block_info_layout` (zebra-state): the two byte lists differ. It expects
   eight value pools, and Crosslink's record adds three staking pools.
 - `block_read_stops_at_height_boundary` (zebra-state): usually "a block read must
