@@ -2974,6 +2974,8 @@ mod tests {
             let (mut config, _) = fixture();
             config.transport.dial_only(Default::default());
             config.max_connections = rng.random_range(2..8);
+            let transport = Arc::new(std::sync::Mutex::new(PassReplay::default()));
+            config.replay = Some(transport.clone());
             let mut network = Network::new(&config).unwrap();
             let mut events = Events::default();
             let keys = HotKeys::derived([7; 32], Scheme::Ed25519, rng.random(), 0);
@@ -2997,7 +2999,9 @@ mod tests {
                     let public = keys.public_key(version).unwrap();
                     assert_eq!(keys.follow_published(Some((version, &public))), Some(version - 1));
                 }
-                network.pull.current_connections = live.iter().map(|(port, session)| (address(*port), *session)).collect();
+                let connections: Vec<_> = live.iter().map(|(port, session)| (address(*port), *session)).collect();
+                network.pull.current_connections = connections.clone();
+                transport.lock().unwrap().pulls.push_back(NetworkThreadPull { current_connections: connections, ..Default::default() });
                 let rotates = now >= network.rotate_at;
                 network.sessions(&config, now).unwrap();
                 if rotates {
