@@ -254,6 +254,11 @@ pub struct Config {
     /// certificates come.
     pub prove_certificates: bool,
 
+    /// Whether this node keeps the signatures of every certificate. Defaults to `false`. With `true` it
+    /// never fetches a TFC or a PoW block without them, so it only syncs from peers that have them. It
+    /// does not fetch the ones it is already without, so it must be on from the chain's first start.
+    pub keep_all_signatures: bool,
+
     /// User-led slashfork rules, as supplied in the config file. These are merged with
     /// [`zebra_chain::parameters::slashfork::shipped_slashforks`] and validated by building a
     /// [`SlashForkSchedule`] into `slashfork_schedule`; after loading, this holds the canonical,
@@ -412,6 +417,7 @@ impl Default for Config {
             bft_payload_mode: "inline".to_string(),
             proof_program: None,
             prove_certificates: true,
+            keep_all_signatures: false,
             slashforks: Vec::new(),
             disable_shipped_slashforks: false,
             slashfork_schedule: Default::default(),

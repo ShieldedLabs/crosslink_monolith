@@ -228,6 +228,29 @@ impl BlockFallback {
     }
 }
 
+/// How long a node that keeps all signatures is without the next height before it says so, and how long
+/// until it says so again.
+const SAY_WAITING: Duration = Duration::from_secs(60);
+
+/// When to say that the next height does not come.
+#[derive(Default)]
+pub struct Overdue {
+    waiting: Option<(u64, Instant)>,
+}
+
+impl Overdue {
+    /// `next`: the next height, if a peer has it and this node does not.
+    pub fn step(&mut self, next: Option<u64>, now: Instant) -> bool {
+        let since = match (next, self.waiting) {
+            (Some(height), Some((waiting, since))) if waiting == height => since,
+            _ => now,
+        };
+        let is_overdue = now >= since + SAY_WAITING;
+        self.waiting = next.map(|height| (height, if is_overdue { now } else { since }));
+        is_overdue
+    }
+}
+
 /// What peers have sent of certificates' signatures since this node started.
 #[derive(Default)]
 pub struct SignaturesReceived {

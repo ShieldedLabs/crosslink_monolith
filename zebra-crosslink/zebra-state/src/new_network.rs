@@ -2870,6 +2870,8 @@ pub fn sync(
     let mut bft_requests: Vec<(ConnectionKey, u64, u16, bool, std::time::Instant)> = Vec::new();
     let mut signature_fallback = certificate_sync::Fallback::default();
     let mut block_fallback = certificate_sync::BlockFallback::default();
+    let mut decision_overdue = certificate_sync::Overdue::default();
+    let mut block_overdue = certificate_sync::Overdue::default();
     let mut signature_request_cursor = 0usize;
     let mut bft_request_cursor = 0usize;
     let mut bft_peer_rejections: HashMap<ConnectionKey, Rejection> = HashMap::new();
@@ -3501,7 +3503,7 @@ pub fn sync(
 
             // Where a proof can stand for them, PoW blocks are asked for without their certificate's
             // signatures. Proofs come for blocks once they are final.
-            let blocks_by_proof = proof_threads.verifies() && !block_fallback.is_in_full(std::time::Instant::now()) && bft_runner.next_height_is_provable();
+            let blocks_by_proof = proof_threads.stand_for_signatures() && !block_fallback.is_in_full(std::time::Instant::now()) && bft_runner.next_height_is_provable();
             let blocks_covered = proof_threads.covered(proof_sync::Chain::Pow);
 
             // TODO: weight peers by observed quality
@@ -3835,7 +3837,7 @@ pub fn sync(
             };
             let proving: Vec<ConnectionKey> = holders.iter().copied().filter(|key| their_len_in_proofs(key) > want).collect();
             let without_signatures =
-                proof_threads.verifies() && !signature_fallback.is_in_full(now) && !proving.is_empty() && bft_runner.next_height_is_provable();
+                proof_threads.stand_for_signatures() && !signature_fallback.is_in_full(now) && !proving.is_empty() && bft_runner.next_height_is_provable();
             let holders = if without_signatures { proving } else { holders };
             let unasked: Vec<ConnectionKey> = holders.iter().copied().filter(|key| !bft_requests.iter().any(|(asked, ..)| asked == key)).collect();
             let holders = if unasked.is_empty() { holders } else { unasked };
@@ -3876,6 +3878,22 @@ pub fn sync(
                 tracing::warn!(name: "proofs.fetching_in_full", %next_height, "neither a proof nor signatures came for the decisions held; fetching them again whole");
                 bft_fetched.retain(|_, (_, decision)| decision.holds_signatures());
                 bft_requests.retain(|&(_, _, _, without_signatures, _)| !without_signatures);
+            }
+        }
+        if config.keep_all_signatures {
+            let is_missing = next_height.0 > 0
+                && !bft::bft_is_dropped()
+                && bft_runner.parked_decision.is_none()
+                && !bft_fetched.contains_key(&next_height)
+                && peers.values().any(|peer| peer.their_bft_len > next_height.0);
+            if decision_overdue.step(is_missing.then_some(next_height.0), now) {
+                tracing::warn!(name: "proofs.no_signatures_for_decision", %next_height, "waiting: no peer has sent the next TFC with its signatures for a minute, and state.keep_all_signatures is on");
+            }
+            let next_block = read_state.best_tip().map_or(0, |(height, _)| height.0) + 1;
+            let is_missing = peers.values().any(|peer| peer.their_tree.finalized_height >= next_block)
+                && !blocks_to_commit.iter().any(|(_, block)| block.coinbase_height().is_some_and(|height| height.0 == next_block));
+            if block_overdue.step(is_missing.then_some(next_block.into()), now) {
+                tracing::warn!(name: "proofs.no_signatures_for_block", height = next_block, "waiting: no peer has sent the next PoW block with its signatures for a minute, and state.keep_all_signatures is on");
             }
         }
 

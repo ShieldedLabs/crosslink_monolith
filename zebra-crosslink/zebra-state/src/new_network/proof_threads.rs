@@ -792,11 +792,15 @@ struct Verifier {
 pub(super) struct ProofThreads {
     shared: Arc<Shared>,
     verifier: Option<Verifier>,
+    keep_all_signatures: bool,
 }
 
 pub(super) fn start(config: &crate::config::Config, db: &ZebraDb) -> ProofThreads {
     let store = ProofStore { dir: config.cache_dir.join("certificate_proofs"), writing: Mutex::default() };
     let shared = Arc::new(Shared { chains: Default::default(), store });
+    if config.keep_all_signatures {
+        tracing::info!(name: "proofs.keeping_all_signatures", "state.keep_all_signatures is on: every TFC and PoW block is fetched with its signatures");
+    }
     if let Some(program) = config.proof_program.clone().filter(|_| config.prove_certificates) {
         let (shared, db) = (shared.clone(), db.clone());
         std::thread::Builder::new()
@@ -814,7 +818,7 @@ pub(super) fn start(config: &crate::config::Config, db: &ZebraDb) -> ProofThread
             .expect("a thread starts");
         Verifier { to, requests, peers_told_at: None }
     });
-    ProofThreads { shared, verifier }
+    ProofThreads { shared, verifier, keep_all_signatures: config.keep_all_signatures }
 }
 
 impl ProofThreads {
@@ -832,9 +836,9 @@ impl ProofThreads {
         }
     }
 
-    /// Whether this node asks for proofs and checks them.
-    pub fn verifies(&self) -> bool {
-        self.verifier.is_some()
+    /// Whether this node may fetch certificates without their signatures, to go by proofs.
+    pub fn stand_for_signatures(&self) -> bool {
+        self.verifier.is_some() && !self.keep_all_signatures
     }
 
     /// The BFT height or PoW block height that a peer's proof reaches, by which this node may go.

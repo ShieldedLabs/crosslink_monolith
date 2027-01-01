@@ -322,6 +322,7 @@ Old definitions: `zebra-crosslink/zebra-crosslink/src/lib.rs` (main), module `co
 | `state.bft_public_address` | The address other nodes reach this finalizer at | none |
 | `state.explicit_bft_intent_counter` | Counter that selects the finalizer address's intent secret | searched for by the node |
 | `state.prove_certificates` | Make [certificate proofs](#certificate-proofs) on this node. Set `false` on a small machine. | `true` |
+| `state.keep_all_signatures` | Fetch and keep the signatures of every TFC and PoW block, and never take a proof in their place. Set it before the node first starts on a chain, since signatures it is already without are not fetched later, and do not have all such nodes of a network down together. | `false` |
 | `state.bft_payload_mode` | How a proposal's body travels: `"inline"`, `"outlined"` or `"merkle:<32768..1048576>"`. All finalizers of a network must use the same one. | `"inline"` |
 | `state.slashforks` | Array of slash forks. See below. | empty |
 | `state.disable_shipped_slashforks` | Ignore the slash forks built into the release. See below. | `false`: they apply |
