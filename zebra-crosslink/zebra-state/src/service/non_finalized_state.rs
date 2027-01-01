@@ -598,10 +598,8 @@ impl NonFinalizedState {
             finalized_state.staking_pool(),
             std::iter::empty(),
         );
-        // The keys of the staked identities alone, which its snapshot rows name; a block that
-        // stakes another identity brings its key in (`validate_and_commit`).
-        let staked = chain.staked_identities();
-        chain.hold_hot_keys(&staked, |identity| finalized_state.finalizer_hot_key(identity));
+        // A block that stakes another identity brings its key in (`validate_and_commit`).
+        chain.hold_staked_hot_keys(finalized_state);
 
         let (height, hash) = (prepared.height, prepared.hash);
 
@@ -673,15 +671,7 @@ impl NonFinalizedState {
 
         // A bond this block creates or redelegates may stake an identity the chain holds no hot key
         // for; its snapshot row names the key, so the chain takes it in from the finalized state.
-        let chain_id = self.network.genesis_hash().0;
-        let targets: Vec<zcash_primitives::bft::PubKeyID> = prepared
-            .block
-            .transactions
-            .iter()
-            .filter_map(|transaction| transaction.staking_action()?.target_finalizer_address())
-            .map(|address| address.identity(&chain_id))
-            .filter(|identity| !new_chain.hot_keys.contains_key(identity))
-            .collect();
+        let targets = new_chain.targets_without_hot_key(&prepared.block);
         if !targets.is_empty() {
             Arc::make_mut(&mut new_chain).hold_hot_keys(&targets, |identity| finalized_state.finalizer_hot_key(identity));
         }
