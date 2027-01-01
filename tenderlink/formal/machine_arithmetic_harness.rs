@@ -265,7 +265,7 @@ fn timeout_all_u64() {
     let t = Timeouts { propose: base, prevote: base, precommit: base,
                        inc_propose: inc, inc_prevote: inc, inc_precommit: inc };
     let result = t.at(0, round);
-    let wide = base as u128 + inc as u128 * round as u128;
+    let wide = base as u128 + inc as u128 * round.min(40) as u128;
     assert_eq!(result.is_ok(), wide <= u64::MAX as u128);
     if let Ok(value) = result { assert_eq!(value as u128, wide); }
 }

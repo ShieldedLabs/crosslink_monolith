@@ -451,7 +451,7 @@ pub struct RuntimeConfig {
     replay: Option<Arc<std::sync::Mutex<PassReplay>>>,
 }
 /// The timeouts [`RuntimeConfig::new`] gives the engine, in milliseconds: round 0's, and what each
-/// later round adds.
+/// later round up to round 40 adds.
 pub const DEFAULT_TIMEOUTS: Timeouts = Timeouts {
     propose: 2_000,
     prevote: 1_000,

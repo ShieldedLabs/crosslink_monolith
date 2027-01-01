@@ -65,12 +65,16 @@ pub struct Timeouts {
 }
 impl Timeouts {
     fn at(self, kind: usize, r: Round) -> Result<u64> {
+        // By the default timeouts a round this late lasts 76.5 seconds at most, about three blocks.
+        // If they grew on, rounds would last minutes after hours of failed ones, and a network that
+        // is well again would wait those minutes out.
+        const LAST_LONGER_ROUND: Round = 40;
         let (base, inc) = match kind {
             0 => (self.propose, self.inc_propose),
             1 | 2 => (self.prevote, self.inc_prevote),
             _ => (self.precommit, self.inc_precommit),
         };
-        base.checked_add(inc.checked_mul(r).ok_or(Error::Exhausted)?)
+        base.checked_add(inc.checked_mul(r.min(LAST_LONGER_ROUND)).ok_or(Error::Exhausted)?)
             .ok_or(Error::Exhausted)
     }
 }

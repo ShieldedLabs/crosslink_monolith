@@ -574,7 +574,10 @@ This is the replacement for source L8'/T3' post-decision reliable SEND.
 For general timeout functions, ASSUME a finite K exists for which all three
 R4 inequalities hold for every r>=K. The source's nondecreasing affine
 functions with incPropose>incPrecommit>incPrevote>0 imply this for every finite
-unknown H,d in unbounded arithmetic. Accepting an arbitrary Rust `Timeouts`
+unknown H,d in unbounded arithmetic. The engine's stop growing at round 40
+(`Timeouts::at`), so K exists only for an H,d that round 40's timeouts satisfy:
+at the default timeouts, 2H+d < 12.5 s and 4H+d < 13 s. Safety uses no timeout.
+Accepting an arbitrary Rust `Timeouts`
 value is not itself a liveness proof: this growth/inequality premise and all
 finite-domain bounds remain necessary.
 

@@ -1766,6 +1766,8 @@ fn oversized_sparse_rows_rejected_before_scan() {
 #[test]
 fn round_time_arithmetic_exhaustion_fails_closed() {
     let c = config([1; 4]);
+    let timeouts = Timeouts { inc_propose: u64::MAX, ..c.timeouts };
+    let c = Config::new(c.domain, c.members.clone(), c.max_body, c.rho, timeouts).unwrap();
     assert_eq!(c.timeouts().at(0, u64::MAX), Err(Error::Exhausted));
     let (mut e, mut o) = engine(&c, 0, 4, 0);
     let future = [
