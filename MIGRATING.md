@@ -2,13 +2,14 @@
 
 ### STP 12: pqIK3 addresses
 
-Crosslink node, wallet, and visualizer STP endpoints now use pqIK3. Reuse your
-identity seed, but re-export addresses and wallet control keys: the public identities
-change, and editing the selector on a Noise address does not convert it. A Nightly
-build has its three pqIK3 seed-node addresses built in. A featurenet build has none
-until the v24 seed nodes start: until then, configure `state.network_initial_peers`
-with fresh pqIK3 seed-node addresses.
+Crosslink node, wallet, and visualizer STP endpoints now use pqIK3. Every STP address and
+wallet control key from `main` is dead: copy new ones from the new programs. Editing the
+selector (`-fCmrBqp`) of an old address does not convert it, and a node refuses to start with
+one in `state.network_initial_peers`.
 
+A release build has its network's seed nodes built in, so leave `state.network_initial_peers`
+out. A featurenet build made before those nodes' addresses are in
+`zebra-crosslink/zebrad/src/config.rs` has none: list them yourself.
 
 - **What this is:** a list of everything that tooling and nodes built against branch `main` have to change to work with branch `dev`, which is to be deployed onto `main` as a featurenet. It is written for operators and for a coding agent that has a checkout of this repository. Unless a line says otherwise, heights, names and peers are those of a featurenet build, which has the `// @Featurenet` lines of the source active. See [Which network a build joins](#which-network-a-build-joins).
 - **Commit range:** Old = release `v23`, commit `d3e79b7d4d928c375806709bd244418472e72637`. Below, `main` means that release. New = the commit of `dev` that holds this file, which is built on Zebra 8.0.1 and librustzcash 0.32.0.
@@ -53,27 +54,29 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 ### Node operator
 
 1. Build `zebrad` from `dev`. On x86-64 it needs a CPU with AVX2, BMI2, FMA, AES and PCLMULQDQ, and names what is missing when it starts. Keep `RUSTFLAGS` unset, or the certificate prover is built many times slower. Decide which network you build for: see [Which network a build joins](#which-network-a-build-joins).
-2. Stop the old node. Keep its `secret.seed`. Its chain database cannot be reused; the new node starts an empty one and syncs from genesis.
-3. Delete the whole `[crosslink]` table from `zebrad.toml`. Move its keys using the table in [Node configuration](#node-configuration), except `[[crosslink.slashforks]]`: delete that one. Its rule is for the old chain, and the node refuses to start with it. A leftover `[crosslink]` table stops the node from starting.
+2. Stop the old node. Copy its `secret.seed` and the `tenderlink` files beside it somewhere safe: they hold your keys on the old chain. Its chain database cannot be reused; the new node starts an empty one and syncs from genesis.
+3. Find the config file. `zebrad -c <file>` reads the file you name. Without `-c`, `zebrad` reads `crosslink_s1_v2_zebrad.toml` in `~/.config` on Linux, `~/Library/Preferences` on macOS or `%APPDATA%` on Windows, and runs on defaults when that file is missing. It does not look at a file of another name there, such as `zebrad.toml`. This guide says `zebrad.toml` for whichever file you use. Delete the whole `[crosslink]` table from it. Move its keys using the table in [Node configuration](#node-configuration), except `[[crosslink.slashforks]]`: delete that one. Its rule is for the old chain, and the node refuses to start with it. A leftover `[crosslink]` table stops the node from starting.
 4. In `zebrad.toml`, delete the line `network = "Testnet"` from `[network]`. Delete the whole `[network.testnet_parameters]` table, with every table whose name starts with `network.testnet_parameters`. Keep the other keys of `[network]`, such as `listen_addr`. Unset the environment variable `ZEBRA_NETWORK__NETWORK`. The node then uses the network built into the program. A node also starts with an old line and table left in: when the table's `network_magic` is one of Crosslink's (`CNi` or `ClT` and any last byte), it ignores both, uses the built-in network, and prints a warning that begins `ignored these config keys`. Delete them anyway. A table with any other magic is used as written. The line without a table stops the node from starting.
-5. Delete the keys `initial_testnet_peers` from `[network]` and `network_initial_peers` from `[state]`. The node then uses the peers built into the program. A list that is left in replaces the built-in one, and a list copied from a `main` node names nodes of the old network.
-6. If `state.cache_dir` is set, set `state.seed_file` to an absolute path outside it.
+5. Delete the keys `initial_testnet_peers` from `[network]` and `network_initial_peers` from `[state]`. The node then uses the peers built into the program. A list that is left in replaces the built-in one. With a `state.network_initial_peers` list from `main`, the node refuses to start: `invalid configured seed: requires a pqIK3 address with a 32-byte identity`.
+6. If `state.cache_dir` is set, point it at a new, empty directory, and set `state.seed_file` to an absolute path outside it where no file exists yet. The node makes a new seed there at its first start. With the old directory it refuses: `seed ... is missing but state directory ... is not empty`. With neither key set, the node makes a new seed in the new chain's own directory.
 7. If you mine, give `mining.miner_address` a transparent address or a unified address with an Orchard receiver. The node refuses to start with an address that has a Sapling receiver alone. Take the address from the new wallet app: the same seed gives other addresses than before, and the new wallet does not show coins paid to an old one. See [Wallet addresses](#wallet-addresses).
 8. Remove `--headless` and `--fixup-db-stake` from every command line. Both are unknown arguments.
 9. Set `state.network_local_port` to a UDP port of your choice and open it in the firewall, so that other nodes can connect to yours. Left out, the port changes at every start. To serve wallets on other machines, open two more ports. See [Ports](#ports).
-10. Start the node and check its network. Call `getblocksubsidy` with the height 1: `fundingstreams` must hold two entries, one of 12% and one of 8% of the block subsidy. Anything else means the config describes another network: go back to step 4. The JSON-RPC server is off until `rpc.listen_addr` is set, for example to `"127.0.0.1:8232"`. It asks for the header `content-type: application/json` and for the name and password in the file `.cookie` in `rpc.cookie_dir`:
+10. Decide whether the node proves certificates. It does unless told otherwise. With 100 finalizers, proving wants 4 or more cores and 8 GB of memory. On a smaller machine set `state.prove_certificates = false`: the node still follows the chain, mines and votes. See [Certificate proofs](#certificate-proofs). Leave `state.keep_all_signatures` off unless you run a seed node.
+11. Start the node and check its network. Call `getblocksubsidy` with the height 1: `fundingstreams` must hold two entries, one of 12% and one of 8% of the block subsidy. Anything else means the config describes another network: go back to step 4. The JSON-RPC server listens on `127.0.0.1:8232` unless `rpc.listen_addr` says otherwise. It asks for the header `content-type: application/json` and for the name and password in the file `.cookie` in `rpc.cookie_dir`. That directory is `~/.cache/zebra` on Linux, `~/Library/Caches/zebra` on macOS and `%LOCALAPPDATA%\zebra` on Windows, unless you set it:
 
     ```sh
     curl -u "$(cat /path/to/.cookie)" -H 'content-type: application/json' http://127.0.0.1:8232 -d '{"id":1,"method":"getblocksubsidy","params":[1]}'
     ```
 
     The node calls its network `UnknownTestnet` in its first line, its logs and its database path. That is the built-in network's name, and it is the same for Nightly and the featurenet.
-11. Plan updates: a build stops itself 14 days of blocks after its release height. See [End of support](#end-of-support).
+12. Wait for peers. The RPC `getpeerinfo` lists them. The node dials its seed nodes at once, gives a dial up to 30 seconds, and tries again, so an empty list in the first minutes is no fault. If it stays empty, check that outgoing UDP is allowed and that no old peer list is left in the config. Until the node has had a peer and has caught up, `getblocktemplate` answers `Zebra has not synced to the chain tip` and the node mines nothing.
+13. Plan updates: a build stops itself 14 days of blocks after its release height. See [End of support](#end-of-support).
 
 ### Finalizer operator
 
 1. Do the node operator list.
-2. Treat your finalizer as new. Its identity, address and signing keys all differ from the ones on `main`, even with the same `secret.seed`. Publish the new `zfintest1…` address to your delegators.
+2. Make a new seed, as step 6 of that list does. Never point `state.seed_file` at the seed of a finalizer on `main`. Your identity, address and signing keys are all new, and no stake carries over. Publish the new `zfintest1…` address to your delegators.
 3. Set the same `state.bft_payload_mode` as every other finalizer of the network. The default is `"inline"`.
 4. Connect a wallet app that is allowed to control the node. Put the address that the node logs as `Crosslink STP address` in the wallet's `[server] stp`, and `listen = "127.0.0.1:18237"` under `[rpc]`. Start the wallet, with `--headless` on a server. It prints its `STP client key`. Put that key in the node's `[stp] control_keys` and restart the node; the wallet connects again by itself.
 5. Get an active bond delegated to your address. It must land in a staking day (see [Activation heights and staking calendar](#activation-heights-and-staking-calendar)). The amount of a new bond is a power of ten in zats: 10,000,000 zats is 0.1 cTAZ. To make one from your own wallet without its window:
@@ -136,7 +139,7 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 
 ### Deploy scripts, monitoring and faucet
 
-1. Write `state.seed_file` and `state.bft_public_address`. Stop writing `[crosslink]`.
+1. Write `state.seed_file`. Stop writing `[crosslink]`.
 2. Replace the magic, the chain directory name and any hard-coded data path.
 3. Replace log matches on `bft.*` event names. See [Log events](#log-events).
 4. Every Prometheus metric name of `main` exists on `dev`, by a text search of both, so dashboards built on them need no change. `dev` has more, such as `rpc.submitblock.outcomes.total`, `sync.restart.count` and `state.finalized.value_pool.fdldf`.
@@ -293,8 +296,8 @@ Old definitions: `zebra-crosslink/zebra-crosslink/src/lib.rs` (main), module `co
 | Old key | New key | What to do |
 |---|---|---|
 | `[crosslink]` (whole table) | deleted | Delete the table header too. |
-| `crosslink.public_address` | `state.bft_public_address` | Move the value. |
-| `crosslink.seed_file` | `state.seed_file` | Move the value. |
+| `crosslink.public_address` | `state.bft_public_address` | Delete it. The new key has no effect: peers reach a finalizer on the node's own port. |
+| `crosslink.seed_file` | `state.seed_file` | Write a new path, where no file exists yet. The node makes a new seed there: see step 6 of [Node operator](#node-operator). |
 | `crosslink.explicit_bft_key_seed` | deleted | Put the node's 32-byte secret in the file that `state.seed_file` names. The finalizer identity differs from the old one in every case. |
 | `crosslink.bft_peers` | deleted | Delete it. For a network of your own, list peers in `state.network_initial_peers`. |
 | `crosslink.disable_the_headless_wallet` | deleted | Delete it. `zebrad` has no wallet. |
@@ -305,7 +308,7 @@ Old definitions: `zebra-crosslink/zebra-crosslink/src/lib.rs` (main), module `co
 | `crosslink.disable_shipped_slashforks`, alias `crosslink.disable_shipped_hardforks` | `state.disable_shipped_slashforks` | Move the value. See [Slash fork entries](#slash-fork-entries). |
 | `network.network = "Testnet"` | deleted, for the built-in network | Delete the line. It is ignored when an old table is beside it; alone it stops the node from starting. See [Which network a build joins](#which-network-a-build-joins). |
 | `[network.testnet_parameters]` (whole table) | deleted, for the built-in network | Delete the table and its sub-tables. One with a Crosslink magic is ignored with a warning. The rows below that name it are for a network that needs the table. |
-| `network.initial_testnet_peers`, `state.network_initial_peers` | same names, with built-in defaults | Delete both to use the built-in peers. |
+| `network.initial_testnet_peers`, `state.network_initial_peers` | same names, with built-in defaults | Delete both to use the built-in peers. A `state.network_initial_peers` entry from `main` stops the node from starting. |
 | `state.elasticsearch_url`, `state.elasticsearch_username`, `state.elasticsearch_password` | deleted, with the `elasticsearch` cargo feature | Delete all three. |
 | `network.testnet_parameters.activation_heights.FeaturenetUpgrade1` … `FeaturenetUpgrade5` | deleted | Delete all five. In a table that is not ignored, one of them stops the node from starting. |
 | `network.testnet_parameters.minimum_difficulty_start_height` | deleted | Delete it. In a table that is not ignored, it stops the node from starting. |
@@ -319,10 +322,13 @@ Old definitions: `zebra-crosslink/zebra-crosslink/src/lib.rs` (main), module `co
 | Key | Meaning | Default |
 |---|---|---|
 | `state.seed_file` | Absolute path of the node's 32-byte secret. Must be outside `state.cache_dir`. Required when `state.cache_dir` is set. | `<local data dir>/crosslink/<chain directory>/secret.seed` |
-| `state.bft_public_address` | The address other nodes reach this finalizer at | none |
+| `state.bft_public_address` | No effect: finality runs on the node's own port and key. Leave it unset. | none |
 | `state.explicit_bft_intent_counter` | Counter that selects the finalizer address's intent secret | searched for by the node |
-| `state.prove_certificates` | Make [certificate proofs](#certificate-proofs) on this node. Set `false` on a small machine. | `true` |
+| `state.prove_certificates` | Make [certificate proofs](#certificate-proofs) on this node. Set `false` with fewer than 4 cores or less than 8 GB of memory. | `true` |
 | `state.keep_all_signatures` | Fetch and keep the signatures of every TFC and PoW block, and never take a proof in their place. Set it before the node first starts on a chain, since signatures it is already without are not fetched later, and do not have all such nodes of a network down together. | `false` |
+| `state.network_public_peer_policy` | Protections against hostile peers. Leave it unset. | on |
+| `state.network_bind_ip` | The one local IP address the peer port listens on. Linux only: other systems refuse it. | every interface |
+| `state.network_seed_recovery_min_ordinary`, `state.network_seed_recall_grace_secs` | An older way to get back to a seed node, for use with `network_public_peer_policy = false`. Leave both unset. | off, 10 |
 | `state.bft_payload_mode` | How a proposal's body travels: `"inline"`, `"outlined"` or `"merkle:<32768..1048576>"`. All finalizers of a network must use the same one. | `"inline"` |
 | `state.slashforks` | Array of slash forks. See below. | empty |
 | `state.disable_shipped_slashforks` | Ignore the slash forks built into the release. See below. | `false`: they apply |
@@ -427,13 +433,13 @@ These subcommands remain: `copy-state`, `export-chain`, `generate`, `import-chai
 
 | Item | Old | New | Where in the repo |
 |---|---|---|---|
-| Format, major version | 32 | 41 (`41.0.0`) | `zebra-crosslink/zebra-state/src/constants.rs` |
+| Format, major version | 32 | 42 (`42.0.0`) | `zebra-crosslink/zebra-state/src/constants.rs` |
 | Bond column family | `delegation_bond_by_key` | `bond_by_key` | `zebra-crosslink/zebra-state/src/service/finalized_state/` |
 | New column families | | `pow_certificate_history`, `finalizer_hot_key_by_id`, `finalizer_hot_key_certificate_by_id_version`, `finalizer_last_conversion_by_key`, `certificate_signatures`, `balance_by_pq_key`, `staking_pool`, `staking_pool_bond_by_key`, `staking_pool_fin_by_key` | same directory |
 | Deleted column families | `finalizer_reward_by_key`, `bft_proposal_sigs_by_height`, `tenderlink_wal_by_height` | | same directory |
 | Amount in a `bond_by_key` row | the bond's value | an active bond: the amount it was created with. An unbonding bond: the value its unbond fixed | `zebra_db/bond.rs` in the same directory |
 
-An old database is neither opened nor converted. What to do: let the node sync from genesis. A tool that reads RocksDB directly has to use the new directory (`v41`) and names.
+An old database is neither opened nor converted. What to do: let the node sync from genesis. A tool that reads RocksDB directly has to use the new directory (`v42`) and names.
 
 A `bft_block_by_height` row is the TFC's encoding, with the digest of its parent's signatures. A `bft_fat_pointer_by_height` row is the fat pointer without its signatures: hash (32), height (8), round (4), bitmap (16). A `block_header_by_height` row ends with the same 60 bytes for a block of version 5 or above. All signatures are in `certificate_signatures`: the key is those 60 bytes, the value is the signatures, lowest position first, each with its scheme tag. A certificate that the node took on a proof has no row there. A node takes certificates on proofs when it syncs from peers that serve them: see [Certificate proofs](#certificate-proofs). A hybrid build never does. Nothing deletes a `certificate_signatures` row.
 
@@ -466,7 +472,7 @@ What to expect on a small machine:
 
 - **Following the chain needs no proving.** Checking a proof takes about 30 ms. A node that proves too slowly still follows both chains, votes and mines. Its own proofs fall behind, so it serves shorter ones.
 - **Memory.** The proving process peaked at 1.1 GiB with 3 finalizers and 2.1 GiB with 100. When memory runs out, Linux stops that process before the node.
-- **Processor.** Each certificate costs one proof of its signatures, then one step for each list. With 100 finalizers, 67 of them signing, these took 2.9 s and 0.9 s on a 20-thread laptop under Linux. A machine with few cores can fall behind a full roster.
+- **Processor.** Each certificate costs one proof of its signatures, then one step for each list. With 100 finalizers, 67 of them signing, these took 2.9 s and 0.9 s on a 20-thread laptop under Linux. A machine with few cores can fall behind a full roster: for 100 finalizers use 4 or more cores and 8 GB of memory, or set `state.prove_certificates = false`. A network needs at least one node that proves as fast as certificates come.
 - **The newest certificates.** A proof ends a little below the tip. A joining node downloads what is past its end with signatures. If a proof should cover a certificate and does not within 20 seconds, the node asks for its signatures, and downloads everything with signatures for 2 minutes.
 
 A fault in the proof system could mislead a joining node about which certificates were signed. Consensus rules do not depend on proofs, and a node that checked the signatures itself is unaffected.
@@ -495,7 +501,7 @@ The blocks and TFCs inside an old file are in the old formats and belong to the 
 
 Structured log events carry a name such as `bft.vote`. These names were found by a search for single-line log calls, so a name split over several lines can be missing here.
 
-- Added on `dev`: `bft.cosignatures_verified`, `bft.equivocation`, `bft.hot_key_newest`, `bft.hot_key_not_derived`, `bft.pq_stats`, `finalizer.cold_sign_request`, `finalizer.hot_key_certificate`, `finalizer.intent_counter`, `network.evicted`, and the `proofs.` events in the table below.
+- Added on `dev`: `bft.cosignatures_verified`, `bft.equivocation`, `bft.hot_key_newest`, `bft.hot_key_not_derived`, `bft.pq_stats`, `finalizer.address`, `finalizer.cold_sign_request`, `finalizer.hot_key_certificate`, `finalizer.intent_counter`, `network.evicted`, and the `proofs.` events in the table below.
 - Removed from `main`: `bft.` followed by each of `attestation_expired`, `attestation_invalid`, `block_needed`, `certified_proposal_adopted`, `chunk_conflict`, `chunk_out_of_bounds`, `chunks_requested`, `condition`, `decided`, `decision_pending`, `decision_roster`, `empty_roster`, `gossip_batch`, `gossip_send`, `handshake_invalid`, `hole_punch`, `identity`, `inactive_validator`, `invalid_packet`, `listening`, `network_rate`, `own_key_missing`, `packet_tag`, `peer_disconnected`, `peer_protocol_error`, `peer_reconnected`, `peer_status`, `proposal`, `proposal_chunks`, `proposal_equivocation`, `proposal_hash_mismatch`, `proposal_restarted`, `proposal_signature_invalid`, `receive_loop`, `roster`, `roster_capacity_exceeded`, `round_state`, `signature_mismatch`, `signature_valid`, `signed`, `signing_floor`, `timeout`, `unexpected_packet`, `vote`, `vote_counts`, `vote_counts_mismatch`, `vote_equivocation`, `vote_repeated`, `vote_withheld`, `wal_unreadable`, `wal_write_failed`, `zero_stake`.
 
 | Event | When | Fields |
@@ -1150,7 +1156,7 @@ Every rule of NU7 and NU8 holds from block 1. Where: `zebra-crosslink/zebra-chai
 |---|---|
 | Block subsidy | 2.08333333 cTAZ, a third of the old one (ZIP 218) |
 | Funding streams | 12% to `tmNGjc7LeMadZawmuUJhCPfWb3k19EvpMBy` and 8% to `tmB55gaBchs8a1EgEz65Gw333KLp9reCDCq`, as transparent coinbase outputs. `main` pays 20% to one address |
-| Coinbase maturity | A coinbase output can be spent 100 blocks after the block that pays it, about 42 minutes. That covers mined rewards and funding stream outputs. `main` needs 2 blocks |
+| Coinbase maturity | A transparent coinbase output can be spent 100 blocks after the block that pays it, about 42 minutes. That covers rewards mined to a transparent address and funding stream outputs. `main` needs 2 blocks. The wallet shows such a reward as `Maturing`, with the blocks left, and shields it by itself after the 100 blocks. A reward mined to a unified address with an Orchard receiver is shielded from the start and has no such wait: the wallet spends it after three confirmations |
 | Split of what is left | From h2, half to the miner and half to staking; 90% of the staking half goes to bonds and 10% to finalizers. Below h2 all of it goes to the miner. That is about 1.667 cTAZ to the miner below h2 and 0.833 cTAZ from h2 on, before fees |
 | Staking half in the coinbase | A version 7 coinbase states it as a lockbox deposit with identifier 2, which is provisional. No lockbox holds it: leave it out of lockbox balances |
 | Transaction fees | 60% is removed from circulation (ZIP 235), as on Mainnet. The rest goes to the miner |
